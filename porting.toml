@@ -36,11 +36,11 @@ completion = [
   "Source pins resolve, the porting record check passes and the Stage 1 kernel builds in CI.",
 ]
 limits = [
-  "No build of this repository has run in CI or on hardware yet.",
+  "The build passes in CI (run 50506262024). Nothing has run on hardware yet.",
   "The SM8750 Oryon fragment and the Hamoa series were written for Oryon v1 and v2 cores; Oryon v3 behaviour is unknown.",
 ]
 next_action = [
-  "Run stage1-kernel.yml and fix build failures caused by the rename.",
+  "First hardware boot of the plain Stage 1 ESP.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/ccmd16/UniXNU-yoga-slim7x/tree/2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5", result = "Baseline repository and revision this board derives from." },
@@ -425,9 +425,11 @@ completion = [
   "CI produces the plain Stage 1 ESP archive with its manifest.",
 ]
 limits = [
-  "No CI run exists for this repository yet.",
+  "The archives have not been booted on hardware.",
 ]
 next_action = [
-  "Enable Actions on the fork and run stage1-kernel.yml.",
+  "Owner writes the plain Stage 1 ESP to a FAT32 USB stick for the first boot.",
 ]
-evidence = []
+evidence = [
+  { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "b04ca01b06f1070905becd8515d61a375cb2d830", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50506262024", result = "All steps passed in 22 minutes. surface-pro-12in-2nd-stage1-esp.zip: 11 files, 74062928 bytes, archive hashes verified; boot arguments carry no yoga-usb-root. Hardware: NOT RUN." },
+]
