@@ -20,7 +20,7 @@
  * NOT YET CONFIRMED ON HARDWARE:
  * - timebase-frequency is the X1E value; check CNTFRQ_EL0 on the device.
  * - The memory span is the Yoga span (64 GiB from 0x80000000). The real
- *   DRAM windows of the 24 GiB model must be read from the UEFI memory map.
+ *   DRAM windows of the 16 GiB model must be read from the UEFI memory map.
  */
 / {
     model = "Microsoft Surface Pro 12in 2nd Edition (Snapdragon X2 Plus X2P-42-100)";

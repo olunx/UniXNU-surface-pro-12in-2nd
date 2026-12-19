@@ -12,7 +12,7 @@ Forked from [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-sl
 | --- | --- |
 | SoC | Snapdragon X2 Plus `X2P-42-100` (Kalambo): the Glymur platform with only CPU cluster 1 enabled, 6 Oryon cores, MPIDR `0x10000`..`0x10500` |
 | Interrupts | GICv3-compatible, distributor `0x17000000`, redistributor frames of the six cores at `0x17200000`..`0x17340000` |
-| Memory | 24 GiB |
+| Memory | 16 GiB |
 | Storage | UFS (not used by this repository) |
 | Display | 12-inch 2196x1464 eDP panel through the stock UEFI GOP |
 | Firmware | Stock Surface UEFI |
@@ -40,7 +40,7 @@ Requirements for the test: Secure Boot off, boot from USB allowed, BitLocker rec
 
 - Whether the Surface firmware allows Secure Boot off and USB boot of an unsigned loader.
 - Exception level at handoff, and whether pointer authentication is usable at EL1.
-- `timebase-frequency` (X1E value kept) and the DRAM windows of the 24 GiB model (X1E span kept).
+- `timebase-frequency` (X1E value kept) and the DRAM windows of the 16 GiB model (X1E span kept).
 - Cluster numbering: all cores have MPIDR Aff2 = 1, there is no cluster 0.
 - The Surface keyboard and touch go through the Surface Aggregator Module; no macOS driver exists.
 - The X2-generation Adreno is not covered by the inherited GPU code.

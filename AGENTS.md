@@ -1,6 +1,6 @@
 # UniXNU · Microsoft Surface Pro 12-inch 2nd Edition 开发约定
 
-本文件适用于 `olunx/UniXNU-surface-pro-12in-2nd`，派生自 `ccmd16/UniXNU-yoga-slim7x`（X1E-78-100 基线，提交 `2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5`）。目标设备是机主自有的 Surface Pro 12 寸二代，型号 2150（5G 商用版）：Snapdragon X2 Plus X2P-42-100（Kalambo，6 核 Oryon），24 GiB 内存，UFS 存储，原厂 Surface UEFI。当前阶段是第一次引导试验，目标是屏幕上出现 XNU 内核日志。`package/`、补丁和脚本仍是 X1E 基线的源码，文件名保留 `yoga` 前缀；其中的硬件地址在逐项对照本机 ACPI 表和主线 `glymur.dtsi` / `kalambo.dtsi` 之前，一律视为对本机无效。全部区域 `Hardware: NOT RUN`。
+本文件适用于 `olunx/UniXNU-surface-pro-12in-2nd`，派生自 `ccmd16/UniXNU-yoga-slim7x`（X1E-78-100 基线，提交 `2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5`）。目标设备是机主自有的 Surface Pro 12 寸二代，型号 2150（5G 商用版）：Snapdragon X2 Plus X2P-42-100（Kalambo，6 核 Oryon），16 GiB 内存，UFS 存储，原厂 Surface UEFI。当前阶段是第一次引导试验，目标是屏幕上出现 XNU 内核日志。`package/`、补丁和脚本仍是 X1E 基线的源码，文件名保留 `yoga` 前缀；其中的硬件地址在逐项对照本机 ACPI 表和主线 `glymur.dtsi` / `kalambo.dtsi` 之前，一律视为对本机无效。全部区域 `Hardware: NOT RUN`。
 
 ## 接手与工作方式
 
