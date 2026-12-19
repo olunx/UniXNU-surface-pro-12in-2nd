@@ -1,0 +1,103 @@
+/dts-v1/;
+
+/*
+ * Stage 1 bring-up device tree for the Microsoft Surface Pro 12-inch
+ * (2nd Edition), model 2150 (5G for Business), Snapdragon X2 Plus
+ * X2P-42-100 (Kalambo).
+ *
+ * Structure follows dts/yoga_slim7x.dts of ccmd16/UniXNU-yoga-slim7x.
+ * Hardware values come from this machine's own ACPI tables (APIC, FADT,
+ * DSDT dumped on 2026-12-19) and match glymur.dtsi / kalambo.dtsi:
+ *
+ * - CPUs: the SoC tables define 18 cores in 3 clusters; only cluster 1
+ *   (MPIDR 0x10000..0x10500) is enabled on Kalambo.
+ * - GIC: distributor at 0x17000000. The redistributor region of the SoC
+ *   is 0x17080000 + 18 * 0x40000; the APIC table places the six enabled
+ *   cores at 0x17200000..0x17340000. Only those six frames are listed, so
+ *   the frame scan never touches the frames of absent cores.
+ * - PSCI: FADT says PSCI compliant, HVC not required -> SMC.
+ *
+ * NOT YET CONFIRMED ON HARDWARE:
+ * - timebase-frequency is the X1E value; check CNTFRQ_EL0 on the device.
+ * - The memory span is the Yoga span (64 GiB from 0x80000000). The real
+ *   DRAM windows of the 24 GiB model must be read from the UEFI memory map.
+ */
+/ {
+    model = "Microsoft Surface Pro 12in 2nd Edition (Snapdragon X2 Plus X2P-42-100)";
+    compatible = "microsoft,surface-pro-12in-2nd-edition", "qcom,kalambo";
+    #address-cells = <2>;
+    #size-cells = <2>;
+    interrupt-parent = <&intc>;
+
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        timebase-frequency = <19200000>;
+
+        cpu0: cpu@10000 {
+            device_type = "cpu";
+            compatible = "qcom,oryon";
+            reg = <0x0 0x10000>;
+            enable-method = "psci";
+        };
+        cpu1: cpu@10100 {
+            device_type = "cpu";
+            compatible = "qcom,oryon";
+            reg = <0x0 0x10100>;
+            enable-method = "psci";
+        };
+        cpu2: cpu@10200 {
+            device_type = "cpu";
+            compatible = "qcom,oryon";
+            reg = <0x0 0x10200>;
+            enable-method = "psci";
+        };
+        cpu3: cpu@10300 {
+            device_type = "cpu";
+            compatible = "qcom,oryon";
+            reg = <0x0 0x10300>;
+            enable-method = "psci";
+        };
+        cpu4: cpu@10400 {
+            device_type = "cpu";
+            compatible = "qcom,oryon";
+            reg = <0x0 0x10400>;
+            enable-method = "psci";
+        };
+        cpu5: cpu@10500 {
+            device_type = "cpu";
+            compatible = "qcom,oryon";
+            reg = <0x0 0x10500>;
+            enable-method = "psci";
+        };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x0 0x80000000 0x10 0x00000000>;
+    };
+
+    soc {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        intc: interrupt-controller@17000000 {
+            compatible = "arm,gic-v3";
+            unixnu,adt-name = "intc";
+            #interrupt-cells = <3>;
+            #address-cells = <0>;
+            interrupt-controller;
+            redistributor-stride = <0x0 0x40000>;
+            reg = <0x0 0x17000000 0x0 0x10000>,
+                  <0x0 0x17200000 0x0 0x180000>;
+            interrupts = <1 9 0x4>;
+        };
+    };
+};

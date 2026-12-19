@@ -1,13 +1,19 @@
 schema_version = 2
 
 [board]
-name = "yoga-slim7x"
-soc = "X1E-78-100"
+name = "surface-pro-12in-2nd"
+soc = "X2P-42-100"
 soc_source = "sm8750"
 os_profile = "macos-27.3-26C5035r"
-description = "Lenovo Yoga Slim 7x (Snapdragon X Elite X1E-78-100, Adreno X1-85): native EL1 4 KiB macOS 27.3 bring-up via stock ARM64 UEFI"
-kit = "yoga-slim7x"
+description = "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (Snapdragon X2 Plus X2P-42-100, Kalambo): Stage 1 native EL1 4 KiB macOS 27.3 bring-up via stock ARM64 UEFI, derived from the Yoga Slim 7x port"
+kit = "surface-pro-12in-2nd"
 example = false
+
+# Derived from ccmd16/UniXNU-yoga-slim7x (X1E-78-100). Only the hardware
+# description (DTS), the board identity and the boot arguments differ so far.
+# Nothing in this file has run on a Surface Pro 12-inch 2nd Edition yet:
+# Hardware: NOT RUN. The kernel fragment, the patch series and the package
+# sources are still the X1E ones and keep their "yoga" file names.
 
 [components]
 include = [
@@ -24,7 +30,7 @@ include = [
 ]
 
 [kernel]
-defconfig = "yoga_slim7x_macos_defconfig"
+defconfig = "surface_pro_12in_2nd_macos_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8750.config", "os:configs/macos.config"]
 patch_series = ["arch:patches/xnu/series", "device:patches/xnu/hamoa-series", "os:patches/xnu/series", "device:patches/xnu/series"]
 archives = [
@@ -48,7 +54,7 @@ RamBlock = "build-yoga-usb-storage.py"
 Adreno740 = "build-yoga-adreno.py"
 
 [device_tree]
-source = "device:dts/yoga_slim7x.dts"
+source = "device:dts/surface_pro_12in_2nd.dts"
 include_dirs = ["device:dts"]
 
 [adt.chosen.u32]
@@ -66,6 +72,11 @@ vmm-present = 1
 # before clipping: 6 GiB owned window / 64 KiB + 1024 = 99328.
 "kern.maxvnodes" = 99328
 
+# INHERITED, NOT VALID FOR THIS BOARD: these are the Adreno X1-85 resources of
+# the X1E baseline. The Surface has an X2-generation Adreno whose addresses are
+# not described yet. The node is kept only because the packaging check and the
+# compiled package expect it. Every consumer that touches hardware is gated by
+# yoga-gpu-live=1 or yoga-cx-probe=1, which this board does not pass.
 # Passive X1-85 resource discovery under /chosen keeps the active GIC
 # arm-io translation window unchanged. No SM8550 register programming.
 [adt.chosen.yoga-gpu.u32]
@@ -86,11 +97,13 @@ lpac-sid = 1
 gmu-sid = 5
 
 [payload]
-volume = "YOGA7X"
+volume = "SURFPRO12"
 size_mib = 200
 loader = "payload"
-title = "UniXNU macOS 27.3 (Yoga Slim 7x)"
+title = "UniXNU macOS 27.3 (Surface Pro 12in 2nd)"
 kernel_args = [
+  # First Surface boot: no argument that makes the inherited X1E package touch
+  # hardware (GPU, GPUCC/CX rail, USB device-mode console) is passed.
   "-v",
   "serial=0",
   "vc-text=1",
@@ -109,17 +122,9 @@ kernel_args = [
   "use_contiguous_hint=0",
   "native-ufs-diagnostics=1",
   "exec-log=1",
-  # CDC can be enabled by adding yoga-early-usb-debug=1 to this boot entry.
-  "yoga-usb-cdc=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",
   "ethernet=1",
-  "yoga-cx-probe=1",
-  "yoga-gpu-bringup=1",
-  "yoga-gpu-live=1",
-  "gpu-owned-coherent=1",
-  "gpu-metal=1",
-  "gpu-addon=1",
   "no-lc=1",
   "fb-bgra=1",
   "ca-triple-buffer=1",
@@ -143,7 +148,7 @@ text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5"]
 unixnu = "../UniXNU"
 
 [package.defconfig]
-"macos-27.3-26C5035r" = "yoga_slim7x_macos_defconfig"
+"macos-27.3-26C5035r" = "surface_pro_12in_2nd_macos_defconfig"
 
 [payload.adt]
 chip_id = "6050"

@@ -150,7 +150,7 @@ FAIL_RESET = """  AsciiSPrint (WatchdogLog, sizeof (WatchdogLog), "xnu software-
 WATCHDOG_ASM = """// x0=ticks. Firmware must map the APSS registers as identity-mapped Device memory.
 // x16/x17 are scratch registers for the common programming sequence.
 .macro yoga_arm_watchdog ticks
-  mov x16, #0x17410000
+  mov x16, #0x17600000
   str wzr, [x16, #8]
   mov w17, #1
   str w17, [x16, #4]
@@ -162,7 +162,7 @@ WATCHDOG_ASM = """// x0=ticks. Firmware must map the APSS registers as identity-
 .endm
 
 ASM_FUNC(DarwinYogaArmWatchdog)
-  mov x1, #0x17410000
+  mov x1, #0x17600000
   mrs x2, sctlr_el2
   tbz x2, #0, 2f
   mrs x2, par_el1
@@ -235,7 +235,7 @@ ENTRY_S_NEW = """  ic iallu
   // Confirm the counter survived ExitBootServices with its original budget.
   // Some firmware watchdog drivers stop the timer during that transition.
   cbz x8, 10f
-  mov x16, #0x17410000
+  mov x16, #0x17600000
   movz w5, #0xff90
   movk w5, #0x000d, lsl #16 // 28 * 32764
   ldr w4, [x16, #8]

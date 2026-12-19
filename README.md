@@ -1,32 +1,58 @@
-# UniXNU-yoga-slim7x
+# UniXNU-surface-pro-12in-2nd
 
-Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up repository for the **Lenovo Yoga Slim 7x (Qualcomm Snapdragon X Elite `X1E-78-100`, Adreno X1-85 `0x43050c01`)** built on [UniXNU](https://github.com/UniXNU/UniXNU).
+Experimental [UniXNU](https://github.com/UniXNU/UniXNU) bring-up repository for the **Microsoft Surface Pro 12-inch (2nd Edition)**, model 2150 (5G for Business), Snapdragon X2 Plus `X2P-42-100` (Kalambo).
 
-## Hardware Target
+**Hardware: NOT RUN.** Nothing built from this repository has booted on a Surface yet. It is not a macOS installer and it is not usable for daily work.
 
-| Component | Lenovo Yoga Slim 7x Specification |
+Forked from [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x) at `2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5`. All credit for the X1E baseline (boot chain, patches, package sources, CI) belongs to that project and to UniXNU. Files keep their `yoga` names where they are still the unchanged X1E sources.
+
+## Hardware target
+
+| Component | Surface Pro 12-inch 2nd Edition (2150) |
 | --- | --- |
-| **SoC** | Qualcomm Snapdragon X Elite (`X1E-78-100`, 12x Oryon v1 cores, GICv3, 19.2 MHz ARM Generic Timer) |
-| **GPU** | Qualcomm Adreno X1-85 (`0x43050c01`, A7xx architecture -> target `Adreno740` + `NativeMetal`) |
-| **Display** | 14.5" 2944x1840 OLED eDP panel via stock ARM64 UEFI GOP (`GopFramebuffer`) |
-| **Wireless** | Qualcomm WCN7850 Wi-Fi 7 (`17cb:1107`) & Bluetooth (`Ath12kWifi` + `QcaBluetooth`) |
-| **USB** | Qualcomm DWC3 (`QcomDwc3`) |
-| **Firmware** | Native Lenovo/Qualcomm ARM64 UEFI (no Mu-Silicium firmware port required) |
+| SoC | Snapdragon X2 Plus `X2P-42-100` (Kalambo): the Glymur platform with only CPU cluster 1 enabled, 6 Oryon cores, MPIDR `0x10000`..`0x10500` |
+| Interrupts | GICv3-compatible, distributor `0x17000000`, redistributor frames of the six cores at `0x17200000`..`0x17340000` |
+| Memory | 24 GiB |
+| Storage | UFS (not used by this repository) |
+| Display | 12-inch 2196x1464 eDP panel through the stock UEFI GOP |
+| Firmware | Stock Surface UEFI |
 
-## Bring-up Stages
+CPU and interrupt-controller values come from the ACPI tables dumped on the owner's machine and agree with mainline Linux `glymur.dtsi` and the `kalambo.dtsi` accepted for Linux 7.5.
 
-- **Stage 1 (Current)**: Format 2 device repository, `yoga_slim7x.dts`, `macos-27.3-26C5035r` EL1 4 KiB kernel + `DarwinBoot` + `GopFramebuffer` (`vc-text=1`) console output via external USB ESP.
-- **Stage 2**: Storage & Root mount (`QcomDwc3` external USB root first, followed by PCIe NVMe).
-- **Stage 3**: Adreno X1-85 GPU hardware acceleration via `UniXNU/Adreno740` + `UniXNU/NativeMetal`.
-- **Stage 4**: WCN7850 Wi-Fi 7 (`Ath12kWifi`), Bluetooth (`QcaBluetooth`), I2C-HID keyboard/touchpad, and power/battery.
+## What differs from the X1E baseline
 
-## Quick Verification
+- `dts/surface_pro_12in_2nd.dts`: six CPUs, the redistributor frames of the enabled cores only, board identity.
+- `board.toml`: board identity; the boot arguments that make the inherited package touch X1E hardware (`yoga-gpu-live`, `yoga-gpu-bringup`, `yoga-cx-probe`, `gpu-metal`, `gpu-addon`, `gpu-owned-coherent`, `yoga-usb-cdc`) are not passed.
+- `tools/patch-darwinboot-el2.py`: APSS watchdog address `0x17600000` (Glymur) instead of `0x17410000` (Hamoa).
+- CI also packs a plain Stage 1 ESP without the USB root.
 
-From the companion `UniXNU` checkout:
+Everything else is still the X1E source: the SM8750 Oryon kernel fragment, the Hamoa patch series, the USB, GPU, thermal and frequency code in `package/`. Their hardware addresses are **not valid for this board**.
+
+## Stage 1 goal
+
+The XNU kernel prints its early log on the built-in screen, booted from an external USB stick through `UniXNU.efi` and `DarwinBoot.efi`. A stop or panic after the early log is the expected result.
+
+Use only the CI artifact `surface-pro-12in-2nd-stage1-esp`. Do **not** boot the `usb-root-esp` artifact on a Surface: it passes `yoga-usb-root=1`, which starts X1E-specific USB, thermal and frequency register access.
+
+Requirements for the test: Secure Boot off, boot from USB allowed, BitLocker recovery key saved beforehand. The test writes only to the USB stick; the internal UFS and the Windows boot entries are not touched.
+
+## Not verified yet
+
+- Whether the Surface firmware allows Secure Boot off and USB boot of an unsigned loader.
+- Exception level at handoff, and whether pointer authentication is usable at EL1.
+- `timebase-frequency` (X1E value kept) and the DRAM windows of the 24 GiB model (X1E span kept).
+- Cluster numbering: all cores have MPIDR Aff2 = 1, there is no cluster 0.
+- The Surface keyboard and touch go through the Surface Aggregator Module; no macOS driver exists.
+- The X2-generation Adreno is not covered by the inherited GPU code.
+
+## Verification
+
+From the companion UniXNU checkout:
 
 ```sh
-./unixnu defconfig yoga_slim7x_macos_defconfig -D ../UniXNU-yoga-slim7x
-./unixnu fetch -D ../UniXNU-yoga-slim7x
-./unixnu status --json -D ../UniXNU-yoga-slim7x
-python3 scripts/porting-record.py check --device ../UniXNU-yoga-slim7x
+./unixnu defconfig surface_pro_12in_2nd_macos_defconfig -D ../UniXNU-surface-pro-12in-2nd
+./unixnu status --json -D ../UniXNU-surface-pro-12in-2nd
+python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd
 ```
+
+The porting record is [porting.toml](porting.toml).

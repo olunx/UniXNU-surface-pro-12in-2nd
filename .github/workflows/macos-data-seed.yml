@@ -43,7 +43,7 @@ jobs:
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          ./unixnu defconfig yoga_slim7x_macos_defconfig -D ../device
+          ./unixnu defconfig surface_pro_12in_2nd_macos_defconfig -D ../device
           df -h "$RUNNER_TEMP"
           ./unixnu ipsw fetch OS | tee "$RUNNER_TEMP/ipsw-fetch.log"
           input=$(tail -n 1 "$RUNNER_TEMP/ipsw-fetch.log")

@@ -192,8 +192,8 @@ def main():
     boot_dir.mkdir(parents=True, exist_ok=True)
     payloads_dir.mkdir(parents=True, exist_ok=True)
 
-    dts_path = device_root / 'dts/yoga_slim7x.dts'
-    dtb_path = out_dir / 'yoga_slim7x.dtb'
+    dts_path = device_root / 'dts/surface_pro_12in_2nd.dts'
+    dtb_path = out_dir / 'surface_pro_12in_2nd.dtb'
     subprocess.run(
         ['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-i', str(dts_path.parent), '-o', str(dtb_path), str(dts_path)],
         check=True,
@@ -312,7 +312,7 @@ def main():
     manifest_path = out_dir / 'manifest.json'
     manifest_path.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
 
-    artifact = 'yoga-slim7x-usb-root-esp' if usb_root else 'yoga-slim7x-stage1-esp'
+    artifact = 'surface-pro-12in-2nd-usb-root-esp' if usb_root else 'surface-pro-12in-2nd-stage1-esp'
     zip_path = out_dir / f'{artifact}.zip'
     with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
         for path in [manifest_path, *files]:

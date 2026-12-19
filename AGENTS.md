@@ -1,12 +1,12 @@
-# UniXNU · Lenovo Yoga Slim 7x 开发约定
+# UniXNU · Microsoft Surface Pro 12-inch 2nd Edition 开发约定
 
-本文件适用于 `ccmd16/UniXNU-yoga-slim7x`。项目在机主自有的 Snapdragon X Elite X1E-78-100 工程机上，用原厂 ARM64 UEFI、DarwinBoot 和原生 EL1、4 KiB 页表的 XNU 实现 macOS 兼容。目标是稳定进入可交互桌面，支持持久化数据、Metal、12 核调度、32 GiB 内存中的可用区域，以及正常的调频、散热和外设。
+本文件适用于 `olunx/UniXNU-surface-pro-12in-2nd`，派生自 `ccmd16/UniXNU-yoga-slim7x`（X1E-78-100 基线，提交 `2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5`）。目标设备是机主自有的 Surface Pro 12 寸二代，型号 2150（5G 商用版）：Snapdragon X2 Plus X2P-42-100（Kalambo，6 核 Oryon），24 GiB 内存，UFS 存储，原厂 Surface UEFI。当前阶段是第一次引导试验，目标是屏幕上出现 XNU 内核日志。`package/`、补丁和脚本仍是 X1E 基线的源码，文件名保留 `yoga` 前缀；其中的硬件地址在逐项对照本机 ACPI 表和主线 `glymur.dtsi` / `kalambo.dtsi` 之前，一律视为对本机无效。全部区域 `Hardware: NOT RUN`。
 
 ## 接手与工作方式
 
 - 用中文向机主汇报，保留准确的函数名、错误码和日志原文。先读 [README](README.md) 和 [移植记录](porting.toml) 中相关的 findings、evidence、limits、next_action。把每轮状态写在移植记录里，避免在这里固定某次构建为最新版。
 - 核对当前分支、工作区已有修改、远端提交、最近相关 Actions 的工作流名、run ID 和 head SHA。分别确认最新源码、成功产物、实际部署版本、最近有实机证据的版本。冲突时指出证据来源及缺口，保留其他开发者的工作。
-- 核对 [board.toml](board.toml)、[feeds.toml](feeds.toml)、[defconfig](configs/yoga_slim7x_macos_defconfig)、[DTS](dts/yoga_slim7x.dts) 和构建日志中的最终配置。按工作流固定的 UniXNU 和存储依赖版本查源码。参考 sheng 和旧 Snapintosh 的实现时，重新验证 X1E 的硬件参数、ABI 和初始化顺序。
+- 核对 [board.toml](board.toml)、[feeds.toml](feeds.toml)、[defconfig](configs/surface_pro_12in_2nd_macos_defconfig)、[DTS](dts/surface_pro_12in_2nd.dts) 和构建日志中的最终配置。按工作流固定的 UniXNU 和存储依赖版本查源码。参考 sheng 和旧 Snapintosh 的实现时，重新验证 X2P-42-100 的硬件参数、ABI 和初始化顺序。
 - 用户要求只读、解释或暂停时遵守当轮范围。授权开发后主动检查上下游依赖、回归和潜在卡点，先完成可独立验证的工作。已有授权范围内无需反复确认。遇到明确受限的文件，先说明路径、所需段落和目的，取得允许后再读。
 - 用户说“回来了”时，先核实是否有新一轮记录，主动读取授权范围内的日志并汇报上次结果，再继续下一轮已授权工作。缺少新证据时指出缺口，继续可做的离线验证。该消息本身不能证明某个版本已运行。
 
@@ -19,27 +19,27 @@
 
 ## 构建与验证
 
-1. Yoga 原厂 UEFI 外置 USB ESP 的正式构建入口是 [stage1-kernel.yml](.github/workflows/stage1-kernel.yml)。核对其中的依赖、预链接检查、[打包脚本](tools/pack-stage1-esp.py) 和 [部署脚本](tools/deploy-usb-root.ps1)。通用 `package.yml` 是模板。涉及运行时组件时，逐项确认配置、编译、打包清单、部署和实际加载。
+1. Surface 原厂 UEFI 外置 USB ESP 的正式构建入口是 [stage1-kernel.yml](.github/workflows/stage1-kernel.yml)。核对其中的依赖、预链接检查、[打包脚本](tools/pack-stage1-esp.py) 和 [部署脚本](tools/deploy-usb-root.ps1)。通用 `package.yml` 是模板。涉及运行时组件时，逐项确认配置、编译、打包清单、部署和实际加载。
 2. 优先复用现有主机和 WSL/QEMU 环境，检查已安装工具后再考虑安装。用独立目录测试可模拟的页表、地址换算、短读、错误传播、日志恢复和打包流程。同步检查 GUI 依赖及各阶段启动耗时。优化前后使用同一计时起点和终点。
 3. 合并相容的诊断点，保留可回滚基线。每次实机测试说明还有哪项硬件行为无法离线确认、一次启动要收集哪些信号，以及不同结果如何决定下次修改。重复同一测试须说明新增信息或复现目的。
 4. 分列主机、QEMU、Actions、部署和实机结果。仅完成离线工作时写明 `Hardware: NOT RUN`。对别人的构建缺少记录时写“实机状态未知”。CI 成功只覆盖实际运行的检查。
 5. 代码变更同步更新 [porting.toml](porting.toml) 中所有受影响区域的 findings 或 evidence，用简洁英文记录。host/device 证据附实际命令、40 位被测提交、可复核引用和结果。在固定版本的 UniXNU 框架目录执行以下检查。提交后可追加 `--base <设备仓库基线提交>` 核对变更覆盖。
 
 ```sh
-python3 scripts/porting-record.py check --device ../UniXNU-yoga-slim7x
+python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd
 ```
 
 ## 真机记录与验收
 
-- 右侧 USB 接外置启动盘，左前 USB-C 接 x86 采集机。UEFI 日志在 ESP 的 `EFI/UniXNU/yoga-boot.log`。XNU 日志在外置数据卷的 `UniXNU/<系统配置名>/kernel-boot-log.bin`，用 [解码脚本](tools/read-yoga-boot-log.py) 核对 CRC、序列号和 panic 标记。结合本轮版本和前次序列排除旧快照。
-- [CDC 采集脚本](tools/capture-yoga-cdc.ps1) 在 x86 主机保存串口数据和监听状态。检查实际启动菜单中 `yoga-early-usb-debug=1` 和 `yoga-usb-cdc=1` 是否同时启用。无数据时核对启动阶段、枚举、端口打开和 DTR。早期故障保留屏幕照片。
+- 第一阶段只用 CI 产物 `surface-pro-12in-2nd-stage1-esp`（不带 USB 根）。机主从 U 盘启动后拍下屏幕上的内核日志回传。`usb-root-esp` 产物会自动带上 `yoga-usb-root=1`，其 xHCI、温度和频率寄存器地址是 X1E 的，在重新推导之前禁止在本机启动。同理不要给本机加 `yoga-usb-cdc=1`、`yoga-gpu-live=1`、`yoga-cx-probe=1`、`yoga-gpu-bringup=1`。
+- UEFI 日志在 ESP 的 `EFI/UniXNU/yoga-boot.log`（文件名继承自基线）。[CDC 采集脚本](tools/capture-yoga-cdc.ps1)、外置数据卷上的 `kernel-boot-log.bin` 和 [解码脚本](tools/read-yoga-boot-log.py) 依赖 USB 根，属于后续阶段。早期故障保留屏幕照片。
 - 存储按 USB 容量、块读取及校验、SystemOS / App / OS 各卷 UUID 与父设备、APFS 挂载、Data、Cryptex、launchd 逐项验证。卷异步发布，`11 Root storage returned` 只说明启动函数返回。Data 持久化需跨重启验证。
 - GUI 分别记录显示服务、WindowServer 存活、IOSurface 创建、Metal 插件加载、GPU 提交与完成、面板首帧及输入响应。GOP 文本输出只证明控制台可见。
 - 性能以实际在线核心、IPI、各簇请求与实测频率、温度、`hw.memsize` 及分段耗时为依据。区分初始映射窗口、固件提供的范围和 XNU 最终接管量。
 
 ## 部署与回滚
 
-- 禁止操作内部 NVMe、Disk 0 的原始设备、分区和 Windows 引导项。开发、构建、部署和重启分别按用户授权执行。默认由机主手动重启。
+- 禁止操作内置 UFS、Disk 0 的原始设备、分区、Windows 引导项和 BitLocker 设置。开发、构建、部署和重启分别按用户授权执行。默认由机主手动重启。关闭 Secure Boot 前机主须已保存 BitLocker 恢复密钥并做好恢复 U 盘。
 - 有部署授权时，先核实目标是机主指定的外置 USB，排除启动盘和系统盘，确认 exFAT 数据卷与 FAT32 ESP 属于同一设备。盘符和磁盘号可能变化。身份或布局不符时停止写入。
 - 核对构建 SHA、产物哈希、根镜像连续区间及日志区域。保留原有根镜像、Data、历史日志和上一个可启动版本。按独立版本目录暂存并逐文件回读，备份菜单后再切换。若切换失败，核验并恢复上一可用菜单，报告实际状态。格式化、重新分区或清空数据需要单独明确授权。
 

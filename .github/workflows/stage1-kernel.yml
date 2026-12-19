@@ -1,4 +1,4 @@
-name: Yoga Slim 7x (macOS 27.3 USB root ESP)
+name: Surface Pro 12in 2nd (macOS 27.3 Stage 1 ESP)
 
 on:
   push:
@@ -21,7 +21,7 @@ jobs:
       - name: Check out device repository
         uses: actions/checkout@v4
         with:
-          path: UniXNU-yoga-slim7x
+          path: UniXNU-surface-pro-12in-2nd
           persist-credentials: false
 
       - name: Check out ccmd16/UniXNU
@@ -75,19 +75,19 @@ jobs:
 
       - name: Check Format 2 porting record
         working-directory: UniXNU
-        run: python3 scripts/porting-record.py check --device ../UniXNU-yoga-slim7x
+        run: python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd
 
       - name: Test initial Data policy and copied launchd metadata
-        run: python3 UniXNU-yoga-slim7x/tests/yoga-launch-policy.py UniXNU
+        run: python3 UniXNU-surface-pro-12in-2nd/tests/yoga-launch-policy.py UniXNU
 
       - name: Check snapshot progress during a stalled telemetry report
-        run: python3 UniXNU-yoga-slim7x/tests/yoga-worker.py
+        run: python3 UniXNU-surface-pro-12in-2nd/tests/yoga-worker.py
 
       - name: Resolve defconfig, fetch components & IPSW members, assemble tree
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          ./unixnu defconfig yoga_slim7x_macos_defconfig -D ../UniXNU-yoga-slim7x
+          ./unixnu defconfig surface_pro_12in_2nd_macos_defconfig -D ../UniXNU-surface-pro-12in-2nd
           ./unixnu status --json
           ./unixnu fetch
           ./unixnu ipsw info
@@ -101,8 +101,8 @@ jobs:
           curl --fail --silent --show-error --retry 3 -o "$formatter" 'https://raw.githubusercontent.com/CrossDarwin/macOS-ForSheng/ca57db73c066162323e77156a9f0f1d72b1de4ff/scripts/prepare_qemu_isc.py'
           echo "2c74e18057449e92e51afa670dfd84e73ba6e1e5f99eedf9985f50807cc44410  $formatter" | shasum -a 256 -c -
           sudo python3 "$formatter" --output "$RUNNER_TEMP/yoga-isc"
-          python3 UniXNU-yoga-slim7x/tools/pack-yoga-isc.py "$RUNNER_TEMP/yoga-isc" "$RUNNER_TEMP/YogaIscSeed.h"
-          clang++ -std=c++17 -Wall -Werror -IUniXNU-yoga-slim7x/package/yoga-usb -I"$RUNNER_TEMP" UniXNU-yoga-slim7x/tests/yoga-isc.cpp -o "$RUNNER_TEMP/test-isc"
+          python3 UniXNU-surface-pro-12in-2nd/tools/pack-yoga-isc.py "$RUNNER_TEMP/yoga-isc" "$RUNNER_TEMP/YogaIscSeed.h"
+          clang++ -std=c++17 -Wall -Werror -IUniXNU-surface-pro-12in-2nd/package/yoga-usb -I"$RUNNER_TEMP" UniXNU-surface-pro-12in-2nd/tests/yoga-isc.cpp -o "$RUNNER_TEMP/test-isc"
           "$RUNNER_TEMP/test-isc" "$RUNNER_TEMP/yoga-isc/isc.raw"
           echo "YOGA_ISC_HEADER=$RUNNER_TEMP/YogaIscSeed.h" >> "$GITHUB_ENV"
 
@@ -111,7 +111,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          python3 UniXNU-yoga-slim7x/tools/fetch-yoga-gpu-fw.py "$RUNNER_TEMP/YogaGen70500Fw.h"
+          python3 UniXNU-surface-pro-12in-2nd/tools/fetch-yoga-gpu-fw.py "$RUNNER_TEMP/YogaGen70500Fw.h"
           echo "YOGA_GPU_FW_HEADER=$RUNNER_TEMP/YogaGen70500Fw.h" >> "$GITHUB_ENV"
 
       - name: Bundle original IPSW trust caches, verify APFS windows and generate Data
@@ -123,18 +123,18 @@ jobs:
           echo "YOGA_DISPLAY_REFERENCE=$GITHUB_WORKSPACE/display-reference" >> "$GITHUB_ENV"
           echo "YOGA_STORAGE_REFERENCE=$GITHUB_WORKSPACE/storage-reference" >> "$GITHUB_ENV"
           echo "YOGA_ROOT_POLICIES=$RUNNER_TEMP/yoga-root-policies" >> "$GITHUB_ENV"
-          python3 ../UniXNU-yoga-slim7x/tools/prepare-usb-root-ci.py "$OUT_DIR/tree" "$RUNNER_TEMP"
+          python3 ../UniXNU-surface-pro-12in-2nd/tools/prepare-usb-root-ci.py "$OUT_DIR/tree" "$RUNNER_TEMP"
 
       - name: Restore XNU object and fakeroot cache
         uses: actions/cache@v4
         with:
           path: |
-            UniXNU/out/yoga-slim7x/macos-27.3-26C5035r/yoga_slim7x_macos/tree/build/xnu/ios-obj
-            UniXNU/out/yoga-slim7x/macos-27.3-26C5035r/yoga_slim7x_macos/tree/build/xnu/obj
-            UniXNU/out/yoga-slim7x/macos-27.3-26C5035r/yoga_slim7x_macos/tree/.cache/fakeroot
-            UniXNU/out/yoga-slim7x/macos-27.3-26C5035r/yoga_slim7x_macos/tree/.cache/xnu-work
-            UniXNU/out/yoga-slim7x/macos-27.3-26C5035r/yoga_slim7x_macos/xnu-inputs.json
-          key: yoga-xnu-v1-6f346bb4-${{ hashFiles('UniXNU-yoga-slim7x/feeds.toml', 'UniXNU-yoga-slim7x/configs/yoga_slim7x_macos_defconfig', 'UniXNU-yoga-slim7x/patches/**') }}
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/xnu/ios-obj
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/xnu/obj
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/.cache/fakeroot
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/.cache/xnu-work
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/xnu-inputs.json
+          key: yoga-xnu-v1-6f346bb4-${{ hashFiles('UniXNU-surface-pro-12in-2nd/feeds.toml', 'UniXNU-surface-pro-12in-2nd/configs/surface_pro_12in_2nd_macos_defconfig', 'UniXNU-surface-pro-12in-2nd/patches/**') }}
           restore-keys: |
             yoga-xnu-v1-6f346bb4-
 
@@ -142,7 +142,7 @@ jobs:
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-yoga-slim7x/patches/armcpu/hamoa-12-cpu.patch"
+          git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/patches/armcpu/hamoa-12-cpu.patch"
           ./unixnu build kernel --skip-prelink
 
       - name: Prelink the macOS kernel and extensions
@@ -175,7 +175,7 @@ jobs:
             cd UniXNU
             ./unixnu build package --target RELEASE
           )
-          python3 UniXNU-yoga-slim7x/tools/patch-darwinboot-el2.py \
+          python3 UniXNU-surface-pro-12in-2nd/tools/patch-darwinboot-el2.py \
             --driver-dir "$UNIXNU_OUT_DIR/tree/drivers/DarwinBoot"
           TARGET=RELEASE \
           UNIXNU_EDK2="$UNIXNU_OUT_DIR/tree/refer/edk2" \
@@ -192,16 +192,16 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            UniXNU/out/yoga-slim7x/macos-27.3-26C5035r/yoga_slim7x_macos/tree/build/native-metal-v2/target
-            UniXNU/out/yoga-slim7x/macos-27.3-26C5035r/yoga_slim7x_macos/tree/build/mesa-tu-macos27
-          key: yoga-nativemetal-v2-macos27-${{ hashFiles('UniXNU-yoga-slim7x/tools/build-yoga-gpu-addon-ci.py') }}
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/native-metal-v2/target
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/mesa-tu-macos27
+          key: yoga-nativemetal-v2-macos27-${{ hashFiles('UniXNU-surface-pro-12in-2nd/tools/build-yoga-gpu-addon-ci.py') }}
           restore-keys: |
             yoga-nativemetal-v2-macos27-
 
       - name: Build macOS 27.3 UniXNU/NativeMetal (NativeAdrenoMetalV2) GPU addon and extended TrustCache
         run: |
           set -euo pipefail
-          python3 UniXNU-yoga-slim7x/tools/build-yoga-gpu-addon-ci.py \
+          python3 UniXNU-surface-pro-12in-2nd/tools/build-yoga-gpu-addon-ci.py \
             --tree "$UNIXNU_OUT_DIR/tree" \
             --base-trust "$RUNNER_TEMP/yoga.trustcache" \
             --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
@@ -210,9 +210,9 @@ jobs:
       - name: Seal and verify the USB root ESP archive
         run: |
           set -euo pipefail
-          python3 UniXNU-yoga-slim7x/tools/pack-stage1-esp.py \
+          python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
             --unixnu-root UniXNU \
-            --device-root UniXNU-yoga-slim7x \
+            --device-root UniXNU-surface-pro-12in-2nd \
             --unixnu-efi "$UNIXNU_OUT_DIR/package/Build/Out/AARCH64-RELEASE/UniXNU.efi" \
             --darwinboot-efi "$UNIXNU_OUT_DIR/tree/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" \
             --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
@@ -223,6 +223,22 @@ jobs:
             --output-dir stage1-out
           mkdir -p stage1-out/logs
           find "$UNIXNU_OUT_DIR/logs" -maxdepth 2 -name '*.log' -exec cp {} stage1-out/logs/ \; || true
+
+      # First Surface boot test: kernel, UniXNU.efi and DarwinBoot.efi only. Without the
+      # USB root inputs the boot entry does not get yoga-usb-root=1, so none of the
+      # inherited X1E USB, thermal or frequency register code runs.
+      - name: Pack the plain Stage 1 ESP for the first Surface boot test
+        id: plain_esp
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
+            --unixnu-root UniXNU \
+            --device-root UniXNU-surface-pro-12in-2nd \
+            --unixnu-efi "$UNIXNU_OUT_DIR/package/Build/Out/AARCH64-RELEASE/UniXNU.efi" \
+            --darwinboot-efi "$UNIXNU_OUT_DIR/tree/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" \
+            --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
+            --output-dir stage1-plain-out
 
       - name: Record the macOS prelink result
         if: always()
@@ -245,17 +261,27 @@ jobs:
       - name: Upload the USB root ESP
         uses: actions/upload-artifact@v4
         with:
-          name: yoga-slim7x-usb-root-esp
-          path: stage1-out/yoga-slim7x-usb-root-esp.zip
+          name: surface-pro-12in-2nd-usb-root-esp
+          path: stage1-out/surface-pro-12in-2nd-usb-root-esp.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+      - name: Upload the plain Stage 1 ESP
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surface-pro-12in-2nd-stage1-esp
+          path: stage1-plain-out/surface-pro-12in-2nd-stage1-esp.zip
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
 
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: yoga-slim7x-usb-root-logs
+          name: surface-pro-12in-2nd-usb-root-logs
           path: stage1-out/logs/
           if-no-files-found: ignore
           retention-days: 7
@@ -264,7 +290,7 @@ jobs:
         if: steps.prelink.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: yoga-slim7x-prelinked-kernel
+          name: surface-pro-12in-2nd-prelinked-kernel
           path: prelink-out/
           if-no-files-found: error
           retention-days: 7
