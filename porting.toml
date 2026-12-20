@@ -228,6 +228,7 @@ next_action = [
   "After the first boot log, derive the USB controller and PHY resources from the board ACPI tables and glymur.dtsi.",
 ]
 evidence = [
+  { kind = "host", command = "GitHub Actions: Surface Pro 12in 2nd (macOS 27.3 Stage 1 ESP), full workflow on macOS runner", revision = "895d7f111bc693bbc65f8924f30803a6dd7bbef6", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50622665602", result = "Success. First compile of the Surface USB transport (guarded probe of 0x0a600000 and 0x0a800000), tests/yoga-worker.py PASS, USB-root archive sealed with the panic screen (176 MiB artifact surface-pro-12in-2nd-usb-root-esp). Not run on the device." },
   { kind = "host", command = "Linux host: root_layout and write_root of tools/make-surface-usb-disk.py against tools/build-usb-root.py on three synthetic images; open_bundle, check_bundle and install_esp on a synthetic bundle (plain, wrapped and directory); CXX=clang++ python3 tests/yoga-worker.py", revision = "0e05e426afc9dfc0e6da3d74413c98515a5b6e1c", reference = "tools/make-surface-usb-disk.py", result = "Root image byte-identical to build-usb-root.py (7340032 bytes); menu line gains the storage arguments once; yoga-worker.py PASS with the Surface sampler expectations. The macOS disk commands (diskutil, gpt, newfs_msdos, raw device I/O, ipsw, aea) are not run." },
 ]
 
