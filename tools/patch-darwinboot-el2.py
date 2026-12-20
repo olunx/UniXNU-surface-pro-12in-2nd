@@ -250,15 +250,45 @@ ENTRY_S_NEW = """  ic iallu
 11:
   yoga_arm_watchdog w5
 10:
-  mov x4, #(1 << 31)
+  // RW, with API and APK so that EL1 owns pointer authentication, and ATA as Linux sets for an nVHE
+  // host. Third Surface boot: XNU's first write to APIAKeyLo_EL1 trapped to EL2 under RW alone.
+  movz x4, #0x8000, lsl #16
+  movk x4, #0x0300, lsl #32
+  movk x4, #0x0100, lsl #48
   msr hcr_el2, x4
+  isb
   msr hstr_el2, xzr
+  msr cntvoff_el2, xzr
+  mrs x4, hcr_el2
+  tbnz x4, #34, 12f
   mrs x4, cnthctl_el2
   orr x4, x4, #3
   msr cnthctl_el2, x4
-  msr cntvoff_el2, xzr
   mov x4, #0x33ff
   msr cptr_el2, x4
+  b 13f
+12:
+  // E2H reads back set: the core has no E2H0, so CNTHCTL_EL2 and CPTR_EL2 use their EL1-style layout.
+  mrs x4, cnthctl_el2
+  orr x4, x4, #0xc00
+  msr cnthctl_el2, x4
+  mov x4, #0x300000
+  msr cptr_el2, x4
+13:
+  // No debug or PMU traps to EL2, all counters to EL1, as Linux leaves MDCR_EL2 for a host kernel.
+  mrs x4, id_aa64dfr0_el1
+  ubfx x4, x4, #8, #4
+  cbz x4, 14f
+  cmp x4, #0xf
+  b.eq 14f
+  mrs x4, pmcr_el0
+  ubfx x4, x4, #11, #5
+  b 15f
+14:
+  mov x4, #0
+15:
+  msr mdcr_el2, x4
+  isb
   mrs x4, midr_el1
   msr vpidr_el2, x4
   mrs x4, mpidr_el1
@@ -355,7 +385,7 @@ SurfaceMark (CONST UINT64 *Video, UINT64 VideoBytes, UINT64 Slot, UINT32 Color)
 // the exception vectors, so a fault is reported on screen instead of ending in the firmware's handler.
 VOID EFIAPI SurfaceInstallVectors (VOID);
 UINT64 EFIAPI SurfaceFlushTry (UINT64 Base, UINT64 Size, UINT64 *Far);
-VOID EFIAPI SurfaceFault (UINT64 Esr, UINT64 Elr, UINT64 Far, UINT64 El);
+VOID EFIAPI SurfaceFault (UINT64 Esr, UINT64 Elr, UINT64 Far, UINT64 El, UINT64 Spsr, UINT64 Hcr);
 STATIC UINT64  mSurfaceVideo[6];
 STATIC UINT64  mSurfaceVideoBytes;
 
@@ -408,15 +438,22 @@ SurfaceText (UINTN Row, CONST CHAR8 *Text)
 // Reached from SurfaceTrap in Entry.S for every exception the flush probe does not expect.
 VOID
 EFIAPI
-SurfaceFault (UINT64 Esr, UINT64 Elr, UINT64 Far, UINT64 El)
+SurfaceFault (UINT64 Esr, UINT64 Elr, UINT64 Far, UINT64 El, UINT64 Spsr, UINT64 Hcr)
 {
   CHAR8  Line[120];
 
-  AsciiSPrint (Line, sizeof (Line), "SURFACE FAULT el=%lu esr=0x%lx", El, Esr);
+  if ((Esr >> 26) == 0x18) {
+    // A trapped system register access: name it by its encoding, with the direction and the register.
+    AsciiSPrint (Line, sizeof (Line), "SURFACE FAULT el=%lu esr=0x%lx  %a S%lu_%lu_C%lu_C%lu_%lu x%lu", El, Esr,
+                 (Esr & 1) ? "mrs" : "msr", (Esr >> 20) & 3, (Esr >> 14) & 7, (Esr >> 10) & 15, (Esr >> 1) & 15,
+                 (Esr >> 17) & 7, (Esr >> 5) & 31);
+  } else {
+    AsciiSPrint (Line, sizeof (Line), "SURFACE FAULT el=%lu esr=0x%lx", El, Esr);
+  }
   SurfaceText (3, Line);
-  AsciiSPrint (Line, sizeof (Line), "elr=0x%lx far=0x%lx", Elr, Far);
+  AsciiSPrint (Line, sizeof (Line), "elr=0x%lx far=0x%lx spsr=0x%lx", Elr, Far, Spsr);
   SurfaceText (4, Line);
-  AsciiSPrint (Line, sizeof (Line), "enter=0x%lx flush=0x%lx", (UINT64)(UINTN)DarwinEnter, (UINT64)(UINTN)DarwinFlush);
+  AsciiSPrint (Line, sizeof (Line), "hcr=0x%lx enter=0x%lx", Hcr, (UINT64)(UINTN)DarwinEnter);
   SurfaceText (5, Line);
   SurfaceMark (mSurfaceVideo, mSurfaceVideoBytes, 8, 0xFFFF0000); // slot 8 red: fault reported
   CpuDeadLoop ();
@@ -607,11 +644,15 @@ SurfaceTrap:
   mrs x0, esr_el2
   mrs x1, elr_el2
   mrs x2, far_el2
+  mrs x4, spsr_el2
+  mrs x5, hcr_el2
   b 4f
 3:
   mrs x0, esr_el1
   mrs x1, elr_el1
   mrs x2, far_el1
+  mrs x4, spsr_el1
+  mov x5, #0
 4:
   bl SurfaceFault
 5:

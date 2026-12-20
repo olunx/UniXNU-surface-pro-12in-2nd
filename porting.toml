@@ -68,17 +68,19 @@ findings = [
   "tools/patch-darwinboot-el2.py now adds bring-up markers. Bottom-left squares from C, each pushed out of the data cache: slot 0 white (last print returned), slot 1 cyan/red (GetMemoryMap), slot 2 yellow (calling ExitBootServices), slot 3 green/red/orange (its status), slots 4-6 grey (attempts). Bottom-right from Entry.S: white at width-192 after the owned window left the cache, orange at width-156 after the EL1 MMU shutdown. Two SURFACE: lines print EL, MIDR, MPIDR, CNTFRQ, SCTLR and the ID registers before the handoff.",
   "Second hardware boot (marker build, 2026-12-20): the firmware hands off at EL2. Bottom-left shows white, cyan, yellow, green and one grey square: ExitBootServices succeeded at the first attempt. No square in the bottom-right corner, so the stop lies between that return and the end of the cache flush of the owned window. With excluded-range slots present the loader flushes the 5.77 GiB behind the window head from C before DarwinEnter; that DC CIVAC loop is the first suspect.",
   "tools/patch-darwinboot-el2.py now takes the exception vectors after ExitBootServices (VBAR_EL2, and VBAR_EL1 for the first kernel instructions), draws text into the frame buffer without boot services, flushes the tail in 2 MiB probes that skip and count a faulting chunk, and adds cyan, blue and orange squares along the EL2 path (width-228, -264, -300). Any other exception prints ESR, ELR and FAR on rows 3-5.",
+  "Third hardware boot (probing build, 2026-12-20): every 2 MiB probe of the window tail faults (2956 of 2956, ESR 0x96000147: level 3 translation fault on DC CIVAC), so the firmware maps only the head the loader wrote; skipping takes 4 ms. The head flush, the EL2 MMU shutdown, HCR/CPTR, the GIC enable and the ERET all pass, and XNU paints its kernel-entry square at EL1. XNU then traps to EL2 with ESR 0x62300842 at ELR 0x8C4B983CC, 0x1F44 past the entry: a write to S3_0_C2_C1_0 (APIAKeyLo_EL1), because the loader set HCR_EL2 to RW alone.",
+  "The EL2 setup now writes HCR_EL2 = RW | API | APK | ATA, reads HCR_EL2 back and uses the EL1-style CNTHCTL_EL2 and CPTR_EL2 layout if E2H stays set, and writes MDCR_EL2 with HPMN = PMCR_EL0.N and no trap bits, as Linux does for a host kernel. The fault report adds SPSR, HCR_EL2 and the decoded encoding of a trapped system register.",
 ]
 completion = [
   "The UniXNU menu appears and DarwinBoot hands off to the kernel entry.",
 ]
 limits = [
-  "Why the second boot stopped after ExitBootServices is unknown: a fault on a range the firmware does not map, or a very slow flush, are both open.",
-  "The EL2 handoff path of the loader has no hardware evidence on any board known to this record; the Yoga baseline enters at EL1.",
+  "Fine-grained trap registers, SVE/SME traps (CPTR_EL2 keeps TZ and TSM) and anything EL3 withholds are untouched; a further trap from EL1 is reported on screen rather than prevented.",
+  "Whether HCR_EL2.E2H can be cleared on this core is unknown until the next report prints HCR_EL2 or the kernel runs on.",
   "The watchdog register layout on Kalambo is assumed equal to the kpss-wdt layout used on Hamoa.",
 ]
 next_action = [
-  "Owner boots the probing build and photographs the whole screen; read the text rows below the menu and both corners.",
+  "Owner boots the build with the EL2 pointer-authentication fix and photographs the whole screen.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/glymur.dtsi", result = "watchdog@17600000 and interrupt-controller@17000000 in the Glymur SoC description." },
@@ -86,6 +88,7 @@ evidence = [
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "a129a24274a873cc177d985520c21dcddb8aa6e2", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50567263473", result = "All steps passed. patch-darwinboot-el2.py applied with the marker blocks and DarwinBoot.efi built (RELEASE_CLANGPDB); artifact surface-pro-12in-2nd-stage1-esp is 74063663 bytes. Not booted yet." },
   { kind = "device", command = "Owner booted the marker build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "a129a24274a873cc177d985520c21dcddb8aa6e2", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50567263473", result = "el=2; bottom-left white, cyan, yellow, green, grey; bottom-right empty; text unchanged after 'exiting boot services'." },
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "e243da49c0fab3e4127208bc7e7bcea44d120fb0", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50603596793", result = "All steps passed with the probing loader (vectors, frame-buffer text, 2 MiB tail probes); surface-pro-12in-2nd-stage1-esp is 74064912 bytes. Not booted yet." },
+  { kind = "device", command = "Owner booted the probing build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "e243da49c0fab3e4127208bc7e7bcea44d120fb0", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50603596793", result = "flush 5911/5911 MiB skipped=2956 ms=4, first esr=0x96000147; bottom-right orange, blue, cyan, white, yellow, green and the kernel's blue; SURFACE FAULT el=2 esr=0x62300842 elr=0x8C4B983CC." },
 ]
 
 [[area]]
@@ -115,6 +118,7 @@ completion = [
 limits = [
   "Secondary core start through PSCI CPU_ON is untested on this SoC.",
   "A missing cluster 0 may break cluster-indexed kernel state.",
+  "XNU runs at EL1 under the loader's EL2 state and writes the pointer-authentication keys within its first 0x2000 bytes; EL2 must leave API and APK set.",
   "The firmware enters at EL2, so XNU runs at EL1 below the loader's minimal EL2 setup; the Yoga baseline never used that path.",
 ]
 next_action = [
@@ -148,10 +152,10 @@ completion = [
   "Kernel text console visible on the built-in panel.",
 ]
 limits = [
-  "The GOP pixel order is assumed BGRA (fb-bgra=1) and is unconfirmed until a coloured marker shows.",
+  "Marker colours on the device match their BGRA values, and unflushed frame-buffer writes show at once.",
 ]
 next_action = [
-  "Check the marker colours of the next boot against the BGRA assumption.",
+  "Read the first kernel console text once XNU passes its early start.",
 ]
 evidence = [
   { kind = "device", command = "Owner booted the plain Stage 1 ESP of this run from a FAT32 USB stick with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "b04ca01b06f1070905becd8515d61a375cb2d830", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50506262024", result = "DarwinBoot reports video base=0xF9A20000 row=8784 width=2196 height=1464 depth=32: the native panel mode, four bytes per pixel, no row padding." },
@@ -241,6 +245,7 @@ completion = [
 ]
 limits = [
   "Only the free ranges DarwinBoot printed are known; the full UEFI memory map has not been captured.",
+  "After ExitBootServices the firmware's EL2 tables map the window head (0x8C0000000 + 0xE8A8000 in the third boot) but none of the 5.77 GiB behind it. The tail leaves the cache unflushed; nothing wrote it through those tables.",
 ]
 next_action = [
   "Keep owned_memory_size at 0x180000000 until the kernel runs; revisit it against the 16 GiB total afterwards.",
@@ -411,6 +416,7 @@ findings = [
   "The USB CDC console and the kernel log on the external data volume depend on the X1E USB addresses and are not used.",
   "The loader stage markers and SURFACE: lines are described under firmware.",
   "After ExitBootServices the loader reports on six text rows below the menu: row 0 vectors installed, row 1 tail flush progress with skipped chunks and elapsed milliseconds, row 2 first and last skipped address, rows 3-5 ESR, ELR, FAR and the DarwinEnter and DarwinFlush addresses of an unexpected exception. Slot 7 blue marks the end of the tail flush, slot 8 red a reported fault.",
+  "The probing build's report located two faults in one boot without a serial port: the unmapped window tail and the trapped pointer-authentication key write.",
 ]
 completion = [
   "A readable kernel log from the first boot.",
@@ -419,7 +425,7 @@ limits = [
   "Only screen photographs and the EFI log are available in Stage 1.",
 ]
 next_action = [
-  "Photograph the probing build; wait three minutes before powering off.",
+  "Photograph the next build; a trapped system register is now named on row 3.",
 ]
 evidence = []
 
@@ -442,6 +448,7 @@ findings = [
   "Artifact and output paths follow the renamed board.",
   "tools/patch-darwinboot-el2.py gained bring-up markers and a processor report (details under firmware). The packed files and their names are unchanged; DarwinBoot.efi in the plain Stage 1 ESP now carries them.",
   "tools/patch-darwinboot-el2.py gained loader exception vectors, frame-buffer text and the probing tail flush (details under firmware). Entry.S now holds a 2 KiB aligned vector table; packed files and names are unchanged.",
+  "tools/patch-darwinboot-el2.py: EL2 register setup changed for pointer authentication (details under firmware). Packed files and names are unchanged.",
 ]
 completion = [
   "CI produces the plain Stage 1 ESP archive with its manifest.",
