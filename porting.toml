@@ -52,7 +52,7 @@ evidence = [
 
 [[area]]
 id = "firmware"
-status = "planned"
+status = "device-verified"
 components = ["DarwinBoot"]
 paths = ["proprietary-files.txt", "dts/**", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py"]
 inputs = [
@@ -76,6 +76,7 @@ findings = [
   "Fourth hardware boot (2026-12-20): with API and APK set XNU runs. The verbose console shows Darwin Kernel Version 25.5.0 (DEVELOPMENT_ARM64_BCM2837), pmap and zone bootstrap, six processor_init lines, the corecrypto self-tests and the first IONVRAM lines, about 80 ms of kernel time. It then panics: PAC failure with the IA key while branching to x8 at pc 0xfffffff00bb94e20, x8 and x0-x3 zero, ESR 0x72000000, on a stack 0x70 below its top. The CI symbol lookup confirms it: _sleh_irq + 0x48, reached from the first interrupt enable in _kernel_bootstrap_thread, before ArmCpu has installed a handler.",
   "The EL2 setup now clears ICC_IGRPEN1_EL1 and stops CNTHP, CNTP and CNTV before the ERET, so no interrupt the firmware left enabled reaches XNU ahead of ArmCpu, which resets the distributor and redistributor enables itself.",
   "Fifth hardware boot (2026-12-20): with the quiet GIC handoff the interrupt panic is gone and IOKit matching runs on into Apple's kexts (ACMTRM service lines). The next stop is a CPU matching panic, recorded under cpu.",
+  "Seventh hardware boot (2026-12-20): the handoff carries XNU through IOKit matching, AMFI, APFS load and the frame-buffer drivers to the root device wait. The loader's part of Stage 1 is complete on this board at EL2 with one core.",
 ]
 completion = [
   "The UniXNU menu appears and DarwinBoot hands off to the kernel entry.",
@@ -87,7 +88,7 @@ limits = [
   "The watchdog register layout on Kalambo is assumed equal to the kpss-wdt layout used on Hamoa.",
 ]
 next_action = [
-  "Owner boots the one-core build and photographs the last screen of kernel text.",
+  "Keep the handoff as it is; add an EL2 entry for secondary cores when SMP is taken up.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/glymur.dtsi", result = "watchdog@17600000 and interrupt-controller@17000000 in the Glymur SoC description." },
@@ -100,6 +101,7 @@ evidence = [
   { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from two screen photographs, kept private", revision = "1d39e963c2e14db4456a43b7820e29eeea8eee29", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50606572779", result = "Kernel console up: Darwin Kernel Version 25.5.0, six processor_init lines, corecrypto POST passed, IONVRAM started; then panic 'PAC failure from kernel with IA key while branching to x8 at pc 0xfffffff00bb94e20', x8=0, x0-x3=0, esr=0x72000000." },
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26, step Symbolize the last device panic", revision = "1b0196183fac0cc7d0b98e414d85b05074626461", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50614538720", result = "All steps passed. The fourth boot's panic resolves to _sleh_irq + 0x48, entered from _fleh_irq under _ml_set_interrupts_enabled_with_debug in _kernel_bootstrap_thread + 0x268: the first interrupt enable of the bootstrap thread. The trapped write of the third boot is common_start + 0x134. Build with the quiet GIC handoff and smp=0 not booted yet." },
   { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "1b0196183fac0cc7d0b98e414d85b05074626461", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50614538720", result = "No interrupt panic; kernel log runs into ACMTRM service start; panic 'CPU configuration in device tree is invalid' @AppleARMCPU.cpp:111." },
+  { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "b1793485033e94c604bedd5d26f82bb1fd525d13", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50619064619", result = "Kernel runs to 'Waiting on IOProviderClass IOMedia, UUID 84581E99-85BE-4957-AC53-2947E887B3E4': the root device wait. No panic." },
 ]
 
 [[area]]
@@ -134,10 +136,11 @@ limits = [
   "Fifth boot: smp=0 with six cpu nodes in the ADT makes ArmCpu::probe decline cpu@10100..cpu@10500; the prelinked AppleARMCPU then claims them and panics with 'CPU configuration in device tree is invalid' @AppleARMCPU.cpp:111. UniXNU's device records describe the same failure on other boards. The DTS is reduced to the boot core; make-adt.py then emits a single cpu0 node (16344 bytes).",
   "Sixth boot (2026-12-20): with cpu0 alone in the ADT the AppleARMCPU panic is unchanged, so ArmCpu does not keep the boot core either. ArmCpu::start returns false when prepareGic fails, and IOKit then starts the next candidate. mapGic rejects any GICD_PIDR2.ArchRev other than 3; this SoC reports the GICv4.1 system register interface in ID_AA64PFR0_EL1 and spaces its redistributor frames 0x40000 apart, so its distributor very likely reads 4. Under Gunyah the baseline sees a virtual GICv3. Not confirmed on the device.",
   "patches/armcpu/surface-gicv4.patch (applied after hamoa-12-cpu.patch) accepts ArchRev 3 or 4 and turns each prepareGic failure on the boot core into a panic that names the step and prints GICD_PIDR2, GICD_CTLR or the redistributor walk.",
+  "Seventh boot (2026-12-20): with the GICv4 patch ArmCpu keeps the boot core; no ArmCpu or AppleARMCPU panic. IOKit matching, kernel threads and timed work run on (AMFI finished, APFS kmod start, lo0 attach, CoreAnalyticsHub), which needs working timer interrupts. The ArchRev value itself was not printed.",
   "The firmware enters at EL2, so XNU runs at EL1 below the loader's minimal EL2 setup; the Yoga baseline never used that path.",
 ]
 next_action = [
-  "Boot the GICv4 build: either ArmCpu takes the boot core, or its panic names the failing GIC step.",
+  "Single core is enough for the storage stage. Afterwards: an EL2 entry for secondary cores, then smp=1 with six cpu nodes.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/glymur.dtsi", result = "Glymur CPU, GIC and timer description that Mahua and Kalambo derive from." },
@@ -147,6 +150,7 @@ evidence = [
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "451d2bbcec17daaa81e44ab518de892022edb892", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50616482953", result = "All steps passed with the one-core DTS; surface-pro-12in-2nd-stage1-esp is 74064909 bytes. The fifth boot's frames resolve to IOService::startCandidate under IOService::probeCandidates and doServiceMatch in an _IOConfigThread, with the two innermost frames inside the prelinked AppleARMPlatform kext. Not booted yet." },
   { kind = "device", command = "Owner booted the one-core build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "451d2bbcec17daaa81e44ab518de892022edb892", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50616482953", result = "Same panic with a single cpu0 node: 'CPU configuration in device tree is invalid' @AppleARMCPU.cpp:111, same frames, earlier in the log (after the AppleImage4 lines)." },
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "b1793485033e94c604bedd5d26f82bb1fd525d13", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50619064619", result = "All steps passed with patches/armcpu/surface-gicv4.patch applied; no compiler error in the log; surface-pro-12in-2nd-stage1-esp is 74065842 bytes, 933 more than the previous build with an unchanged loader. Not booted yet." },
+  { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "b1793485033e94c604bedd5d26f82bb1fd525d13", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50619064619", result = "ArmCpu holds the boot core on the GICv4; boot reaches the root device wait with one CPU." },
 ]
 
 [[area]]
@@ -175,6 +179,7 @@ completion = [
 limits = [
   "Marker colours on the device match their BGRA values, and unflushed frame-buffer writes show at once.",
   "Fourth boot: the XNU text console (vc-text=1) draws on the panel; initialize_screen reports b=F9A20000 w=0x894 h=0x5B8 r=0x2250.",
+  "Seventh boot: the inherited frame-buffer drivers attach on the GOP buffer: 'Yoga FB: pending 2196x1464 stride=8784', IOMobileFramebufferLegacy start, 'sheng-fb: default surface ... 2196x1464 stride 8832', 'Yoga FB: registered', NativeLegacyDisplay display object attached.",
 ]
 next_action = [
   "Read the first kernel console text once XNU passes its early start.",
@@ -198,6 +203,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Seventh boot (2026-12-20): the kernel waits for its root device, IOMedia with UUID 84581E99-85BE-4957-AC53-2947E887B3E4. No storage driver is active in the plain Stage 1 build. Board DSDT: the two USB-C ports are DWC3 controllers URS0 at 0x0A600000 (QCOM0F8B) and URS1 at 0x0A800000 (QCOM0F8C), both present; the inherited YogaUsbTransport.cpp hardcodes the X1E right-port controller at 0x0a000000 and X1E status registers at 0x0c271000 and 0x17430000.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "package/yoga-usb/YogaUsbTransport.cpp uses the X1E xHCI base 0x0a000000 and reads X1E thermal (0x0c271000) and frequency (0x17430000) registers once the USB transport runs. These addresses are not valid for this board.",
   "Mainline glymur.dtsi has no UFS host controller node; a Qualcomm UFS series for Glymur exists outside mainline.",
