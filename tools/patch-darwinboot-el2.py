@@ -220,6 +220,8 @@ ENTRY_S_OLD = """  ic iallu
 ENTRY_S_NEW = """  ic iallu
   dsb sy
   isb
+  // White, left of the EL2 rectangle: the owned window left the data cache; MMU still on.
+  surface_mark 144, 0xFFFF, 0xFFFF, 1
   mrs x4, CurrentEL
   cmp x4, #8
   b.ne 5f
@@ -311,7 +313,104 @@ ENTRY_S_NEW = """  ic iallu
   tlbi vmalle1
   dsb sy
   isb
+  // Orange, where EL2 paints yellow: EL1 is past the MMU shutdown, one instruction before the kernel.
+  surface_mark 0, 0x8000, 0xFFFF, 0
   br x1"""
+
+
+# Surface bring-up markers. The first hardware boot (2026-12-20) stopped after "exiting boot services"
+# with no square on screen, so each stage between that line and the kernel branch now leaves its own.
+SYSREG_DECL = '#define READ_SYSREG(Name)  ({ UINT64 Value_; __asm__ volatile ("mrs %0, " #Name : "=r" (Value_)); Value_; })'
+SURFACE_MARK = r"""// Surface bring-up: one 24x24 square in the bottom-left corner per reached stage. Each row leaves the
+// data cache at once, so a square shows even when nothing after it runs and the firmware maps the frame
+// buffer as cached memory.
+STATIC
+VOID
+SurfaceMark (CONST UINT64 *Video, UINT64 VideoBytes, UINT64 Slot, UINT32 Color)
+{
+  UINT64  Row;
+  UINT64  Column;
+  UINT64  Base;
+
+  if ((VideoBytes == 0) || (Video[5] != 32) || (Video[4] < 48) || (Video[3] > Video[2] / 4) ||
+      (Video[3] < 48 + (Slot + 1) * 36) || (Video[0] > MAX_UINT64 - VideoBytes)) {
+    return;
+  }
+  for (Row = 0; Row < 24; Row++) {
+    Base = Video[0] + (Video[4] - 48 + Row) * Video[2] + (24 + Slot * 36) * 4;
+    for (Column = 0; Column < 24; Column++) {
+      *(volatile UINT32 *)(UINTN)(Base + Column * 4) = Color;
+    }
+    DarwinFlush (Base, 96);
+  }
+}
+
+"""
+
+SURFACE_INFO = ENTRY_LOG + r"""
+  // Surface bring-up: the processor state at the handoff, on screen for a photograph.
+  Print (L"SURFACE: el=%u midr=0x%lx mpidr=0x%lx cntfrq=%lu sctlr=0x%lx\n", (UINT32)(DarwinCurrentEl () >> 2),
+         READ_SYSREG (midr_el1), READ_SYSREG (mpidr_el1), READ_SYSREG (cntfrq_el0),
+         (DarwinCurrentEl () == 8) ? READ_SYSREG (sctlr_el2) : READ_SYSREG (sctlr_el1));
+  Print (L"SURFACE: mmfr0=0x%lx pfr0=0x%lx isar1=0x%lx isar2=0x%lx\n", READ_SYSREG (id_aa64mmfr0_el1),
+         READ_SYSREG (id_aa64pfr0_el1), READ_SYSREG (id_aa64isar1_el1), READ_SYSREG (s3_0_c0_c6_2));
+  SurfaceMark (Video, VideoBytes, 0, 0xFFFFFFFF); // slot 0 white: the lines above returned"""
+
+SURFACE_MAP_OLD = """    MapSize = Capacity;
+    Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &Stride, &Version);
+    if (EFI_ERROR (Status)) {
+      if (Attempt == 0) { goto Fail; }
+      CpuDeadLoop ();
+    }"""
+SURFACE_MAP_NEW = """    MapSize = Capacity;
+    SurfaceMark (Video, VideoBytes, 4 + Attempt, 0xFF808080); // slots 4-6 grey: one per attempt started
+    Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &Stride, &Version);
+    if (EFI_ERROR (Status)) {
+      SurfaceMark (Video, VideoBytes, 1, 0xFFFF0000);         // slot 1 red: no memory map
+      if (Attempt == 0) { goto Fail; }
+      CpuDeadLoop ();
+    }
+    SurfaceMark (Video, VideoBytes, 1, 0xFF00FFFF);           // slot 1 cyan: memory map read"""
+
+SURFACE_EXIT_OLD = """    Status = gBS->ExitBootServices (mImage, Key);
+    if (!EFI_ERROR (Status)) {"""
+SURFACE_EXIT_NEW = """    SurfaceMark (Video, VideoBytes, 2, 0xFFFFFF00);           // slot 2 yellow: calling ExitBootServices
+    Status = gBS->ExitBootServices (mImage, Key);
+    // Slot 3: green = firmware released the machine, red = stale map key (retried), orange = other error.
+    SurfaceMark (Video, VideoBytes, 3,
+                 !EFI_ERROR (Status) ? 0xFF00FF00 : ((Status == EFI_INVALID_PARAMETER) ? 0xFFFF0000 : 0xFFFF8000));
+    if (!EFI_ERROR (Status)) {"""
+
+SURFACE_ASM = r"""// Surface bring-up: a 24x24 square, "back" bytes left of the rectangle the loader validated
+// (x14, row bytes in x15). x9-x13 are scratch. With "flush" set, each row leaves the data cache at
+// once, for use while the MMU is still on.
+.macro surface_mark back, lo, hi, flush
+  cbz x14, 99f
+  sub x9, x14, #\back
+  movz w10, #\lo
+  movk w10, #\hi, lsl #16
+  mov x11, #24
+97:
+  mov x12, #96
+98:
+  subs x12, x12, #4
+  str w10, [x9, x12]
+  b.ne 98b
+.if \flush
+  dc cvac, x9
+  add x13, x9, #64
+  dc cvac, x13
+  add x13, x9, #92
+  dc cvac, x13
+.endif
+  add x9, x9, x15
+  subs x11, x11, #1
+  b.ne 97b
+  dsb sy
+99:
+.endm
+
+"""
 
 
 def replace_once(path: Path, text: str, old: str, new: str) -> str:
@@ -363,6 +462,10 @@ def main():
          'WindowSize, Video[0], VideoBytes, Yellow, Video[2], ApssResult == 0);'),
         ('HeadSize, Video[0], Video[2] * Video[4]);',
          'HeadSize, Video[0], VideoBytes, Yellow, Video[2], ApssResult == 0);'),
+        (SYSREG_DECL, SYSREG_DECL + '\n\n' + SURFACE_MARK.rstrip('\n')),
+        (ENTRY_LOG, SURFACE_INFO),
+        (SURFACE_MAP_OLD, SURFACE_MAP_NEW),
+        (SURFACE_EXIT_OLD, SURFACE_EXIT_NEW),
     ):
         c_source = replace_once(c_path, c_source, old, new)
 
@@ -371,7 +474,7 @@ def main():
                                 handoff + '\n  ldr x8, [sp] // The ninth argument is the APSS armed flag.\n'
                                 '  mov x14, x6\n  mov x15, x7')
     entry_source = replace_once(entry_path, entry_source, 'ASM_FUNC(DarwinCurrentEl)',
-                                WATCHDOG_ASM + 'ASM_FUNC(DarwinCurrentEl)')
+                                SURFACE_ASM + WATCHDOG_ASM + 'ASM_FUNC(DarwinCurrentEl)')
     entry_source = replace_once(entry_path, entry_source, ENTRY_S_OLD, ENTRY_S_NEW)
     c_path.write_text(c_source, encoding='utf-8')
     entry_path.write_text(entry_source, encoding='utf-8')

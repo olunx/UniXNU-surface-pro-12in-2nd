@@ -6,7 +6,7 @@ soc = "X2P-42-100"
 os_profile = "macos-27.3-26C5035r"
 summary = "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (X2P-42-100, Kalambo): Stage 1 macOS 27.3 bring-up repository via the stock ARM64 UEFI, derived from the ccmd16 UniXNU-yoga-slim7x baseline. Hardware: NOT RUN."
 
-# Every area is "planned": no Surface hardware has been tested.
+# Every area is "planned". First hardware boot on 2026-12-20: the loader ran, the kernel was not seen to start.
 
 [[area]]
 id = "configuration"
@@ -37,7 +37,7 @@ completion = [
   "Source pins resolve, the porting record check passes and the Stage 1 kernel builds in CI.",
 ]
 limits = [
-  "The build passes in CI (run 50506262024). Nothing has run on hardware yet.",
+  "The build passes in CI (run 50506262024). On hardware the loader runs; no kernel output has been seen.",
   "The SM8750 Oryon fragment and the Hamoa series were written for Oryon v1 and v2 cores; Oryon v3 behaviour is unknown.",
 ]
 next_action = [
@@ -64,20 +64,23 @@ procedure = [
 findings = [
   "tools/patch-darwinboot-el2.py: APSS watchdog base changed from 0x17410000 (Hamoa) to 0x17600000, the watchdog node of mainline glymur.dtsi. The watchdog is armed only at EL2 and only with yoga-early-reset=1 or yoga-watchdog-check=1.",
   "stage1-kernel.yml packs a second, plain Stage 1 ESP without USB root inputs. The USB root ESP adds yoga-usb-root=1 and must not be booted on this board.",
+  "First hardware boot (2026-12-20): with Secure Boot off the firmware starts the unsigned loader from USB. The UniXNU menu appears and loads DarwinBoot (drivers 1 loaded / 0 failed). DarwinBoot prints up to 'inputs validated; exiting boot services' and the screen then stays unchanged: no loader, kernel-entry or EL2 square in the bottom-right corner.",
+  "tools/patch-darwinboot-el2.py now adds bring-up markers. Bottom-left squares from C, each pushed out of the data cache: slot 0 white (last print returned), slot 1 cyan/red (GetMemoryMap), slot 2 yellow (calling ExitBootServices), slot 3 green/red/orange (its status), slots 4-6 grey (attempts). Bottom-right from Entry.S: white at width-192 after the owned window left the cache, orange at width-156 after the EL1 MMU shutdown. Two SURFACE: lines print EL, MIDR, MPIDR, CNTFRQ, SCTLR and the ID registers before the handoff.",
 ]
 completion = [
   "The UniXNU menu appears and DarwinBoot hands off to the kernel entry.",
 ]
 limits = [
-  "Whether the Surface firmware allows Secure Boot off and USB boot of an unsigned loader is unconfirmed.",
+  "Where the first boot stopped between the last print and the kernel entry is unknown. The loader's green square is written through a cached mapping without a flush, so its absence does not prove that ExitBootServices failed.",
   "The exception level at handoff is unknown.",
   "The watchdog register layout on Kalambo is assumed equal to the kpss-wdt layout used on Hamoa.",
 ]
 next_action = [
-  "Owner disables Secure Boot, boots the plain Stage 1 ESP and photographs the screen.",
+  "Owner boots the marker build and photographs the whole screen; read the squares and the SURFACE: lines.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/glymur.dtsi", result = "watchdog@17600000 and interrupt-controller@17000000 in the Glymur SoC description." },
+  { kind = "device", command = "Owner booted the plain Stage 1 ESP of this run from a FAT32 USB stick with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "b04ca01b06f1070905becd8515d61a375cb2d830", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50506262024", result = "UniXNU 0.1.0 menu shown and DarwinBoot loaded; last line 'DARWINBOOT: inputs validated; exiting boot services'; no status square visible afterwards; machine stayed on that screen." },
 ]
 
 [[area]]
@@ -133,17 +136,20 @@ procedure = [
 findings = [
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "scripts/build-yoga-display.py contains fixes written for the 2944x1840 Yoga panel.",
+  "First hardware boot: GOP gives 2196x1464 at 32 bpp, 8784 bytes per row, frame buffer at 0xF9A20000.",
 ]
 completion = [
   "Kernel text console visible on the built-in panel.",
 ]
 limits = [
-  "GOP mode, stride and pixel format of the Surface firmware are unknown.",
+  "The GOP pixel order is assumed BGRA (fb-bgra=1) and is unconfirmed until a coloured marker shows.",
 ]
 next_action = [
-  "Record the GOP mode line of the first boot.",
+  "Check the marker colours of the next boot against the BGRA assumption.",
 ]
-evidence = []
+evidence = [
+  { kind = "device", command = "Owner booted the plain Stage 1 ESP of this run from a FAT32 USB stick with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "b04ca01b06f1070905becd8515d61a375cb2d830", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50506262024", result = "DarwinBoot reports video base=0xF9A20000 row=8784 width=2196 height=1464 depth=32: the native panel mode, four bytes per pixel, no row padding." },
+]
 
 [[area]]
 id = "storage"
@@ -221,18 +227,21 @@ procedure = [
 findings = [
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "owned_memory_size 0x180000000 is the baseline value chosen for the Yoga 32 GiB memory map.",
-  "This machine has 16 GiB, half of the baseline. Whether a contiguous 6 GiB owned window (0x180000000) exists in its memory map is unverified; an earlier revision of this record wrongly said 24 GiB.",
+  "This machine has 16 GiB, half of the baseline; an earlier revision of this record wrongly said 24 GiB.",
+  "First hardware boot: DarwinBoot found the contiguous 6 GiB owned window at 0x8C0000000 (kernel pa 0x8C0004000, window head 0xE8A4000, no excluded ranges). Free memory outside the window: 10 ranges, 0x22A970000 bytes, the largest at 0xA40010000 + 0x1BFFF0000 and 0x880000000 + 0x3F5F0000.",
 ]
 completion = [
   "XNU owns a verified DRAM window on this board.",
 ]
 limits = [
-  "The DRAM windows of the 16 GiB model are unknown.",
+  "Only the free ranges DarwinBoot printed are known; the full UEFI memory map has not been captured.",
 ]
 next_action = [
-  "Capture the UEFI memory map from the first boot.",
+  "Keep owned_memory_size at 0x180000000 until the kernel runs; revisit it against the 16 GiB total afterwards.",
 ]
-evidence = []
+evidence = [
+  { kind = "device", command = "Owner booted the plain Stage 1 ESP of this run from a FAT32 USB stick with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "b04ca01b06f1070905becd8515d61a375cb2d830", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50506262024", result = "DarwinBoot: pa=0x8C0004000 owned=0x180000000, window usable=0x180000000 excluded ranges=0, free memory outside the window 0x22A970000 bytes in 10 ranges." },
+]
 
 [[area]]
 id = "input"
@@ -394,6 +403,7 @@ procedure = [
 findings = [
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "The USB CDC console and the kernel log on the external data volume depend on the X1E USB addresses and are not used.",
+  "The loader stage markers and SURFACE: lines are described under firmware.",
 ]
 completion = [
   "A readable kernel log from the first boot.",
@@ -402,7 +412,7 @@ limits = [
   "Only screen photographs and the EFI log are available in Stage 1.",
 ]
 next_action = [
-  "Collect the first boot photographs.",
+  "Photograph the marker build; copy EFI/UniXNU/yoga-boot.log from the stick before rewriting it.",
 ]
 evidence = []
 
