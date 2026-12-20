@@ -13,6 +13,8 @@ void yoga_gpu_cx_probe() { assert(progress == ((2ULL << 8) | 21)); ++pulses; }
 volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram_block_failures;
 volatile uint64_t ml_cpu_up_processors = 4095;
 volatile uint32_t armcpu_core_timer[12], armcpu_core_sgi[12], armcpu_cpu_init_completed;
+// Surface: yogaUsbStart probes the two controllers through the guarded read; this test never starts USB.
+bool yoga_safe_mmio_rd32(const volatile uint32_t *, uint32_t *, uint64_t *) { abort(); }
 }
 static uint8_t media[kFileBlocks * 4096], dma[kChunkBytes];
 static unsigned ticks, syncs, sampled;
@@ -38,7 +40,7 @@ void IOSleep(unsigned ms) {
         ++sampled;
         assert(ms == (sampled < 46 ? 4000u : 20000u));
         assert(progress == (uint64_t(sampled) << 8));
-        if (sampled == 46) assert(collecting && maps == 4 && reads == 46 * 33);
+        if (sampled == 46) assert(!collecting && maps == 0 && reads == 0);
         if (sampled == 61) throw Finished{};
         return;
     }
@@ -77,7 +79,7 @@ int main(int argc, char **argv) {
     yoga_critical_stage(0,0);
     assert(!yogaCriticalPending());
     try { sampler(nullptr, 0); } catch (Finished &) {}
-    assert(ticks == 241 && collecting && maps == 4 && reads == 61 * 33);
+    assert(ticks == 241 && !collecting && maps == 0 && reads == 0);
     assert(displayReports == 34 && powerReports == 11 && pulses == 1);
     assert(queued == 145 && tries == 0 && syncs == 290);
     assert(!yogaUsbLogLock(false) && tries == 1);

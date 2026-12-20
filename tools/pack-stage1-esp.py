@@ -246,7 +246,9 @@ def main():
     variants = (
         ('kernel.macho', kernel_args, ['--panic-screen', '--no-reset']),
         (early_reset_kernel, early_reset_args, ['--reset-after', reset_after, '--reset-delay', str(reset_delay)]),
-    ) if not usb_root else (('kernel.macho', kernel_args, []),)
+    # Surface: the USB-root kernel keeps the panic screen too. This board has no serial console, and the
+    # on-disk log only exists once the USB transport works.
+    ) if not usb_root else (('kernel.macho', kernel_args, ['--panic-screen', '--no-reset']),)
     for name, boot_args, probe_args in variants:
         kernel_dst = payloads_dir / name
         shutil.copy2(args.kernel, kernel_dst)

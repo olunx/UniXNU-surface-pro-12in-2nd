@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  ".github/workflows/stage1-kernel.yml: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "Board identity renamed from yoga-slim7x to surface-pro-12in-2nd in board.toml, the defconfig, the workflows and the packaging tool. Package, patch and script files keep their yoga names because their contents are unchanged.",
   "Removed yoga-usb-cdc, yoga-cx-probe, yoga-gpu-bringup, yoga-gpu-live, gpu-owned-coherent, gpu-metal and gpu-addon from payload.kernel_args. Each gates X1E-specific register access in package/yoga-usb or package/yoga-cdc.",
@@ -66,6 +67,7 @@ procedure = [
   "Build DarwinBoot.efi with tools/patch-darwinboot-el2.py and boot the plain Stage 1 ESP with Secure Boot off.",
 ]
 findings = [
+  "tools/pack-stage1-esp.py: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "tools/patch-darwinboot-el2.py: APSS watchdog base changed from 0x17410000 (Hamoa) to 0x17600000, the watchdog node of mainline glymur.dtsi. The watchdog is armed only at EL2 and only with yoga-early-reset=1 or yoga-watchdog-check=1.",
   "stage1-kernel.yml packs a second, plain Stage 1 ESP without USB root inputs. The USB root ESP adds yoga-usb-root=1 and must not be booted on this board.",
   "First hardware boot (2026-12-20): with Secure Boot off the firmware starts the unsigned loader from USB. The UniXNU menu appears and loads DarwinBoot (drivers 1 loaded / 0 failed). DarwinBoot prints up to 'inputs validated; exiting boot services' and the screen then stays unchanged: no loader, kernel-entry or EL2 square in the bottom-right corner.",
@@ -170,6 +172,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "tools/pack-stage1-esp.py: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: reduced to the boot core for smp=0 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "scripts/build-yoga-display.py contains fixes written for the 2944x1840 Yoga panel.",
@@ -205,6 +208,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "tools/make-surface-usb-disk.py (macOS, owner-run) prepares the external disk without a file system for the kernel-read data: GPT with a 2 GiB FAT32 ESP at LBA 2048 and three raw partitions (root windows, 8 MiB boot log, 4 GiB reserved journal). It extracts 141-22233-021 (AEA, key through ipsw, decrypted by /usr/bin/aea), 141-22145-021 and 141-22106-021 from the 26C5035r IPSW, checks them against the profile's pinned SHA-256, writes the SHNGROOT layout of tools/build-usb-root.py to partition 2 and reads it back, writes the YOGALOG1 header, copies the usb-root ESP bundle with a hash check and appends yoga-usb-root-lba, yoga-usb-root-sectors, yoga-usb-log-lba and yoga-usb-log-id to the menu. The baseline's Windows deploy script expects usb-media-layout.json, which nothing in the repository writes.",
   "package/yoga-usb/YogaUsbTransport.cpp: the xHCI base is no longer the X1E right port. yogaUsbStart reads the capability and port status registers of URS0 (0x0A600000) and URS1 (0x0A800000) through yoga_safe_mmio_rd32 and takes the controller with a connected root port; surface-usb-port=0|1 restricts the choice. The xHCI and mass-storage code is unchanged: it resets the controller, polls, and relies on the firmware having powered the PHY for the boot disk. Compiled in CI only.",
   "The sampler no longer maps the X1E TSENS and CPU level pages and never sets collecting, so yoga_clock_sample reads no activity monitor counters. package/yoga-usb/YogaPlatform.h no longer publishes YogaAdrenoPlatform, whose start reads Adreno X1-85 registers unguarded.",
   "Seventh boot (2026-12-20): the kernel waits for its root device, IOMedia with UUID 84581E99-85BE-4957-AC53-2947E887B3E4. No storage driver is active in the plain Stage 1 build. Board DSDT: the two USB-C ports are DWC3 controllers URS0 at 0x0A600000 (QCOM0F8B) and URS1 at 0x0A800000 (QCOM0F8C), both present; the inherited YogaUsbTransport.cpp hardcodes the X1E right-port controller at 0x0a000000 and X1E status registers at 0x0c271000 and 0x17430000.",
@@ -453,6 +457,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tools/pack-stage1-esp.py now patches the panic screen into the USB-root kernel as well; the baseline left it out because its on-disk log covers that stage. tests/yoga-worker.cpp expects no status maps and no sensor reads, and mocks the guarded read. make-surface-usb-disk.py --dump-log copies the log partition for tools/read-yoga-boot-log.py.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "The USB CDC console and the kernel log on the external data volume depend on the X1E USB addresses and are not used.",
   "The loader stage markers and SURFACE: lines are described under firmware.",
@@ -488,6 +493,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "The USB-root archive is now this board's Stage 2 input (panic screen included); tools/make-surface-usb-disk.py consumes it. Run 50622108030 failed in tests/yoga-worker.py: the transport's new guarded read had no mock; fixed in the test.",
   ".github/workflows/stage1-kernel.yml: changed for the ArmCpu GICv4 patch (see cpu). Nothing specific to this area changed.",
   "Added a second pack-stage1-esp.py call without USB root inputs and an upload of surface-pro-12in-2nd-stage1-esp. The step uses continue-on-error because the plain mode has not run against the current prelinked kernel.",
   "Artifact and output paths follow the renamed board.",

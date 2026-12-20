@@ -225,9 +225,10 @@ jobs:
           mkdir -p stage1-out/logs
           find "$UNIXNU_OUT_DIR/logs" -maxdepth 2 -name '*.log' -exec cp {} stage1-out/logs/ \; || true
 
-      # First Surface boot test: kernel, UniXNU.efi and DarwinBoot.efi only. Without the
-      # USB root inputs the boot entry does not get yoga-usb-root=1, so none of the
-      # inherited X1E USB, thermal or frequency register code runs.
+      # Stage 1 archive: kernel, UniXNU.efi and DarwinBoot.efi only. Without the USB root
+      # inputs the boot entry does not get yoga-usb-root=1 and the kernel stops at the root
+      # device wait. The USB root archive above is the Stage 2 input of
+      # tools/make-surface-usb-disk.py.
       - name: Pack the plain Stage 1 ESP for the first Surface boot test
         id: plain_esp
         continue-on-error: true

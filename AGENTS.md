@@ -1,6 +1,6 @@
 # UniXNU · Microsoft Surface Pro 12-inch 2nd Edition 开发约定
 
-本文件适用于 `olunx/UniXNU-surface-pro-12in-2nd`，派生自 `ccmd16/UniXNU-yoga-slim7x`（X1E-78-100 基线，提交 `2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5`）。目标设备是机主自有的 Surface Pro 12 寸二代，型号 2150（5G 商用版）：Snapdragon X2 Plus X2P-42-100（Kalambo，6 核 Oryon），16 GiB 内存，UFS 存储，原厂 Surface UEFI。当前阶段是第一次引导试验，目标是屏幕上出现 XNU 内核日志。`package/`、补丁和脚本仍是 X1E 基线的源码，文件名保留 `yoga` 前缀；其中的硬件地址在逐项对照本机 ACPI 表和主线 `glymur.dtsi` / `kalambo.dtsi` 之前，一律视为对本机无效。全部区域 `Hardware: NOT RUN`。
+本文件适用于 `olunx/UniXNU-surface-pro-12in-2nd`，派生自 `ccmd16/UniXNU-yoga-slim7x`（X1E-78-100 基线，提交 `2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5`）。目标设备是机主自有的 Surface Pro 12 寸二代，型号 2150（5G 商用版）：Snapdragon X2 Plus X2P-42-100（Kalambo，6 核 Oryon），16 GiB 内存，UFS 存储，原厂 Surface UEFI。第一阶段已在实机完成（2026-12-20）：固件在 EL2 交接，XNU 单核启动到等待根设备。当前阶段是第二阶段，从外置 USB 固态盘读系统。`package/`、补丁和脚本仍是 X1E 基线的源码，文件名保留 `yoga` 前缀；其中的硬件地址在逐项对照本机 ACPI 表和主线 `glymur.dtsi` / `kalambo.dtsi` 之前，一律视为对本机无效。各区域的实机状态以移植记录为准；USB 存储、GPU、输入、网络仍是 `Hardware: NOT RUN`。
 
 ## 接手与工作方式
 
@@ -31,7 +31,8 @@ python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd
 
 ## 真机记录与验收
 
-- 第一阶段只用 CI 产物 `surface-pro-12in-2nd-stage1-esp`（不带 USB 根）。机主从 U 盘启动后拍下屏幕上的内核日志回传。`usb-root-esp` 产物会自动带上 `yoga-usb-root=1`，其 xHCI、温度和频率寄存器地址是 X1E 的，在重新推导之前禁止在本机启动。同理不要给本机加 `yoga-usb-cdc=1`、`yoga-gpu-live=1`、`yoga-cx-probe=1`、`yoga-gpu-bringup=1`。
+- 第一阶段用 CI 产物 `surface-pro-12in-2nd-stage1-esp`（不带 USB 根），已到根设备等待。第二阶段用 `surface-pro-12in-2nd-usb-root-esp`：其 xHCI 基址已改为本机 DSDT 的 URS0 / URS1，X1E 的温度、频率状态页和 Adreno X1-85 平台设备不再访问；这些改动只在 CI 编译过，实机未跑。不要给本机加 `yoga-usb-cdc=1`、`yoga-gpu-live=1`、`yoga-cx-probe=1`、`yoga-gpu-bringup=1`，它们对应的地址仍是 X1E 的。
+- 外置系统盘由机主在 macOS 上用 [tools/make-surface-usb-disk.py](tools/make-surface-usb-disk.py) 制作：GPT，FAT32 ESP 加三个裸分区（根窗口、启动日志、预留的数据日志），根窗口和日志的起始扇区直接写进启动参数。基线的 exFAT 文件区间加 Windows [部署脚本](tools/deploy-usb-root.ps1) 流程在本仓库不完整（`usb-media-layout.json` 没有生成者），本机不用。
 - UEFI 日志在 ESP 的 `EFI/UniXNU/yoga-boot.log`（文件名继承自基线）。[CDC 采集脚本](tools/capture-yoga-cdc.ps1)、外置数据卷上的 `kernel-boot-log.bin` 和 [解码脚本](tools/read-yoga-boot-log.py) 依赖 USB 根，属于后续阶段。早期故障保留屏幕照片。
 - 存储按 USB 容量、块读取及校验、SystemOS / App / OS 各卷 UUID 与父设备、APFS 挂载、Data、Cryptex、launchd 逐项验证。卷异步发布，`11 Root storage returned` 只说明启动函数返回。Data 持久化需跨重启验证。
 - GUI 分别记录显示服务、WindowServer 存活、IOSurface 创建、Metal 插件加载、GPU 提交与完成、面板首帧及输入响应。GOP 文本输出只证明控制台可见。
@@ -40,7 +41,7 @@ python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd
 ## 部署与回滚
 
 - 禁止操作内置 UFS、Disk 0 的原始设备、分区、Windows 引导项和 BitLocker 设置。开发、构建、部署和重启分别按用户授权执行。默认由机主手动重启。关闭 Secure Boot 前机主须已保存 BitLocker 恢复密钥并做好恢复 U 盘。
-- 有部署授权时，先核实目标是机主指定的外置 USB，排除启动盘和系统盘，确认 exFAT 数据卷与 FAT32 ESP 属于同一设备。盘符和磁盘号可能变化。身份或布局不符时停止写入。
+- 有部署授权时，先核实目标是机主指定的外置 USB，排除启动盘和系统盘。磁盘号可能变化。身份或布局不符时停止写入。制盘工具只接受 512 字节扇区的外置 USB 整盘，并要求机主亲手输入确认文本；整盘擦除由机主在自己的终端里执行，不代为执行。
 - 核对构建 SHA、产物哈希、根镜像连续区间及日志区域。保留原有根镜像、Data、历史日志和上一个可启动版本。按独立版本目录暂存并逐文件回读，备份菜单后再切换。若切换失败，核验并恢复上一可用菜单，报告实际状态。格式化、重新分区或清空数据需要单独明确授权。
 
 ## 每轮汇报
