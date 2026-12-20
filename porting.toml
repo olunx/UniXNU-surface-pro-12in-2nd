@@ -270,7 +270,9 @@ limits = [
 next_action = [
   "Identify the chip id and register layout from the board ACPI tables once the kernel boots.",
 ]
-evidence = []
+evidence = [
+  { kind = "host", command = "GitHub Actions: Surface Pro 12in 2nd (macOS 27.3 Stage 1 ESP), full workflow on macOS runner", revision = "b7cfa000e9dc62db159e6cec877e29a26709b7f3", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50638483622", result = "Success. surface_gpu_probe compiles and links into the USB-root kernel, tests/yoga-worker.py PASS with one probe call at report 8, surface-gpu-probe=1 is in the boot arguments. Not run on the device." },
+]
 
 [[area]]
 id = "memory"
