@@ -20,7 +20,7 @@ Forked from [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-sl
 | Display | 12-inch 2196x1464 eDP panel through the stock UEFI GOP |
 | Firmware | Stock Surface UEFI 10.5150.155 (2026-11-05), Secure Boot on, BitLocker on |
 
-CPU and interrupt-controller values come from the ACPI tables dumped on the owner's machine; memory, storage, GPU, radios and firmware version come from a Windows inventory of the same machine. Both agree with mainline Linux `glymur.dtsi` and the `kalambo.dtsi` accepted for Linux 7.5.
+CPU and interrupt-controller values come from the ACPI tables dumped on the owner's machine; memory, storage, GPU, radios and firmware version come from a Windows inventory of the same machine. The CPU and interrupt-controller values agree with mainline Linux `glymur.dtsi` and the `kalambo.dtsi` accepted for Linux 7.5.
 
 ## What differs from the X1E baseline
 
