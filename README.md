@@ -12,12 +12,15 @@ Forked from [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-sl
 | --- | --- |
 | SoC | Snapdragon X2 Plus `X2P-42-100` (Kalambo): the Glymur platform with only CPU cluster 1 enabled, 6 Oryon cores, MPIDR `0x10000`..`0x10500` |
 | Interrupts | GICv3-compatible, distributor `0x17000000`, redistributor frames of the six cores at `0x17200000`..`0x17340000` |
-| Memory | 16 GiB |
-| Storage | UFS (not used by this repository) |
+| Memory | 16 GiB LPDDR5X (SK hynix) |
+| Storage | 512 GB UFS, Samsung KLUFG8RHKF (not used by this repository) |
+| GPU | Adreno X2-45 |
+| Wi-Fi / Bluetooth | FastConnect 7800, PCI `17cb:1107` |
+| Modem | Snapdragon X65 (SDX65) on PCIe, PCI `17cb:0308` |
 | Display | 12-inch 2196x1464 eDP panel through the stock UEFI GOP |
-| Firmware | Stock Surface UEFI |
+| Firmware | Stock Surface UEFI 10.5150.155 (2026-11-05), Secure Boot on, BitLocker on |
 
-CPU and interrupt-controller values come from the ACPI tables dumped on the owner's machine and agree with mainline Linux `glymur.dtsi` and the `kalambo.dtsi` accepted for Linux 7.5.
+CPU and interrupt-controller values come from the ACPI tables dumped on the owner's machine; memory, storage, GPU, radios and firmware version come from a Windows inventory of the same machine. Both agree with mainline Linux `glymur.dtsi` and the `kalambo.dtsi` accepted for Linux 7.5.
 
 ## What differs from the X1E baseline
 
@@ -43,7 +46,8 @@ Requirements for the test: Secure Boot off, boot from USB allowed, BitLocker rec
 - `timebase-frequency` (X1E value kept) and the DRAM windows of the 16 GiB model (X1E span kept).
 - Cluster numbering: all cores have MPIDR Aff2 = 1, there is no cluster 0.
 - The Surface keyboard and touch go through the Surface Aggregator Module; no macOS driver exists.
-- The X2-generation Adreno is not covered by the inherited GPU code.
+- The Adreno X2-45 is not covered by the inherited GPU code.
+- The physical memory map could not be read from Windows; whether the inherited 6 GiB owned window fits is unknown.
 
 ## Verification
 

@@ -16,6 +16,7 @@ paths = ["patches/xnu/series", "patches/xnu/yoga-macos-startup.patch", "board.to
 inputs = [
   "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (5G for Business): Snapdragon X2 Plus X2P-42-100 (Kalambo, 6 Oryon cores), 16 GiB RAM, UFS, stock Surface UEFI with GOP.",
   "ACPI tables dumped from the running machine (APIC, FADT, GTDT, DSDT, SSDT), kept private by the owner.",
+  "Windows inventory of the same machine (2026-12-20): 16 GiB SK hynix LPDDR5X, Samsung KLUFG8RHKF 512 GB UFS, Adreno X2-45, panel at 2196x1464, firmware 10.5150.155 dated 2026-11-05, Secure Boot on, BitLocker on.",
   "Mainline Linux glymur.dtsi and mahua.dtsi, and the kalambo.dtsi accepted for Linux 7.5.",
 ]
 configuration = [
@@ -52,7 +53,7 @@ status = "planned"
 components = ["DarwinBoot"]
 paths = ["proprietary-files.txt", "dts/**", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py"]
 inputs = [
-  "Stock Surface UEFI with GOP and an external USB ESP.",
+  "Stock Surface UEFI 10.5150.155 (2026-11-05) with GOP and an external USB ESP. Secure Boot is enabled and the Windows volume is BitLocker-protected.",
 ]
 configuration = [
   "Boot UniXNU.efi and Payloads/DarwinBoot.efi from the external USB ESP. The internal UFS is not modified.",
@@ -150,7 +151,7 @@ status = "planned"
 components = ["ShengUfs", "RamBlock", "VerifiedRoot", "VirtioMmioBlock"]
 paths = ["patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch"]
 inputs = [
-  "Internal UFS (ACPI UFS0 at 0x1d84000). External USB stick for the ESP.",
+  "Internal Samsung KLUFG8RHKF 512 GB UFS (ACPI UFS0, QCOM24A5, at 0x1d84000) holding the Windows ESP, MSR, a BitLocker-protected system volume and a recovery partition. External USB stick for the ESP.",
 ]
 configuration = [
   "Stage 1 boots without a root device. The USB root path of the baseline is not used.",
@@ -180,7 +181,7 @@ status = "planned"
 components = ["Adreno740", "AdrenoMetal", "ArmSmmu4K", "AdrenoPM4", "AdrenoFirmware", "Sm8550Platform"]
 paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*"]
 inputs = [
-  "X2-generation Adreno of the X2P-42-100.",
+  "Adreno X2-45 (ACPI QCOM0FF5).",
 ]
 configuration = [
   "GPU bring-up is disabled: yoga-gpu-live, yoga-gpu-bringup, yoga-cx-probe, gpu-metal and gpu-addon are not passed.",
@@ -209,7 +210,7 @@ status = "planned"
 components = []
 paths = ["patches/xnu/yoga-user-l0.patch", "tests/user-l0-qemu.sh", "board.toml", "dts/**", "patches/xnu/yoga-macos-4k-va.patch", "tests/va39-qemu.sh"]
 inputs = [
-  "16 GiB LPDDR5x. The UEFI memory map has not been captured.",
+  "16 GiB SK hynix LPDDR5X (H58G56DK9BX068); Windows reports 16400408576 usable bytes. The memory map has not been captured: the Windows resource-map value could not be read through PowerShell.",
 ]
 configuration = [
   "memory@80000000 spans 64 GiB as in the baseline; DarwinBoot updates the base memory node at boot.",
@@ -268,7 +269,7 @@ status = "planned"
 components = []
 paths = ["package/*Wifi*", "package/*Bluetooth*"]
 inputs = [
-  "Qualcomm FastConnect 7800 Wi-Fi and Bluetooth (Bluetooth on ACPI UR15).",
+  "Qualcomm FastConnect 7800 Wi-Fi, PCI 17cb:1107, and Bluetooth on a UART (ACPI QCOM0F6B on UR15).",
 ]
 configuration = [
   "No network driver is selected. ethernet=1 keeps the software interface of the baseline.",
@@ -296,7 +297,7 @@ status = "planned"
 components = []
 paths = ["package/*Modem*", "package/*Cellular*"]
 inputs = [
-  "Qualcomm SDX-series 5G modem on PCIe (ACPI WWAN and PCI7 with an MHI endpoint).",
+  "Snapdragon X65 (SDX65) 5G modem on PCIe, PCI 17cb:0308 subsystem 17cb:0308 (ACPI WWAN QCOM0FCA and PCI7 with an MHI endpoint).",
 ]
 configuration = [
   "Not described.",
@@ -306,6 +307,7 @@ procedure = [
 ]
 findings = [
   "The baseline board has no modem; this board does. Nothing is implemented.",
+  "Mainline Linux drivers/bus/mhi/host/pci_generic.c matches PCI 17cb:0308 with its generic qcom-sdx65m entry (MBIM, QMI and IP_HW0 channels). UniXNU baseband components cover iOS with SoC-integrated modems over GLINK/QRTR, not macOS with a PCIe/MHI modem.",
 ]
 completion = [
   "Later stage, if a baseband driver for this modem exists.",
