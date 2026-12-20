@@ -4,9 +4,13 @@
 //
 // The order and values follow mainline drm/msm (a6xx_gmu_resume, a6xx_gmu_fw_start, a6xx_gmu_fw_load,
 // a6xx_gmu_start, a6xx_gmu_hfi_start) for adreno_is_a8xx; the SMMU context for the GMU stream (SID 5) and the
-// HFI table are those of YogaGpuBringup.h, which ran on the X1-85. It stops after the HFI control handshake:
-// no HFI message is sent, the GX domain is not touched. The GMU is put back in reset, the SMMU entry removed and
-// every clock bit that was changed restored before it returns.
+// HFI table are those of YogaGpuBringup.h, which ran on the X1-85. Mode 1 stops after the HFI control handshake
+// (run on the device in boot 10). Mode 2 goes on as a6xx_hfi_start and a6xx_gmu_set_oob do: performance table
+// (HFI_H2F_MSG_TABLE, the a8xx form), bus table, core firmware start, start, one GX_BW_PERF_VOTE for the lowest
+// operating point, then the GPU_SET out-of-band request that makes the GMU power the GX domain. It reads the
+// power status and RBBM_STATUS, and shuts down as a6xx_gmu_shutdown does: release the request, prepare-slumber,
+// reset the core, RSC sleep request. In every mode the SMMU entry is removed and every clock bit that was changed
+// is restored before it returns.
 //
 // Register offsets: a6xx_gmu.xml and a6xx.xml (dwords from the GPU base 0x03d00000), gpucc-glymur.c,
 // gcc-glymur.c (gcc_gpu_gemnoc_gfx_clk).
@@ -26,8 +30,8 @@ struct SurfaceGmuArena {
 
 struct SurfaceGmuReport {
     struct Fault {
-        uint8_t step = 0;     // 1 clocks, 2 smmu audit, 3 smmu program, 4 gmu load, 5 gmu start, 6 quiesce
-        uint8_t region = 0;   // 1 gpucc, 2 smmu, 3 gpu/gmu, 4 gcc, 5 cx_misc
+        uint8_t step = 0;     // 1 clocks, 2 smmu audit, 3 smmu program, 4 gmu load, 5 gmu start, 6 quiesce, 7 hfi, 8 gx, 9 slumber
+        uint8_t region = 0;   // 1 gpucc, 2 smmu, 3 gpu/gmu, 4 gcc, 5 cx_misc, 6 cmd-db
         uint8_t isWrite = 0;
         uint32_t off = 0;
         uint64_t esr = 0;
@@ -52,6 +56,19 @@ struct SurfaceGmuReport {
     uint32_t g2hInfo = 0, cb1Fsr = 0, cb1FarLo = 0, cb1FarHi = 0, cb1Fsynr0 = 0;
     uint32_t gmuLog[8] = {};
     bool gmuReady = false, hfiReady = false;
+
+    // mode 2
+    uint32_t cmdDbMagic = 0, cmdDbFound = 0;
+    uint16_t gfxLevels[8] = {}, cxLevels[8] = {}, mxLevels[8] = {};
+    uint32_t gfxCount = 0, secCount = 0, mxCount = 0, cxCount = 0, gbxCount = 0;
+    uint32_t gxVote[2] = {}, depVote[2] = {}, cxVote[2] = {};
+    uint32_t bcmAddr[4] = {}, bcmUnit[3] = {}, bcmWidthVcd[3] = {}, bwVote[2][3] = {}, ddrWait = 0;
+    uint32_t hfiStepMask = 0, hfiRxId = 0, hfiRxWords[4] = {}, hfiErrCode = 0, hfiErrPayload[2] = {};
+    int32_t hfiLastErr = 0;
+    uint32_t oobG2h = 0, oobPolls = 0, gxPwrStatus = 0xffffffffu, gxGdscr = 0, rbbmStatus = 0, cxMiscPwr = 0;
+    int32_t slumberErr = 0;
+    uint32_t busyStatus = 0, busyPolls = 0, rscStatus = 0, rscPolls = 0, pwrAfter = 0, gxGdscrAfter = 0;
+    bool gxOn = false, slumbered = false, rscSlept = false;
 
     void recordFault(uint8_t step, uint8_t region, uint8_t isWrite, uint32_t off, uint64_t esr) {
         if (faultCount < 6u) faults[faultCount] = {step, region, isWrite, off, esr};
@@ -91,6 +108,35 @@ struct SurfaceGpuGmu {
     static constexpr uint32_t kHfiStatus = 0x1f980u, kHfiVersion = 0x1f981u, kHfiQtblInfo = 0x1f984u;
     static constexpr uint32_t kHfiQtblAddr = 0x1f985u, kHfiCtrlInit = 0x1f986u;
     static constexpr uint32_t kG2hIrqClr = 0x1f991u, kG2hIrqInfo = 0x1f992u, kG2hIrqMask = 0x1f993u;
+    static constexpr uint32_t kH2gIrqSet = 0x1f994u, kPowerCounterEnable = 0x1fc10u;
+    static constexpr uint32_t kRscControlReq = 0x23b07u, kCxBusyStatus = 0x23b0cu, kAoAhbFenceCtrl = 0x23b10u;
+    static constexpr uint32_t kRbbmStatus = 0x00012u;             // A8XX
+    static constexpr uint32_t kGxGdscr = (0x64000u + 0x4024u) / 4u;  // gxclkctl
+    static constexpr uint32_t kRscStatus0Drv0 = 0x50000u / 4u + 0x4u;  // RSCC is at GPU base + 0x50000 on a8xx
+    static constexpr uint32_t kCxMiscPwrClk = 0x20cu;
+
+    // Lowest operating point of glymur.dtsi: 310 MHz at LOW_SVS_D1 with 2136719 kB/s; GMU at LOW_SVS.
+    static constexpr uint32_t kGpuFreqKhz = 310000u, kGpuLevel = 56u, kGpuBwKbps = 2136719u;
+    static constexpr uint32_t kGmuFreqKhz = 575000u, kGmuLevel = 64u;
+    static constexpr uint32_t kAcvPerfMode = 1u << 2, kAcvPerfModeBw = 16500000u;
+
+    struct Arc {
+        uint16_t level[32] = {};
+        uint32_t count = 0;   // without trailing zero padding, as a6xx_gmu_rpmh_read_arc
+        void load(const YogaGpuBringup::CmdDbEntry &e) {
+            count = 0;
+            for (uint32_t i = 0; i < 32u && 2u * i + 1u < e.len; ++i) {
+                level[i] = uint16_t(uint32_t(e.aux[2u * i]) | (uint32_t(e.aux[2u * i + 1u]) << 8));
+                if (level[i]) count = i + 1u;
+            }
+        }
+        // First index whose level is at least the target; the highest one when none is and clamp is set.
+        int index(uint32_t target, bool clamp) const {
+            for (uint32_t i = 0; i < count; ++i)
+                if (level[i] >= target) return int(i);
+            return clamp && count ? int(count - 1u) : -1;
+        }
+    };
     static constexpr uint32_t kGeneral8 = 0x1f9c8u, kGeneral9 = 0x1f9c9u, kGeneral10 = 0x1f9cau;
     static constexpr uint32_t kAoIntClr = 0x23b04u, kAoIntStatus = 0x23b05u, kAoIntMask = 0x23b06u;
     static constexpr uint32_t kAhbFenceRange0 = 0x23b11u, kAhbFenceStatus = 0x23b13u;
@@ -99,12 +145,12 @@ struct SurfaceGpuGmu {
     static constexpr uint32_t kCxMiscTcmRet = 0x0e4u, kCxMiscSliceFinal = 0x21cu, kCxMiscSwFuse = 0x1000u;
 
     template <typename RdCc, typename WrCc, typename RdGpu, typename WrGpu, typename RdSmmu, typename WrSmmu,
-              typename RdGcc, typename WrGcc, typename RdCxMisc,
+              typename RdGcc, typename WrGcc, typename RdCxMisc, typename RdCmdDb,
               typename IcachePagePa, typename CleanVa, typename DelayUs, typename Stage>
-    static void run(const SurfaceGmuArena &arena, const uint8_t *fw, uint32_t fwLen,
+    static void run(unsigned mode, const SurfaceGmuArena &arena, const uint8_t *fw, uint32_t fwLen,
                     RdCc safeReadCc, WrCc safeWriteCc, RdGpu safeReadGpu, WrGpu safeWriteGpu,
                     RdSmmu safeReadSmmu, WrSmmu safeWriteSmmu, RdGcc safeReadGcc, WrGcc safeWriteGcc,
-                    RdCxMisc safeReadCxMisc,
+                    RdCxMisc safeReadCxMisc, RdCmdDb safeReadCmdDb,
                     IcachePagePa icachePagePa, CleanVa cleanVa, DelayUs delayUs, Stage stage,
                     SurfaceGmuReport &rep) {
         rep = {};
@@ -452,7 +498,264 @@ struct SurfaceGpuGmu {
             delayUs(100u);
         }
         rep.hfiVersion = readGpu(kHfiVersion);
-        rep.phase = rep.hfiReady ? "hfi-ready" : "hfi-init-timeout";
-        quiesce();
+        if (!rep.hfiReady || mode < 2u) {
+            rep.phase = rep.hfiReady ? "hfi-ready" : "hfi-init-timeout";
+            quiesce();
+            return;
+        }
+
+        // From here the GMU may have sent votes through its RSC, so stopping it also asks the RSC to sleep
+        // (a6xx_rpmh_stop; bit 16 of RSC_STATUS0_DRV0 for this family).
+        auto stopGmu = [&]() {
+            setStep(6u);
+            rep.pwrAfter = readGpu(kPwrClkStatus);
+            rep.gxGdscrAfter = readGpu(kGxGdscr);
+            writeGpu(kCm3SysReset, 1u);
+            writeGpu(kRscControlReq, 1u);
+            for (unsigned t = 0; t < 10000u; ++t) {
+                rep.rscStatus = readGpu(kRscStatus0Drv0);
+                rep.rscPolls = t + 1u;
+                if (rep.rscStatus & (1u << 16)) {
+                    rep.rscSlept = true;
+                    break;
+                }
+                delayUs(100u);
+            }
+            writeGpu(kRscControlReq, 0u);
+            quiesce();
+        };
+
+        // Step 7: the tables the GMU needs before it can power anything, built from the command database the
+        // way a6xx_gmu_rpmh_votes_init does.
+        setStep(7u);
+        stage("hfi tables");
+        const uint32_t faultsBeforeTables = rep.faultCount;
+        auto readCmdDb = [&](uint32_t off) { return rd(safeReadCmdDb, 6u, off); };
+        YogaGpuBringup::CmdDbEntry eGfx, eGmxc, eMx, eCx, eGbx, eSh0, eMc0, eAcv, eCn0;
+        const char *names[9] = {"gfx.lvl", "gmxc.lvl", "mx.lvl", "cx.lvl", "gbx.lvl", "SH0", "MC0", "ACV", "CN0"};
+        YogaGpuBringup::CmdDbEntry *entries[9] = {&eGfx, &eGmxc, &eMx, &eCx, &eGbx, &eSh0, &eMc0, &eAcv, &eCn0};
+        for (unsigned i = 0; i < 9u; ++i)
+            if (YogaGpuBringup::lookupCmdDb(readCmdDb, names[i], *entries[i], rep.cmdDbMagic)) rep.cmdDbFound |= 1u << i;
+        Arc gfx, sec, mx, cx, gbx;
+        gfx.load(eGfx);
+        sec.load(eGmxc.found ? eGmxc : eMx);
+        mx.load(eMx);
+        cx.load(eCx);
+        if (eGbx.found) gbx.load(eGbx);
+        rep.gfxCount = gfx.count;
+        rep.secCount = sec.count;
+        rep.mxCount = mx.count;
+        rep.cxCount = cx.count;
+        rep.gbxCount = gbx.count;
+        for (unsigned i = 0; i < 8u; ++i) {
+            rep.gfxLevels[i] = gfx.level[i];
+            rep.cxLevels[i] = cx.level[i];
+            rep.mxLevels[i] = mx.level[i];
+        }
+        auto arcVote = [](const Arc &pri, const Arc &second, uint32_t level, uint32_t &vote) {
+            const int p = pri.index(level, false);
+            if (p < 0) return false;
+            const int q = second.index(pri.level[p], true);
+            if (q < 0) return false;
+            vote = (uint32_t(pri.level[p]) << 16) | (uint32_t(q) << 8) | uint32_t(p);
+            return true;
+        };
+        bool votesOk = rep.faultCount == faultsBeforeTables && (rep.cmdDbFound & 0x1edu) == 0x1edu &&
+                       gfx.count && sec.count && mx.count && cx.count;
+        votesOk = votesOk && arcVote(gfx, sec, 0u, rep.gxVote[0]) && arcVote(gfx, sec, kGpuLevel, rep.gxVote[1]) &&
+                  arcVote(cx, mx, 0u, rep.cxVote[0]) && arcVote(cx, mx, kGmuLevel, rep.cxVote[1]);
+        if (votesOk) {
+            rep.depVote[0] = 0xffffffffu;
+            rep.depVote[1] = (0x3fffu << 14) | (uint32_t(mx.index(kGpuLevel, true)) << 8) | 0xffu;
+            if (gbx.count) {
+                const int bx = gbx.index(gfx.level[gfx.index(kGpuLevel, false)], true);
+                rep.depVote[1] = (rep.depVote[1] & ~(0x3fu << 20)) | (uint32_t(bx) << 20);
+            }
+        }
+        // Bus votes: SH0 (width 16), MC0 (width 4) and the fixed ACV, as the catalog lists them for this family.
+        const YogaGpuBringup::CmdDbEntry *bcm[3] = {&eSh0, &eMc0, &eAcv};
+        const uint32_t busWidth[3] = {16u, 4u, 0u};
+        for (unsigned i = 0; votesOk && i < 3u; ++i) {
+            rep.bcmAddr[i] = bcm[i]->addr;
+            rep.bcmUnit[i] = YogaGpuBringup::le32(bcm[i]->aux);
+            rep.bcmWidthVcd[i] = YogaGpuBringup::le32(bcm[i]->aux + 4u);
+            if (bcm[i]->len < 8u || (i < 2u && (!rep.bcmUnit[i] || !(rep.bcmWidthVcd[i] & 0xffffu)))) votesOk = false;
+        }
+        rep.bcmAddr[3] = eCn0.addr;
+        if (!votesOk) {
+            rep.phase = rep.faultCount != faultsBeforeTables ? "cmddb-fault" : "cmddb-incomplete";
+            stopGmu();
+            return;
+        }
+        for (unsigned i = 0; i < 3u; ++i) {
+            const bool commit = i == 2u || ((rep.bcmWidthVcd[i] >> 16) & 0xffu) != ((rep.bcmWidthVcd[i + 1u] >> 16) & 0xffu);
+            rep.bwVote[0][i] = YogaGpuBringup::bcmCmd(commit, false, 0u, 0u);
+            if (commit) rep.ddrWait |= 1u << i;
+            if (i == 2u) {
+                rep.bwVote[1][i] = YogaGpuBringup::bcmCmd(commit, true, 0u, kGpuBwKbps >= kAcvPerfModeBw ? kAcvPerfMode : 0u);
+                continue;
+            }
+            uint64_t peak = uint64_t(kGpuBwKbps) * (rep.bcmWidthVcd[i] & 0xffffu) / busWidth[i];
+            peak = peak * 1000u / rep.bcmUnit[i];
+            const uint32_t vote = peak < 1u ? 1u : (peak > 0x3fffu ? 0x3fffu : uint32_t(peak));
+            rep.bwVote[1][i] = YogaGpuBringup::bcmCmd(commit, true, vote, vote);
+        }
+
+        // HFI over the two queues set up above: commands in queue 0, answers in queue 1. Nothing takes the GMU
+        // interrupt here, so the answer is polled. The GMU clock may still be the crystal, so the waits are long.
+        auto loadHfi32 = [&](uint32_t off) -> uint32_t {
+            cleanVa(hfiVa + off, 4u);
+            return *reinterpret_cast<const volatile uint32_t *>(hfiVa + off);
+        };
+        auto storeHfi32 = [&](uint32_t off, uint32_t val) {
+            // Drop the cached line first: the GMU updates its own index in the same line through DMA.
+            cleanVa(hfiVa + off, 4u);
+            *reinterpret_cast<volatile uint32_t *>(hfiVa + off) = val;
+            cleanVa(hfiVa + off, 4u);
+        };
+        uint32_t hfiSeq = 0;
+        auto hfiSend = [&](uint32_t msgId, const uint32_t *payload, uint32_t payloadDw) -> int32_t {
+            constexpr uint32_t q0Hdr = 24u, q1Hdr = 24u + 48u, q0Dat = 4096u, q1Dat = 8192u, qSize = 1024u;
+            uint32_t ridx = 0, widx = 0;
+            for (unsigned t = 0; t < 2000u; ++t) {
+                ridx = loadHfi32(q0Hdr + 40u);
+                widx = loadHfi32(q0Hdr + 44u);
+                if (ridx == widx) break;
+                delayUs(500u);
+            }
+            if (ridx != widx) return -1;
+            hfiSeq = (hfiSeq + 1u) & 0xfffu;
+            cleanVa(hfiVa + q0Dat, 4096u);
+            auto *q0 = reinterpret_cast<volatile uint32_t *>(hfiVa + q0Dat);
+            uint32_t idx = widx;
+            q0[idx] = (hfiSeq << 20) | ((1u + payloadDw) << 8) | (msgId & 0xffu);
+            idx = (idx + 1u) % qSize;
+            for (uint32_t i = 0; i < payloadDw; ++i) {
+                q0[idx] = payload[i];
+                idx = (idx + 1u) % qSize;
+            }
+            while (idx & 3u) {
+                q0[idx] = 0xfafafafau;
+                idx = (idx + 1u) % qSize;
+            }
+            cleanVa(hfiVa + q0Dat, 4096u);
+            storeHfi32(q0Hdr + 44u, idx);
+            writeGpu(kH2gIrqSet, 1u);
+            for (unsigned round = 0; round < 8u; ++round) {
+                uint32_t info = 0, rr = 0, rw = 0;
+                for (unsigned t = 0; t < 2000u; ++t) {
+                    info = readGpu(kG2hIrqInfo);
+                    rr = loadHfi32(q1Hdr + 40u);
+                    rw = loadHfi32(q1Hdr + 44u);
+                    if ((info & 1u) || rr != rw) break;
+                    delayUs(1000u);
+                }
+                if (!(info & 1u) && rr == rw) return -2;
+                if (info & 1u) writeGpu(kG2hIrqClr, 1u);
+                for (unsigned m = 0; m < 16u; ++m) {
+                    rr = loadHfi32(q1Hdr + 40u);
+                    rw = loadHfi32(q1Hdr + 44u);
+                    if (rr == rw) break;
+                    cleanVa(hfiVa + q1Dat, 4096u);
+                    auto *q1 = reinterpret_cast<const volatile uint32_t *>(hfiVa + q1Dat);
+                    const uint32_t w0 = q1[rr % qSize];
+                    const uint32_t words = (w0 >> 8) & 0xffu;
+                    rep.hfiRxId = w0 & 0xffu;
+                    for (unsigned k = 0; k < 4u; ++k) rep.hfiRxWords[k] = q1[(rr + k) % qSize];
+                    storeHfi32(q1Hdr + 40u, (rr + (words ? ((words + 3u) & ~3u) : 4u)) % qSize);
+                    if (rep.hfiRxId == 100u) {   // HFI_F2H_MSG_ERROR
+                        rep.hfiErrCode = rep.hfiRxWords[1];
+                        rep.hfiErrPayload[0] = rep.hfiRxWords[2];
+                        rep.hfiErrPayload[1] = rep.hfiRxWords[3];
+                        return -3;
+                    }
+                    // The answer names the command it belongs to in its second word (a6xx_hfi_wait_for_ack).
+                    if (((rep.hfiRxWords[1] >> 20) & 0xfffu) == hfiSeq) return rep.hfiRxWords[2] == 0u ? 0 : -4;
+                }
+            }
+            return -5;
+        };
+        auto step = [&](unsigned bit, const char *failure, uint32_t msgId, const uint32_t *payload, uint32_t dw) {
+            if ((rep.hfiLastErr = hfiSend(msgId, payload, dw)) != 0 || rep.faultCount != faultsBeforeTables) {
+                rep.phase = failure;
+                return false;
+            }
+            rep.hfiStepMask |= 1u << bit;
+            return true;
+        };
+        // HFI_H2F_MSG_TABLE, type HFI_TABLE_GPU_PERF: {count, stride 3: vote, dependency vote, kHz} for the GPU,
+        // then {count, stride 2: vote, kHz} for the GMU.
+        const uint32_t perf[16] = {0u, 1u, 2u, 3u, rep.gxVote[0], rep.depVote[0], 0u, rep.gxVote[1], rep.depVote[1],
+                                   kGpuFreqKhz, 2u, 2u, rep.cxVote[0], 0u, rep.cxVote[1], kGmuFreqKhz};
+        uint32_t bw[158] = {};   // a6xx_hfi_msg_bw_table without its header
+        bw[0] = 2u;              // bw_level_num
+        bw[1] = 1u;              // cnoc_cmds_num
+        bw[2] = 3u;              // ddr_cmds_num
+        bw[3] = 1u;              // cnoc_wait_bitmask
+        bw[4] = rep.ddrWait;
+        bw[5] = eCn0.addr;
+        bw[11] = YogaGpuBringup::bcmCmd(true, false, 0u, 0u);
+        bw[17] = YogaGpuBringup::bcmCmd(true, true, 0u, 1u);
+        for (unsigned i = 0; i < 3u; ++i) {
+            bw[23u + i] = rep.bcmAddr[i];
+            bw[31u + i] = rep.bwVote[0][i];
+            bw[39u + i] = rep.bwVote[1][i];
+        }
+        const uint32_t zero[2] = {0u, 0u};
+        const uint32_t vote[3] = {1u, 1u, 1u};   // ack_type blocking, perf index 1, bus index 1
+        const bool started = step(0u, "hfi-perf-fail", 15u, perf, 16u) && step(1u, "hfi-bw-fail", 3u, bw, 158u) &&
+                             step(2u, "hfi-cfw-fail", 14u, zero, 1u) && step(3u, "hfi-start-fail", 10u, nullptr, 0u) &&
+                             step(4u, "hfi-vote-fail", 30u, vote, 3u);
+        if (!started) {
+            stopGmu();
+            return;
+        }
+
+        // Step 8: ask the GMU to turn the GX domain on and keep it on (GMU_OOB_GPU_SET: request bit 30, answer 31).
+        setStep(8u);
+        stage("gx on");
+        writeGpu(kH2gIrqSet, 1u << 30);
+        for (unsigned t = 0; t < 30000u && rep.faultCount == faultsBeforeTables; ++t) {
+            rep.oobG2h = readGpu(kG2hIrqInfo);
+            rep.oobPolls = t + 1u;
+            if (rep.oobG2h >> 31) break;
+            delayUs(100u);
+        }
+        if (!(rep.oobG2h >> 31)) {
+            rep.phase = "oob-timeout";
+            writeGpu(kH2gIrqSet, 1u << 31);
+            stopGmu();
+            return;
+        }
+        writeGpu(kG2hIrqClr, 1u << 31);
+        rep.gxPwrStatus = readGpu(kPwrClkStatus);
+        rep.gxGdscr = readGpu(kGxGdscr);
+        {
+            uint64_t esr = 0;
+            (void)safeReadCxMisc(kCxMiscPwrClk, rep.cxMiscPwr, esr);
+        }
+        rep.gxOn = (rep.gxPwrStatus & 3u) == 0u;
+        if (rep.gxOn) rep.rbbmStatus = readGpu(kRbbmStatus);
+
+        // Step 9: release the request and let the GMU take everything down itself (a6xx_gmu_shutdown).
+        setStep(9u);
+        stage("slumber");
+        writeGpu(kH2gIrqSet, 1u << 31);
+        delayUs(5000u);
+        writeGpu(kPowerCounterEnable, 0u);
+        rep.slumberErr = hfiSend(33u, zero, 2u);   // HFI_H2F_MSG_PREPARE_SLUMBER
+        writeGpu(kAoAhbFenceCtrl, 0u);
+        writeGpu(kFalNextIntf, 1u);
+        for (unsigned t = 0; rep.slumberErr == 0 && t < 10000u; ++t) {
+            rep.busyStatus = readGpu(kCxBusyStatus);
+            rep.busyPolls = t + 1u;
+            if (!(rep.busyStatus & (1u << 30))) {
+                rep.slumbered = true;
+                break;
+            }
+            delayUs(100u);
+        }
+        rep.phase = !rep.gxOn ? "gx-still-off" : (rep.slumbered ? "gx-on-then-slumber" : "gx-on-slumber-failed");
+        stopGmu();
     }
 };

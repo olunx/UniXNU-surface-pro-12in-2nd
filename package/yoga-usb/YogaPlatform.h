@@ -496,29 +496,33 @@ extern "C" void surface_gpu_probe(void)
     IOLog("Surface GPU: probe end\n");
 }
 
-// Surface: bounded cold boot of the Adreno X2 GMU with the public gen80100 image (surface-gpu-gmu=1), called once
-// from the sampler after the read-only probe. SurfaceGpuGmu::run undoes its own changes before it returns.
+// Surface: bounded cold boot of the Adreno X2 GMU with the public gen80100 image, called once from the sampler
+// after the read-only probe. surface-gpu-gmu=1 stops at the HFI control handshake; =2 goes on through the HFI
+// start messages and one GX power-on, then lets the GMU slumber. SurfaceGpuGmu::run undoes its own changes.
 extern "C" void surface_gpu_gmu_boot(void);
 extern "C" void surface_gpu_gmu_boot(void)
 {
     unsigned enabled = 0;
-    if (!PE_parse_boot_argn("surface-gpu-gmu", &enabled, sizeof(enabled)) || enabled != 1) return;
-    IOLog("Surface GMU: bounded boot start, image %u bytes\n", kSurfaceGen80100GmuFwLen);
+    if (!PE_parse_boot_argn("surface-gpu-gmu", &enabled, sizeof(enabled)) || (enabled != 1 && enabled != 2)) return;
+    IOLog("Surface GMU: bounded boot start, mode %u, image %u bytes\n", enabled, kSurfaceGen80100GmuFwLen);
     auto *ccMap = yogaMapMmio(0x03d90000u, 0xa000u, 0);
     auto *gpuMap = yogaMapMmio(0x03d00000u, 0x90000u, 0);
     auto *smmuMap = yogaMapMmio(0x03da0000u, 0x40000u, 0);
     auto *gccMap = yogaMapMmio(0x00171000u, 0x1000u, 0);
     auto *cxMap = yogaMapMmio(0x03d9e000u, 0x2000u, kIOMapReadOnly);
+    // The AOP command database (aop-cmd-db@81c60000 in glymur.dtsi) holds the rail levels and bus nodes.
+    auto *cmdDbMap = enabled == 2 ? yogaMapMem(0x81c60000u, 0x20000u, kIOMapWriteCombineCache, kIOMapReadOnly) : nullptr;
     YogaDmaBuf tables, misc, debug, icache;
     const bool dma = tables.alloc(128u * 1024u, true) && misc.alloc(64u * 1024u, true) &&
                      debug.alloc(SurfaceGpuGmu::kDebugSize, true) && icache.alloc(SurfaceGpuGmu::kIcacheSize, false);
     SurfaceGmuReport rep = {};
-    if (ccMap && gpuMap && smmuMap && gccMap && cxMap && dma) {
+    if (ccMap && gpuMap && smmuMap && gccMap && cxMap && dma && (enabled == 1 || cmdDbMap)) {
         auto *cc = reinterpret_cast<volatile uint32_t *>(ccMap->getVirtualAddress());
         auto *gpu = reinterpret_cast<volatile uint32_t *>(gpuMap->getVirtualAddress());
         auto *smmu = reinterpret_cast<volatile uint32_t *>(smmuMap->getVirtualAddress());
         auto *gcc = reinterpret_cast<volatile uint32_t *>(gccMap->getVirtualAddress());
         auto *cx = reinterpret_cast<volatile const uint32_t *>(cxMap->getVirtualAddress());
+        auto *cmdDb = cmdDbMap ? reinterpret_cast<volatile const uint32_t *>(cmdDbMap->getVirtualAddress()) : nullptr;
         SurfaceGmuArena arena = {};
         arena.cb1TablesVa = tables.va;
         arena.cb1TablesPa = tables.pa;
@@ -530,7 +534,7 @@ extern "C" void surface_gpu_gmu_boot(void)
         arena.icacheVa = icache.va;
         arena.icacheBytes = icache.bytes;
         SurfaceGpuGmu::run(
-            arena, kSurfaceGen80100GmuFw, kSurfaceGen80100GmuFwLen,
+            enabled, arena, kSurfaceGen80100GmuFw, kSurfaceGen80100GmuFwLen,
             [cc](uint32_t off, uint32_t &v, uint64_t &esr) {
                 if (off >= 0xa000u) { v = ~0u; esr = 0; return false; }
                 return yoga_safe_mmio_rd32(cc + off / 4u, &v, &esr);
@@ -567,13 +571,18 @@ extern "C" void surface_gpu_gmu_boot(void)
                 if (off >= 0x2000u) { v = ~0u; esr = 0; return false; }
                 return yoga_safe_mmio_rd32(cx + off / 4u, &v, &esr);
             },
+            [cmdDb](uint32_t off, uint32_t &v, uint64_t &esr) {
+                if (!cmdDb || off >= 0x20000u) { v = ~0u; esr = 0; return false; }
+                return yoga_safe_mmio_rd32(cmdDb + off / 4u, &v, &esr);
+            },
             [&icache](uint32_t off) { return icache.pagePa(off); },
             [](const void *va, size_t len) { yogaCleanVa(va, len); },
             [](unsigned us) { IODelay(us); },
             [](const char *name) {
-                // The log writer commits every 2 s: a stage that stalls leaves its name on the disk.
+                // Console lines reach the on-disk log late (boot 10: up to ~12 s after IOLog returned), so a
+                // stage that stalls may not leave its name; the pause gives the writer its best chance.
                 IOLog("Surface GMU: next %s\n", name);
-                IOSleep(2500);
+                IOSleep(4000);
             },
             rep);
     } else {
@@ -601,6 +610,26 @@ extern "C" void surface_gpu_gmu_boot(void)
           rep.g2hInfo, rep.aoIntStatus, rep.fenceStatus, rep.pwrClkStatus, rep.cb1Fsr, rep.cb1FarHi, rep.cb1FarLo,
           rep.cb1Fsynr0, rep.gmuLog[0], rep.gmuLog[1], rep.gmuLog[2], rep.gmuLog[3], rep.gmuLog[4], rep.gmuLog[5],
           rep.gmuLog[6], rep.gmuLog[7]);
+    if (enabled == 2) {
+        IOLog("Surface GMU cmddb: magic=%x found=%x gfx=%u:%u/%u/%u/%u/%u/%u/%u/%u sec=%u mx=%u:%u/%u/%u/%u cx=%u:%u/%u/%u/%u gbx=%u\n",
+              rep.cmdDbMagic, rep.cmdDbFound, rep.gfxCount, rep.gfxLevels[0], rep.gfxLevels[1], rep.gfxLevels[2],
+              rep.gfxLevels[3], rep.gfxLevels[4], rep.gfxLevels[5], rep.gfxLevels[6], rep.gfxLevels[7], rep.secCount,
+              rep.mxCount, rep.mxLevels[0], rep.mxLevels[1], rep.mxLevels[2], rep.mxLevels[3], rep.cxCount,
+              rep.cxLevels[0], rep.cxLevels[1], rep.cxLevels[2], rep.cxLevels[3], rep.gbxCount);
+        IOLog("Surface GMU votes: gx=%x/%x dep=%x/%x cx=%x/%x bcm=%x/%x/%x cn0=%x unit=%x/%x/%x wv=%x/%x/%x bw0=%x/%x/%x bw1=%x/%x/%x wait=%x\n",
+              rep.gxVote[0], rep.gxVote[1], rep.depVote[0], rep.depVote[1], rep.cxVote[0], rep.cxVote[1],
+              rep.bcmAddr[0], rep.bcmAddr[1], rep.bcmAddr[2], rep.bcmAddr[3], rep.bcmUnit[0], rep.bcmUnit[1],
+              rep.bcmUnit[2], rep.bcmWidthVcd[0], rep.bcmWidthVcd[1], rep.bcmWidthVcd[2], rep.bwVote[0][0],
+              rep.bwVote[0][1], rep.bwVote[0][2], rep.bwVote[1][0], rep.bwVote[1][1], rep.bwVote[1][2], rep.ddrWait);
+        IOLog("Surface GMU hfi: steps=%x err=%d rx_id=%u rx=%x/%x/%x/%x fw_err=%x:%x/%x\n", rep.hfiStepMask,
+              rep.hfiLastErr, rep.hfiRxId, rep.hfiRxWords[0], rep.hfiRxWords[1], rep.hfiRxWords[2], rep.hfiRxWords[3],
+              rep.hfiErrCode, rep.hfiErrPayload[0], rep.hfiErrPayload[1]);
+        IOLog("Surface GMU gx: oob=%x polls=%u pwr=%x gdscr=%x cx_misc=%x on=%u rbbm=%x\n", rep.oobG2h, rep.oobPolls,
+              rep.gxPwrStatus, rep.gxGdscr, rep.cxMiscPwr, unsigned(rep.gxOn), rep.rbbmStatus);
+        IOLog("Surface GMU down: slumber=%d busy=%x polls=%u ok=%u pwr=%x gdscr=%x rsc=%x polls=%u slept=%u\n",
+              rep.slumberErr, rep.busyStatus, rep.busyPolls, unsigned(rep.slumbered), rep.pwrAfter, rep.gxGdscrAfter,
+              rep.rscStatus, rep.rscPolls, unsigned(rep.rscSlept));
+    }
     for (unsigned i = 0; i < rep.faultCount && i < 6u; ++i) {
         const auto &f = rep.faults[i];
         IOLog("Surface GMU FAULT[%u/%u]: step=%u region=%u off=0x%x %s esr=0x%llx\n", i, rep.faultCount,
@@ -611,6 +640,7 @@ extern "C" void surface_gpu_gmu_boot(void)
     debug.free();
     misc.free();
     tables.free();
+    if (cmdDbMap) cmdDbMap->release();
     if (cxMap) cxMap->release();
     if (gccMap) gccMap->release();
     if (smmuMap) smmuMap->release();

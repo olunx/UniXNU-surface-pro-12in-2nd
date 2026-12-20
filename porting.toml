@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "board.toml: changed for the HFI start sequence and GX power-on test (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   ".github/workflows/stage1-kernel.yml: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
@@ -126,6 +127,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "board.toml: changed for the HFI start sequence and GX power-on test (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
@@ -213,6 +215,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceGpuGmu.h: changed for the HFI start sequence and GX power-on test (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/SurfaceGpuGmu.h: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "Boot 8 log: controller 0 (0x0a600000) readable with no device, controller 1 (0x0a800000) carries the disk; port speed ID 3 (high speed), 1953525168 sectors, root [4196352, 38309888). All three windows mount (SystemOS and App volumes ready, uuid_matches=1). tools/make-surface-usb-disk.py gains --update-loader: it checks the GPT, the SHNGROOT header hash and the log header, empties the boot log and replaces only the files on partition 1.",
   "Owner's Mac, 2026-12-20: --images-only extracted and verified all three images (OS and SystemOS are AEA members in this IPSW, App is plain; 17.5 GB of root windows). The first disk run stopped before any write to the disk: /usr/sbin/gpt answered \"gpt create: operation not permitted: create\" for the external USB disk under sudo. The tool now writes the protective MBR and both GPT copies itself and writes the root windows and the log through the whole-disk raw node at the partition offsets; only the FAT32 partition still needs its device node (newfs_msdos, diskutil mount). --dump-log finds partition 3 by reading the GPT.",
@@ -257,6 +260,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "SurfaceGpuGmu.h mode 2 (surface-gpu-gmu=2) continues after the HFI control handshake as mainline a6xx_hfi_start and a6xx_gmu_set_oob do for a8xx: votes built from the AOP command database (0x81c60000) the way a6xx_gmu_rpmh_votes_init builds them (gfx.lvl against gmxc.lvl or mx.lvl, the dependency vote with the mx index and, when gbx.lvl exists, the BX corner in bits 25:20, cx.lvl against mx.lvl, SH0/MC0 from unit and width with x and y both voted, ACV fixed without perf mode below 16500000 kB/s, commit on the last BCM of a VCD); HFI_H2F_MSG_TABLE type GPU_PERF with two GPU levels (off, 310 MHz at LOW_SVS_D1) and two GMU levels (off, 575 MHz at LOW_SVS); the bus table with two levels (off, 2136719 kB/s); CORE_FW_START; START; GX_BW_PERF_VOTE (blocking, index 1/1); GMU_OOB_GPU_SET (request bit 30, answer bit 31). It then reads GMU_PWR_CLK_STATUS (0x1f7e8), the gxclkctl GX GDSCR, CX_MISC status and A8XX RBBM_STATUS (dword 0x12), releases the request, sends PREPARE_SLUMBER, writes the fence and FALNEXT registers as a6xx_gmu_notify_slumber does, resets the core and sends the RSC sleep request (RSCC at GPU base + 0x50000, status bit 16). The catalog entry 0x44060000 has no CLX or thin-memory table, so none is sent; ACD and IFPC are not enabled. Answers are polled from queue 1 with 2 s rounds because the GMU clock is still the crystal. The queue code is YogaGpuBringup's, with the cache line dropped before each index update. Not run on the device.",
   "Boot 10: the GMU of the X2-45 cold-boots with the public gen80100_gmu.bin and GMU chip id 0x080a0000: init result 0x100 after 232 polls, HFI control status 1 on the first poll, HFI version register 0x20070001, no MMIO fault, no SMMU context fault (FSR 0x400 is the format field), GX still down (pwr_clk=3). The SMMU was already enabled by the firmware (sCR0 0x260406, CLIENTPD clear, USFCFG set) with no valid stream match entry. gpu_cc_gmu_clk_src is on the 19.2 MHz crystal (CFG 0x100000, gpu_cc_pll0 not running), so the GMU ran about thirty times slower than mainline runs it; bring-up of gpu_cc_pll0 is open. The ahb branch enable bit does not latch (0x08000000 before and after the write) while the branch reports running. Whether 0x080a0000 is the right chip id is only confirmed as far as GMU init; the HFI start sequence uses it next.",
   "The generated firmware header carries kYogaGen70500GmuFw / kYogaGen70500SqeFw with length 0 on this board (prelink text budget, see packaging); YogaGpuBringup::run returns bad-arena for them.",
   "tools/fetch-yoga-gpu-fw.py also fetches qcom/gen80100_gmu.bin at the same pinned linux-firmware commit and emits kSurfaceGen80100GmuFw into the generated header; the image is not committed.",
@@ -301,6 +305,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed for the HFI start sequence and GX power-on test (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
