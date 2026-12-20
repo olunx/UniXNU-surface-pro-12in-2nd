@@ -1,0 +1,35 @@
+diff --git a/ArmCpu.cpp b/ArmCpu.cpp
+index f756409..88379d4 100644
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -468,8 +468,11 @@ bool ArmCpu::mapGic (void)
+     return false;
+   }
+   dist = static_cast<uintptr_t> (distributor->getVirtualAddress ());
+-  if (((read32 (dist, 0xffe8) >> 4) & 15) != 3) {
+-    return false;
++  // GICD_PIDR2.ArchRev. The Surface Pro 12-inch 2nd Edition (Kalambo) has a GICv4 and no hypervisor in front of it; the
++  // distributor, redistributor and CPU interface are programmed the same way for everything this driver uses.
++  const uint32_t pidr2 = read32 (dist, 0xffe8);
++  if (((pidr2 >> 4) & 15) != 3 && ((pidr2 >> 4) & 15) != 4) {
++    panic ("ArmCpu: GIC architecture revision %u is not supported (GICD_PIDR2 0x%x)", (pidr2 >> 4) & 15, pidr2);
+   }
+   redistBase = static_cast<uintptr_t> (redistributors->getVirtualAddress ());
+   redistSize = regions[3];
+@@ -533,7 +536,15 @@ bool ArmCpu::wakeRedistributor (bool local)
+ 
+ bool ArmCpu::prepareGic (void)
+ {
+-  if (!mapGic () || !initDistributor () || !wakeRedistributor (true)) { return false; }
++  // The boot core must not fall through to the prelinked AppleARMCPU when its GIC cannot be prepared: that class panics with
++  // "CPU configuration in device tree is invalid" and hides the cause. Name the failing step instead.
++  if (!mapGic ()) { panic ("ArmCpu: GIC mapping failed: /arm-io/intc, its reg, compatible or the /arm-io ranges"); }
++  if (!initDistributor ()) { panic ("ArmCpu: GIC distributor did not settle, GICD_CTLR 0x%x", read32 (dist, 0)); }
++  if (!wakeRedistributor (true)) {
++    panic ("ArmCpu: redistributor not usable for affinity 0x%llx: frame 0 GICR_TYPER 0x%llx, last offset 0x%x, stride 0x%x, size 0x%llx, found %u",
++           static_cast<unsigned long long> (affinity), static_cast<unsigned long long> (read64 (redistBase, 8)), armcpu_gic_typer_probe[0],
++           armcpu_gic_stride, static_cast<unsigned long long> (redistSize), redist != 0 ? 1U : 0U);
++  }
+   gGicShared = 1;
+   return true;
+ }
