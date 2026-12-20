@@ -18,11 +18,15 @@ arguments in the menu, so no file system and no file extents are involved. The X
 same data in files on an exFAT volume and measured their extents with a Windows script.
 
 Only an external USB whole disk with 512-byte sectors is accepted, and only after the exact
-confirmation text has been typed. Python 3.9 or later, standard library only. The AEA key of the OS
+confirmation text has been typed. The partition table and both raw partitions are written through
+the whole-disk node by this tool itself: /usr/sbin/gpt refuses "create" on current macOS
+("operation not permitted"). Python 3.9 or later, standard library only. The AEA key of the OS
 image is fetched with `ipsw` (brew install blacktop/tap/ipsw) and used by /usr/bin/aea.
 """
 
 import argparse
+import binascii
+import fcntl
 import hashlib
 import json
 import os
@@ -294,102 +298,152 @@ def read_at(fd, offset, size):
     return b''.join(parts)
 
 
-def write_root(device, placed, header, total):
-    fd = os.open(device, os.O_RDWR)
-    try:
-        write_at(fd, 0, header)
-        write_at(fd, HEADER_SIZE, bytes(MIB - HEADER_SIZE))
-        for name, path, offset, size, _ in placed:
-            done = 0
-            with open(path, 'rb') as source:
-                while done < size:
-                    block = source.read(min(CHUNK, size - done))
-                    if not block:
-                        raise Refused(f'{path.name}: short read')
-                    write_at(fd, offset + done, block)
-                    done += len(block)
-                    if done % (1024 * MIB) < CHUNK or done == size:
-                        say(f'  {name}: wrote {done / 1e9:.1f} of {size / 1e9:.1f} GB')
-            tail = (size + MIB - 1) // MIB * MIB - size
-            if tail:
-                write_at(fd, offset + size, bytes(tail))
-        os.fsync(fd)
-        if read_at(fd, 0, HEADER_SIZE) != header:
-            raise Refused('root header readback mismatch')
-        for name, _, offset, size, digest in placed:
-            say(f'  {name}: reading back')
-            position = [offset]
+def write_root(fd, base, placed, header, total):
+    """Write the root windows at byte offset `base` of the open device and read them back."""
+    write_at(fd, base, header)
+    write_at(fd, base + HEADER_SIZE, bytes(MIB - HEADER_SIZE))
+    for name, path, offset, size, _ in placed:
+        done = 0
+        with open(path, 'rb') as source:
+            while done < size:
+                block = source.read(min(CHUNK, size - done))
+                if not block:
+                    raise Refused(f'{path.name}: short read')
+                write_at(fd, base + offset + done, block)
+                done += len(block)
+                if done % (1024 * MIB) < CHUNK or done == size:
+                    say(f'  {name}: wrote {done / 1e9:.1f} of {size / 1e9:.1f} GB')
+        tail = (size + MIB - 1) // MIB * MIB - size
+        if tail:
+            write_at(fd, base + offset + size, bytes(tail))
+    os.fsync(fd)
+    if read_at(fd, base, HEADER_SIZE) != header:
+        raise Refused('root header readback mismatch')
+    for name, _, offset, size, digest in placed:
+        say(f'  {name}: reading back')
+        position = [base + offset]
 
-            def read(count):
-                block = read_at(fd, position[0], count)
-                position[0] += len(block)
-                return block
-            if sha256_stream(read, size) != digest:
-                raise Refused(f'{name}: readback SHA-256 mismatch on the disk')
-    finally:
-        os.close(fd)
+        def read(count):
+            block = read_at(fd, position[0], count)
+            position[0] += len(block)
+            return block
+        if sha256_stream(read, size) != digest:
+            raise Refused(f'{name}: readback SHA-256 mismatch on the disk')
     assert total % MIB == 0
 
 
-def write_log(device):
+def write_log(fd, base):
     identity = uuid.uuid4().bytes
     header = bytearray(4096)
     header[0:8] = b'YOGALOG1'
     header[8:24] = identity
     struct.pack_into('<I', header, 24, LOG_BLOCKS)
-    fd = os.open(device, os.O_RDWR)
-    try:
-        write_at(fd, 0, bytes(header))
-        write_at(fd, 4096, bytes((LOG_BLOCKS - 1) * 4096))
-        os.fsync(fd)
-        if read_at(fd, 0, 4096) != bytes(header):
-            raise Refused('log header readback mismatch')
-    finally:
-        os.close(fd)
+    write_at(fd, base, bytes(header))
+    write_at(fd, base + 4096, bytes((LOG_BLOCKS - 1) * 4096))
+    os.fsync(fd)
+    if read_at(fd, base, 4096) != bytes(header):
+        raise Refused('log header readback mismatch')
     return identity.hex()
 
 
 # --- partitioning ---------------------------------------------------------------------------------
 
-def partition(name, root_sectors):
-    gpt = tool('gpt', 'the macOS gpt command is needed to write the partition table')
-    device = f'/dev/{name}'
+def open_disk(name, write):
+    device = f'/dev/r{name}'
+    try:
+        return os.open(device, os.O_RDWR if write else os.O_RDONLY)
+    except PermissionError:
+        raise Refused(f'macOS did not allow opening {device}. Give Terminal "Full Disk Access" in System Settings > '
+                      'Privacy & Security, quit and reopen Terminal, and run the same command again.')
+    except OSError as error:
+        raise Refused(f'{device} could not be opened: {error}')
+
+
+def media_sectors(fd):
+    if sys.platform == 'darwin':
+        count = struct.unpack('<Q', fcntl.ioctl(fd, 0x40086419, bytes(8)))[0]   # DKIOCGETBLOCKCOUNT
+        size = struct.unpack('<I', fcntl.ioctl(fd, 0x40046418, bytes(4)))[0]    # DKIOCGETBLOCKSIZE
+        if size != SECTOR:
+            raise Refused(f'the disk reports {size}-byte sectors')
+        return count
+    return os.fstat(fd).st_size // SECTOR
+
+
+GPT_ENTRIES = 128
+GPT_TABLE_SECTORS = GPT_ENTRIES * 128 // SECTOR
+
+
+def gpt_header(own, other, table, sectors, disk_guid, table_crc):
+    header = bytearray(struct.pack('<8sIIIIQQQQ16sQIII', b'EFI PART', 0x00010000, 92, 0, 0, own, other,
+                                   2 + GPT_TABLE_SECTORS, sectors - 2 - GPT_TABLE_SECTORS, disk_guid.bytes_le,
+                                   table, GPT_ENTRIES, 128, table_crc))
+    struct.pack_into('<I', header, 16, binascii.crc32(bytes(header)) & 0xffffffff)
+    return bytes(header) + bytes(SECTOR - len(header))
+
+
+def write_gpt(fd, root_sectors):
+    """Write a protective MBR and both GPT copies; return {index: (start sector, sectors)}."""
+    sectors = media_sectors(fd)
+    plan = ((1, ESP_SECTORS, TYPE_ESP, 'EFI System Partition'), (2, root_sectors, TYPE_RAW, 'surface-root'),
+            (3, LOG_SECTORS, TYPE_RAW, 'surface-log'), (4, JOURNAL_SECTORS, TYPE_RAW, 'surface-journal'))
     starts = {}
+    table = bytearray(GPT_ENTRIES * 128)
     cursor = ESP_START
-    plan = ((1, ESP_SECTORS, TYPE_ESP), (2, root_sectors, TYPE_RAW), (3, LOG_SECTORS, TYPE_RAW),
-            (4, JOURNAL_SECTORS, TYPE_RAW))
-    run('diskutil', 'unmountDisk', 'force', device)
-    run(gpt, 'destroy', device, check=False, capture=True)
-    run('diskutil', 'unmountDisk', 'force', device, check=False, capture=True)
-    run(gpt, 'create', '-f', device)
-    for index, sectors, kind in plan:
-        run('diskutil', 'unmountDisk', 'force', device, check=False, capture=True)
-        run(gpt, 'add', '-i', index, '-b', cursor, '-s', sectors, '-t', kind, device)
-        starts[index] = (cursor, sectors)
-        cursor += sectors
-    run('diskutil', 'unmountDisk', 'force', device, check=False, capture=True)
-    shown = run(gpt, '-r', 'show', device, capture=True).stdout.decode(errors='replace')
-    found = {}
-    for line in shown.splitlines():
-        fields = line.split()
-        if len(fields) >= 3 and fields[0].isdigit() and fields[1].isdigit() and fields[2].isdigit():
-            found[int(fields[2])] = (int(fields[0]), int(fields[1]))
-    if found != starts:
-        raise Refused(f'The partition table on {name} is not the one requested:\n{shown}')
+    for index, count, kind, label in plan:
+        struct.pack_into('<16s16sQQQ72s', table, (index - 1) * 128, uuid.UUID(kind).bytes_le, uuid.uuid4().bytes_le,
+                         cursor, cursor + count - 1, 0, label.encode('utf-16-le'))
+        starts[index] = (cursor, count)
+        cursor += count
+    if cursor > sectors - 2 - GPT_TABLE_SECTORS:
+        raise Refused('the disk is too small for this layout')
+    table_crc = binascii.crc32(bytes(table)) & 0xffffffff
+    disk_guid = uuid.uuid4()
+    mbr = bytearray(SECTOR)
+    struct.pack_into('<B3sB3sII', mbr, 446, 0, b'\x00\x02\x00', 0xee, b'\xff\xff\xff', 1, min(sectors - 1, 0xffffffff))
+    mbr[510:512] = b'\x55\xaa'
+    primary = gpt_header(1, sectors - 1, 2, sectors, disk_guid, table_crc)
+    backup = gpt_header(sectors - 1, 1, sectors - 1 - GPT_TABLE_SECTORS, sectors, disk_guid, table_crc)
+    head = bytes(mbr) + primary + bytes(table)
+    # Clear whatever the old layout left where the new partitions begin, so nothing old is recognised there.
+    write_at(fd, 0, head + bytes(ESP_START * SECTOR - len(head)))
+    for index in starts:
+        write_at(fd, starts[index][0] * SECTOR, bytes(MIB))
+    write_at(fd, (sectors - 1 - GPT_TABLE_SECTORS) * SECTOR, bytes(table) + backup)
+    os.fsync(fd)
+    if read_at(fd, 0, len(head)) != head or \
+            read_at(fd, (sectors - 1 - GPT_TABLE_SECTORS) * SECTOR, len(table) + SECTOR) != bytes(table) + backup:
+        raise Refused('partition table readback mismatch')
     return starts
 
 
-def wait_for(path):
-    for _ in range(100):
+def read_gpt(fd):
+    header = read_at(fd, SECTOR, SECTOR)
+    if header[:8] != b'EFI PART':
+        raise Refused('the disk has no GPT')
+    table_lba, count, size = struct.unpack_from('<QII', header, 72)
+    table = read_at(fd, table_lba * SECTOR, (count * size + SECTOR - 1) // SECTOR * SECTOR)
+    found = {}
+    for index in range(count):
+        first, last = struct.unpack_from('<QQ', table, index * size + 32)
+        if any(table[index * size:index * size + 16]):
+            found[index + 1] = (first, last - first + 1)
+    return found
+
+
+def wait_for(name, path):
+    for attempt in range(300):
         if os.path.exists(path):
             return
+        if attempt % 50 == 49:
+            run('diskutil', 'list', f'/dev/{name}', check=False, capture=True)   # nudges a rescan
         time.sleep(0.1)
-    raise Refused(f'{path} did not appear after the partition table was written')
+    shown = run('diskutil', 'list', f'/dev/{name}', check=False, capture=True).stdout.decode(errors='replace')
+    raise Refused(f'{path} did not appear after the partition table was written. Unplug the disk, plug it in again '
+                  f'and send this output:\n{shown}')
 
 
 def format_esp(name):
-    for index in (1, 2, 3, 4):
-        wait_for(f'/dev/r{name}s{index}')
+    wait_for(name, f'/dev/r{name}s1')
     run('diskutil', 'unmountDisk', 'force', f'/dev/{name}', check=False, capture=True)
     run('newfs_msdos', '-F', '32', '-v', 'UNIXNU', f'/dev/r{name}s1', capture=True)
 
@@ -490,9 +544,12 @@ def main():
                 raise Refused('Give the disk with --disk.')
             name, _ = check_disk(args.disk)
             run('diskutil', 'unmountDisk', 'force', f'/dev/{name}', check=False, capture=True)
-            fd = os.open(f'/dev/r{name}s3', os.O_RDONLY)
+            fd = open_disk(name, write=False)
             try:
-                data = read_at(fd, 0, LOG_BLOCKS * 4096)
+                parts = read_gpt(fd)
+                if 3 not in parts or parts[3][1] != LOG_SECTORS:
+                    raise Refused(f'{name} does not carry the layout of this tool.')
+                data = read_at(fd, parts[3][0] * SECTOR, LOG_BLOCKS * 4096)
             finally:
                 os.close(fd)
             if data[:8] != b'YOGALOG1':
@@ -518,13 +575,17 @@ def main():
             name, info = check_disk(args.disk)
             end = ESP_START + ESP_SECTORS + total // SECTOR + LOG_SECTORS + JOURNAL_SECTORS + 2048
             confirm(name, info, end * SECTOR, args.yes)
-            say('Writing the partition table')
-            starts = partition(name, total // SECTOR)
-            format_esp(name)
-            say('Writing the root windows (several minutes)')
             run('diskutil', 'unmountDisk', 'force', f'/dev/{name}', check=False, capture=True)
-            write_root(f'/dev/r{name}s2', placed, header, total)
-            log_id = write_log(f'/dev/r{name}s3')
+            fd = open_disk(name, write=True)
+            try:
+                say('Writing the partition table')
+                starts = write_gpt(fd, total // SECTOR)
+                say('Writing the root windows (several minutes)')
+                write_root(fd, starts[2][0] * SECTOR, placed, header, total)
+                log_id = write_log(fd, starts[3][0] * SECTOR)
+            finally:
+                os.close(fd)   # the last close of the writable whole-disk node makes macOS read the new table
+            format_esp(name)
             storage_args = storage_arguments(starts, total, log_id)
             report = {
                 'disk_bytes': int(info.get('TotalSize') or 0),
