@@ -114,7 +114,9 @@ kernel_args = [
   "sched_preemption_disable_debug_mode=0",
   "interrupt-masked-debug-mode=0",
   "acm_fastsim=1",
-  "smp=1",
+  # Secondary cores stay off: PSCI CPU_ON would start them at EL2 on this firmware, and nothing drops
+  # them to EL1 for XNU yet. The baseline uses smp=1.
+  "smp=0",
   "armcpu-self-ipi=1",
   # Keep the cold-boot mapping within the native 4 KiB bootstrap table budget.
   "window-auto=0",

@@ -1,0 +1,14 @@
+# Kernel addresses of the last device panic, for tools/symbolize.py in the Stage 1 build.
+# Fourth boot, 2026-12-20: "PAC failure from kernel with IA key while branching to x8", x0-x3 and x8 zero.
+0xfffffff00bb94e20   # pc
+0xfffffff00bb94e10   # lr, stripped
+0xfffffff00c30f390   # frames, in the order printed
+0xfffffff00bb93b2c
+0xfffffff00c30f840
+0xfffffff00bb92874
+0xfffffff00bb928c0
+0xfffffff00bb99e64
+0xfffffff00c2dd260
+0xfffffff00bb98670
+0xfffffff00bb96488   # kernel entry
+0xfffffff00bb983cc   # third boot: trapped APIAKeyLo_EL1 write

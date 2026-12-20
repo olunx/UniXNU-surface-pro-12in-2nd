@@ -240,6 +240,19 @@ jobs:
             --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
             --output-dir stage1-plain-out
 
+      # Names for the addresses of the last device panic, from the kernel this run linked.
+      - name: Symbolize the last device panic
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          for kernel in "$UNIXNU_OUT_DIR/kernel/kernel.macho" "$UNIXNU_OUT_DIR"/kernel/*kernel*; do
+            [[ -f "$kernel" ]] || continue
+            echo "symbolize: $kernel"
+            nm -n "$kernel" > "$RUNNER_TEMP/kernel.syms" 2>/dev/null || true
+            python3 UniXNU-surface-pro-12in-2nd/tools/symbolize.py "$RUNNER_TEMP/kernel.syms" \
+              UniXNU-surface-pro-12in-2nd/diagnostics/addresses.txt || true
+          done
+
       - name: Record the macOS prelink result
         if: always()
         env:

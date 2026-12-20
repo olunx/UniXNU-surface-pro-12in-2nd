@@ -302,7 +302,18 @@ ENTRY_S_NEW = """  ic iallu
   orr x4, x4, #0xf
   msr s3_4_c12_c9_5, x4
   isb
+  // The firmware leaves its Group 1 interrupts enabled at the CPU interface. Fourth Surface boot: one
+  // reached XNU before ArmCpu had installed a handler, and sleh_irq called a null pointer. Under a
+  // hypervisor the kernel starts with a quiet virtual GIC; give it the same here. ArmCpu clears the
+  // distributor and redistributor enables itself and sets ICC_IGRPEN1_EL1 when it is ready.
+  msr s3_0_c12_c12_7, xzr
+  isb
 6:
+  // The firmware's timers stay off as well.
+  msr cnthp_ctl_el2, xzr
+  msr cntp_ctl_el0, xzr
+  msr cntv_ctl_el0, xzr
+  isb
   // Orange at width-300: past the GIC system register enable.
   surface_mark 576, 0x8000, 0xFFFF, 0
   mrs x4, sctlr_el1

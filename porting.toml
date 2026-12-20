@@ -32,16 +32,17 @@ findings = [
   "Removed yoga-usb-cdc, yoga-cx-probe, yoga-gpu-bringup, yoga-gpu-live, gpu-owned-coherent, gpu-metal and gpu-addon from payload.kernel_args. Each gates X1E-specific register access in package/yoga-usb or package/yoga-cdc.",
   "The /chosen/yoga-gpu node still holds the Adreno X1-85 resources of the baseline. It is kept for the packaging check and is not valid for this board.",
   "UniXNU make-adt.py converts dts/surface_pro_12in_2nd.dts to an ADT on a Linux host (17808 bytes with the baseline board.toml).",
+  "payload.kernel_args passes smp=0 instead of the baseline's smp=1 (see cpu). stage1-kernel.yml prints symbol names for the addresses in diagnostics/addresses.txt after packing.",
 ]
 completion = [
   "Source pins resolve, the porting record check passes and the Stage 1 kernel builds in CI.",
 ]
 limits = [
-  "The build passes in CI (run 50506262024). On hardware the loader runs; no kernel output has been seen.",
+  "The build passes in CI. On hardware the kernel reaches IOKit start on one core and panics at its first interrupt (fourth boot, 2026-12-20).",
   "The SM8750 Oryon fragment and the Hamoa series were written for Oryon v1 and v2 cores; Oryon v3 behaviour is unknown.",
 ]
 next_action = [
-  "First hardware boot of the plain Stage 1 ESP.",
+  "Boot the build with the quiet GIC handoff.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/ccmd16/UniXNU-yoga-slim7x/tree/2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5", result = "Baseline repository and revision this board derives from." },
@@ -70,17 +71,20 @@ findings = [
   "tools/patch-darwinboot-el2.py now takes the exception vectors after ExitBootServices (VBAR_EL2, and VBAR_EL1 for the first kernel instructions), draws text into the frame buffer without boot services, flushes the tail in 2 MiB probes that skip and count a faulting chunk, and adds cyan, blue and orange squares along the EL2 path (width-228, -264, -300). Any other exception prints ESR, ELR and FAR on rows 3-5.",
   "Third hardware boot (probing build, 2026-12-20): every 2 MiB probe of the window tail faults (2956 of 2956, ESR 0x96000147: level 3 translation fault on DC CIVAC), so the firmware maps only the head the loader wrote; skipping takes 4 ms. The head flush, the EL2 MMU shutdown, HCR/CPTR, the GIC enable and the ERET all pass, and XNU paints its kernel-entry square at EL1. XNU then traps to EL2 with ESR 0x62300842 at ELR 0x8C4B983CC, 0x1F44 past the entry: a write to S3_0_C2_C1_0 (APIAKeyLo_EL1), because the loader set HCR_EL2 to RW alone.",
   "The EL2 setup now writes HCR_EL2 = RW | API | APK | ATA, reads HCR_EL2 back and uses the EL1-style CNTHCTL_EL2 and CPTR_EL2 layout if E2H stays set, and writes MDCR_EL2 with HPMN = PMCR_EL0.N and no trap bits, as Linux does for a host kernel. The fault report adds SPSR, HCR_EL2 and the decoded encoding of a trapped system register.",
+  "Fourth hardware boot (2026-12-20): with API and APK set XNU runs. The verbose console shows Darwin Kernel Version 25.5.0 (DEVELOPMENT_ARM64_BCM2837), pmap and zone bootstrap, six processor_init lines, the corecrypto self-tests and the first IONVRAM lines, about 80 ms of kernel time. It then panics: PAC failure with the IA key while branching to x8 at pc 0xfffffff00bb94e20, x8 and x0-x3 zero, ESR 0x72000000, on a stack 0x70 below its top. That shape is sleh_irq calling cpu_data->interrupt_handler before ArmCpu has installed one; the symbol names are not confirmed until the next CI log prints them.",
+  "The EL2 setup now clears ICC_IGRPEN1_EL1 and stops CNTHP, CNTP and CNTV before the ERET, so no interrupt the firmware left enabled reaches XNU ahead of ArmCpu, which resets the distributor and redistributor enables itself.",
 ]
 completion = [
   "The UniXNU menu appears and DarwinBoot hands off to the kernel entry.",
 ]
 limits = [
   "Fine-grained trap registers, SVE/SME traps (CPTR_EL2 keeps TZ and TSM) and anything EL3 withholds are untouched; a further trap from EL1 is reported on screen rather than prevented.",
-  "Whether HCR_EL2.E2H can be cleared on this core is unknown until the next report prints HCR_EL2 or the kernel runs on.",
+  "Which interrupt was pending at the handoff is unknown; the fix does not depend on it.",
+  "Secondary cores would enter at EL2 through PSCI CPU_ON; the loader has no path for them, so board.toml boots with smp=0.",
   "The watchdog register layout on Kalambo is assumed equal to the kpss-wdt layout used on Hamoa.",
 ]
 next_action = [
-  "Owner boots the build with the EL2 pointer-authentication fix and photographs the whole screen.",
+  "Owner boots the build with the quiet GIC handoff and photographs the last screen of kernel text.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/glymur.dtsi", result = "watchdog@17600000 and interrupt-controller@17000000 in the Glymur SoC description." },
@@ -90,6 +94,7 @@ evidence = [
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "e243da49c0fab3e4127208bc7e7bcea44d120fb0", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50603596793", result = "All steps passed with the probing loader (vectors, frame-buffer text, 2 MiB tail probes); surface-pro-12in-2nd-stage1-esp is 74064912 bytes. Not booted yet." },
   { kind = "device", command = "Owner booted the probing build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "e243da49c0fab3e4127208bc7e7bcea44d120fb0", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50603596793", result = "flush 5911/5911 MiB skipped=2956 ms=4, first esr=0x96000147; bottom-right orange, blue, cyan, white, yellow, green and the kernel's blue; SURFACE FAULT el=2 esr=0x62300842 elr=0x8C4B983CC." },
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "1d39e963c2e14db4456a43b7820e29eeea8eee29", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50606572779", result = "All steps passed with the EL2 pointer-authentication setup; surface-pro-12in-2nd-stage1-esp is 74065122 bytes. Not booted yet." },
+  { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from two screen photographs, kept private", revision = "1d39e963c2e14db4456a43b7820e29eeea8eee29", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50606572779", result = "Kernel console up: Darwin Kernel Version 25.5.0, six processor_init lines, corecrypto POST passed, IONVRAM started; then panic 'PAC failure from kernel with IA key while branching to x8 at pc 0xfffffff00bb94e20', x8=0, x0-x3=0, esr=0x72000000." },
 ]
 
 [[area]]
@@ -103,7 +108,7 @@ inputs = [
 ]
 configuration = [
   "dts/surface_pro_12in_2nd.dts lists six CPUs with PSCI SMC and a redistributor region of 0x17200000 length 0x180000, so the ArmCpu frame scan never reads the frames of absent cores.",
-  "ArmCpu and ArmDTPlatform with the SM8750 Oryon fragment, the Hamoa affinity patches, smp=1 and armcpu-self-ipi=1, as in the baseline.",
+  "ArmCpu and ArmDTPlatform with the SM8750 Oryon fragment, the Hamoa affinity patches and armcpu-self-ipi=1, as in the baseline. smp=0 instead of the baseline's smp=1 until secondary cores have an EL2 entry path.",
 ]
 procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
@@ -120,6 +125,7 @@ limits = [
   "Secondary core start through PSCI CPU_ON is untested on this SoC.",
   "A missing cluster 0 may break cluster-indexed kernel state.",
   "XNU runs at EL1 under the loader's EL2 state and writes the pointer-authentication keys within its first 0x2000 bytes; EL2 must leave API and APK set.",
+  "Fourth boot: the kernel lists processors 1 to 5 in processor set 0 beside the boot core, and no ArmCpu line appears before the panic at the first interrupt.",
   "The firmware enters at EL2, so XNU runs at EL1 below the loader's minimal EL2 setup; the Yoga baseline never used that path.",
 ]
 next_action = [
@@ -128,6 +134,7 @@ next_action = [
 evidence = [
   { kind = "source", reference = "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/glymur.dtsi", result = "Glymur CPU, GIC and timer description that Mahua and Kalambo derive from." },
   { kind = "device", command = "Owner booted the marker build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "a129a24274a873cc177d985520c21dcddb8aa6e2", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50567263473", result = "SURFACE: el=2 midr=0x511F0021 mpidr=0x80010000 cntfrq=19200000; mmfr0=0x2100122100001024 pfr0=0x1301201123111111 isar1=0x110111100311002 isar2=0x11005112." },
+  { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from two screen photographs, kept private", revision = "1d39e963c2e14db4456a43b7820e29eeea8eee29", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50606572779", result = "processor_init lines for processors 1-5; panic in the interrupt path before any ArmCpu output." },
 ]
 
 [[area]]
@@ -154,6 +161,7 @@ completion = [
 ]
 limits = [
   "Marker colours on the device match their BGRA values, and unflushed frame-buffer writes show at once.",
+  "Fourth boot: the XNU text console (vc-text=1) draws on the panel; initialize_screen reports b=F9A20000 w=0x894 h=0x5B8 r=0x2250.",
 ]
 next_action = [
   "Read the first kernel console text once XNU passes its early start.",
@@ -207,6 +215,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "board.toml: payload.kernel_args now passes smp=0 instead of smp=1 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "The inherited code targets the Adreno X1-85 (chip id 0x43050c01) and its GPUCC at 0x03d90000. CI still builds the X1-85 addon and fetches its firmware because the baseline kernel build requires the header.",
 ]
@@ -236,6 +245,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: payload.kernel_args now passes smp=0 instead of smp=1 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "owned_memory_size 0x180000000 is the baseline value chosen for the Yoga 32 GiB memory map.",
   "This machine has 16 GiB, half of the baseline; an earlier revision of this record wrongly said 24 GiB.",
@@ -247,6 +257,7 @@ completion = [
 limits = [
   "Only the free ranges DarwinBoot printed are known; the full UEFI memory map has not been captured.",
   "After ExitBootServices the firmware's EL2 tables map the window head (0x8C0000000 + 0xE8A8000 in the third boot) but none of the 5.77 GiB behind it. The tail leaves the cache unflushed; nothing wrote it through those tables.",
+  "Fourth boot: pmap_startup reports 1513388 page entries (5.77 GiB of 4 KiB pages), none excluded.",
 ]
 next_action = [
   "Keep owned_memory_size at 0x180000000 until the kernel runs; revisit it against the 16 GiB total afterwards.",
@@ -402,7 +413,7 @@ evidence = []
 id = "diagnostics"
 status = "planned"
 components = []
-paths = ["package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch"]
+paths = ["diagnostics/**", "tools/symbolize.py", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch"]
 inputs = [
   "Built-in panel through GOP. External USB stick.",
 ]
@@ -418,6 +429,8 @@ findings = [
   "The loader stage markers and SURFACE: lines are described under firmware.",
   "After ExitBootServices the loader reports on six text rows below the menu: row 0 vectors installed, row 1 tail flush progress with skipped chunks and elapsed milliseconds, row 2 first and last skipped address, rows 3-5 ESR, ELR, FAR and the DarwinEnter and DarwinFlush addresses of an unexpected exception. Slot 7 blue marks the end of the tail flush, slot 8 red a reported fault.",
   "The probing build's report located two faults in one boot without a serial port: the unmapped window tail and the trapped pointer-authentication key write.",
+  "The kernel's verbose console and its panic screen are readable from a photograph; no serial port was needed to reach the fourth boot's panic.",
+  "tools/symbolize.py prints the nearest symbol for each address in diagnostics/addresses.txt; stage1-kernel.yml runs it on the kernel it has linked, so a panic's addresses are named in the CI log.",
 ]
 completion = [
   "A readable kernel log from the first boot.",
@@ -426,7 +439,7 @@ limits = [
   "Only screen photographs and the EFI log are available in Stage 1.",
 ]
 next_action = [
-  "Photograph the next build; a trapped system register is now named on row 3.",
+  "Read the symbol names of the fourth boot's panic from the CI log of this change; photograph the next boot.",
 ]
 evidence = []
 
@@ -450,6 +463,7 @@ findings = [
   "tools/patch-darwinboot-el2.py gained bring-up markers and a processor report (details under firmware). The packed files and their names are unchanged; DarwinBoot.efi in the plain Stage 1 ESP now carries them.",
   "tools/patch-darwinboot-el2.py gained loader exception vectors, frame-buffer text and the probing tail flush (details under firmware). Entry.S now holds a 2 KiB aligned vector table; packed files and names are unchanged.",
   "tools/patch-darwinboot-el2.py: EL2 register setup changed for pointer authentication (details under firmware). Packed files and names are unchanged.",
+  "stage1-kernel.yml gained a continue-on-error step that runs tools/symbolize.py. tools/patch-darwinboot-el2.py quiets the GIC CPU interface and the timers at the handoff. board.toml passes smp=0. Packed files and names are unchanged.",
 ]
 completion = [
   "CI produces the plain Stage 1 ESP archive with its manifest.",
