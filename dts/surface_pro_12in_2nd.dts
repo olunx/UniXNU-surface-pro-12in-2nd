@@ -40,36 +40,13 @@
             reg = <0x0 0x10000>;
             enable-method = "psci";
         };
-        cpu1: cpu@10100 {
-            device_type = "cpu";
-            compatible = "qcom,oryon";
-            reg = <0x0 0x10100>;
-            enable-method = "psci";
-        };
-        cpu2: cpu@10200 {
-            device_type = "cpu";
-            compatible = "qcom,oryon";
-            reg = <0x0 0x10200>;
-            enable-method = "psci";
-        };
-        cpu3: cpu@10300 {
-            device_type = "cpu";
-            compatible = "qcom,oryon";
-            reg = <0x0 0x10300>;
-            enable-method = "psci";
-        };
-        cpu4: cpu@10400 {
-            device_type = "cpu";
-            compatible = "qcom,oryon";
-            reg = <0x0 0x10400>;
-            enable-method = "psci";
-        };
-        cpu5: cpu@10500 {
-            device_type = "cpu";
-            compatible = "qcom,oryon";
-            reg = <0x0 0x10500>;
-            enable-method = "psci";
-        };
+        /*
+         * Boot core only while board.toml passes smp=0. With secondary cpu nodes present and smp=0,
+         * ArmCpu declines them and the prelinked AppleARMCPU claims them and panics with "CPU
+         * configuration in device tree is invalid" (fifth Surface boot, 2026-12-20). The other five
+         * cores are cpu@10100, cpu@10200, cpu@10300, cpu@10400 and cpu@10500, same properties; restore
+         * them together with smp=1 once secondary cores have an EL2 entry path.
+         */
     };
 
     psci {

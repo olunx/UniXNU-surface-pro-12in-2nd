@@ -33,16 +33,17 @@ findings = [
   "The /chosen/yoga-gpu node still holds the Adreno X1-85 resources of the baseline. It is kept for the packaging check and is not valid for this board.",
   "UniXNU make-adt.py converts dts/surface_pro_12in_2nd.dts to an ADT on a Linux host (17808 bytes with the baseline board.toml).",
   "payload.kernel_args passes smp=0 instead of the baseline's smp=1 (see cpu). stage1-kernel.yml prints symbol names for the addresses in diagnostics/addresses.txt after packing.",
+  "dts/surface_pro_12in_2nd.dts now describes one CPU, to match smp=0 (see cpu).",
 ]
 completion = [
   "Source pins resolve, the porting record check passes and the Stage 1 kernel builds in CI.",
 ]
 limits = [
-  "The build passes in CI. On hardware the kernel reaches IOKit start on one core and panics at its first interrupt (fourth boot, 2026-12-20).",
+  "The build passes in CI. On hardware the kernel runs into IOKit matching and stops on a CPU matching panic (fifth boot, 2026-12-20).",
   "The SM8750 Oryon fragment and the Hamoa series were written for Oryon v1 and v2 cores; Oryon v3 behaviour is unknown.",
 ]
 next_action = [
-  "Boot the build with the quiet GIC handoff.",
+  "Boot the one-core build.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/ccmd16/UniXNU-yoga-slim7x/tree/2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5", result = "Baseline repository and revision this board derives from." },
@@ -73,6 +74,7 @@ findings = [
   "The EL2 setup now writes HCR_EL2 = RW | API | APK | ATA, reads HCR_EL2 back and uses the EL1-style CNTHCTL_EL2 and CPTR_EL2 layout if E2H stays set, and writes MDCR_EL2 with HPMN = PMCR_EL0.N and no trap bits, as Linux does for a host kernel. The fault report adds SPSR, HCR_EL2 and the decoded encoding of a trapped system register.",
   "Fourth hardware boot (2026-12-20): with API and APK set XNU runs. The verbose console shows Darwin Kernel Version 25.5.0 (DEVELOPMENT_ARM64_BCM2837), pmap and zone bootstrap, six processor_init lines, the corecrypto self-tests and the first IONVRAM lines, about 80 ms of kernel time. It then panics: PAC failure with the IA key while branching to x8 at pc 0xfffffff00bb94e20, x8 and x0-x3 zero, ESR 0x72000000, on a stack 0x70 below its top. The CI symbol lookup confirms it: _sleh_irq + 0x48, reached from the first interrupt enable in _kernel_bootstrap_thread, before ArmCpu has installed a handler.",
   "The EL2 setup now clears ICC_IGRPEN1_EL1 and stops CNTHP, CNTP and CNTV before the ERET, so no interrupt the firmware left enabled reaches XNU ahead of ArmCpu, which resets the distributor and redistributor enables itself.",
+  "Fifth hardware boot (2026-12-20): with the quiet GIC handoff the interrupt panic is gone and IOKit matching runs on into Apple's kexts (ACMTRM service lines). The next stop is a CPU matching panic, recorded under cpu.",
 ]
 completion = [
   "The UniXNU menu appears and DarwinBoot hands off to the kernel entry.",
@@ -84,7 +86,7 @@ limits = [
   "The watchdog register layout on Kalambo is assumed equal to the kpss-wdt layout used on Hamoa.",
 ]
 next_action = [
-  "Owner boots the build with the quiet GIC handoff and photographs the last screen of kernel text.",
+  "Owner boots the one-core build and photographs the last screen of kernel text.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/glymur.dtsi", result = "watchdog@17600000 and interrupt-controller@17000000 in the Glymur SoC description." },
@@ -96,6 +98,7 @@ evidence = [
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "1d39e963c2e14db4456a43b7820e29eeea8eee29", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50606572779", result = "All steps passed with the EL2 pointer-authentication setup; surface-pro-12in-2nd-stage1-esp is 74065122 bytes. Not booted yet." },
   { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from two screen photographs, kept private", revision = "1d39e963c2e14db4456a43b7820e29eeea8eee29", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50606572779", result = "Kernel console up: Darwin Kernel Version 25.5.0, six processor_init lines, corecrypto POST passed, IONVRAM started; then panic 'PAC failure from kernel with IA key while branching to x8 at pc 0xfffffff00bb94e20', x8=0, x0-x3=0, esr=0x72000000." },
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26, step Symbolize the last device panic", revision = "1b0196183fac0cc7d0b98e414d85b05074626461", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50614538720", result = "All steps passed. The fourth boot's panic resolves to _sleh_irq + 0x48, entered from _fleh_irq under _ml_set_interrupts_enabled_with_debug in _kernel_bootstrap_thread + 0x268: the first interrupt enable of the bootstrap thread. The trapped write of the third boot is common_start + 0x134. Build with the quiet GIC handoff and smp=0 not booted yet." },
+  { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "1b0196183fac0cc7d0b98e414d85b05074626461", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50614538720", result = "No interrupt panic; kernel log runs into ACMTRM service start; panic 'CPU configuration in device tree is invalid' @AppleARMCPU.cpp:111." },
 ]
 
 [[area]]
@@ -108,7 +111,7 @@ inputs = [
   "Mainline kalambo.dtsi keeps cpu6..cpu11 of Glymur and re-adds them as cluster0 in the cpu-map.",
 ]
 configuration = [
-  "dts/surface_pro_12in_2nd.dts lists six CPUs with PSCI SMC and a redistributor region of 0x17200000 length 0x180000, so the ArmCpu frame scan never reads the frames of absent cores.",
+  "dts/surface_pro_12in_2nd.dts lists the boot core cpu@10000 only, with PSCI SMC and a redistributor region of 0x17200000 length 0x180000 (the six frames of the enabled cores). The five secondary nodes are named in a comment and return together with smp=1.",
   "ArmCpu and ArmDTPlatform with the SM8750 Oryon fragment, the Hamoa affinity patches and armcpu-self-ipi=1, as in the baseline. smp=0 instead of the baseline's smp=1 until secondary cores have an EL2 entry path.",
 ]
 procedure = [
@@ -127,15 +130,17 @@ limits = [
   "A missing cluster 0 may break cluster-indexed kernel state.",
   "XNU runs at EL1 under the loader's EL2 state and writes the pointer-authentication keys within its first 0x2000 bytes; EL2 must leave API and APK set.",
   "Fourth boot: the kernel lists processors 1 to 5 in processor set 0 beside the boot core, and no ArmCpu line appears before the panic at the first interrupt.",
+  "Fifth boot: smp=0 with six cpu nodes in the ADT makes ArmCpu::probe decline cpu@10100..cpu@10500; the prelinked AppleARMCPU then claims them and panics with 'CPU configuration in device tree is invalid' @AppleARMCPU.cpp:111. UniXNU's device records describe the same failure on other boards. The DTS is reduced to the boot core; make-adt.py then emits a single cpu0 node (16344 bytes).",
   "The firmware enters at EL2, so XNU runs at EL1 below the loader's minimal EL2 setup; the Yoga baseline never used that path.",
 ]
 next_action = [
-  "Read the online core count from the first kernel log.",
+  "Boot the one-core ADT; plan the EL2 entry for secondary cores afterwards.",
 ]
 evidence = [
   { kind = "source", reference = "https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/glymur.dtsi", result = "Glymur CPU, GIC and timer description that Mahua and Kalambo derive from." },
   { kind = "device", command = "Owner booted the marker build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "a129a24274a873cc177d985520c21dcddb8aa6e2", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50567263473", result = "SURFACE: el=2 midr=0x511F0021 mpidr=0x80010000 cntfrq=19200000; mmfr0=0x2100122100001024 pfr0=0x1301201123111111 isar1=0x110111100311002 isar2=0x11005112." },
   { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from two screen photographs, kept private", revision = "1d39e963c2e14db4456a43b7820e29eeea8eee29", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50606572779", result = "processor_init lines for processors 1-5; panic in the interrupt path before any ArmCpu output." },
+  { kind = "device", command = "Owner booted the build of this run from USB with Secure Boot off (2026-12-20); result read from one screen photograph, kept private", revision = "1b0196183fac0cc7d0b98e414d85b05074626461", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50614538720", result = "panic 'CPU configuration in device tree is invalid' @AppleARMCPU.cpp:111 with smp=0 and six cpu nodes." },
 ]
 
 [[area]]
@@ -153,6 +158,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "dts/surface_pro_12in_2nd.dts: reduced to the boot core for smp=0 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "scripts/build-yoga-display.py contains fixes written for the 2944x1840 Yoga panel.",
   "First hardware boot: GOP gives 2196x1464 at 32 bpp, 8784 bytes per row, frame buffer at 0xF9A20000.",
@@ -246,6 +252,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "dts/surface_pro_12in_2nd.dts: reduced to the boot core for smp=0 (see cpu). Nothing specific to this area changed.",
   "board.toml: payload.kernel_args now passes smp=0 instead of smp=1 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "owned_memory_size 0x180000000 is the baseline value chosen for the Yoga 32 GiB memory map.",
@@ -432,6 +439,7 @@ findings = [
   "The probing build's report located two faults in one boot without a serial port: the unmapped window tail and the trapped pointer-authentication key write.",
   "The kernel's verbose console and its panic screen are readable from a photograph; no serial port was needed to reach the fourth boot's panic.",
   "tools/symbolize.py prints the nearest symbol for each address in diagnostics/addresses.txt; stage1-kernel.yml runs it on the kernel it has linked, so a panic's addresses are named in the CI log.",
+  "diagnostics/addresses.txt now holds the frames of the fifth boot's AppleARMCPU panic.",
 ]
 completion = [
   "A readable kernel log from the first boot.",
