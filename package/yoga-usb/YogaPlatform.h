@@ -445,5 +445,9 @@ extern "C" void yoga_start_services(IOService *provider, bool events, bool watch
 {
     if (watchdog) yogaPublishPlatform(provider, yoga_watchdog_allocate(), "WD status");
     if (events) yogaPublishPlatform(provider, yoga_keyevents_allocate(), "AKS software dev client (no SEP)");
-    yogaPublishPlatform(provider, OSTypeAlloc(YogaAdrenoPlatform), "GPU resources only");
+    // Surface: YogaAdrenoPlatform::start samples Adreno X1-85 power and ring registers at 0x03d00000.. without a
+    // guard. This board has another GPU (X2-45) whose power state at boot is unknown, so the platform is not
+    // published; yogaGpuReadyForProbe then stays false and the periodic GPU reports return at once.
+    (void)sizeof(YogaAdrenoPlatform);
+    IOLog("Surface: Adreno platform not published on this board\n");
 }

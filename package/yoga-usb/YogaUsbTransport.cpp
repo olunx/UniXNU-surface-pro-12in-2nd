@@ -13,9 +13,14 @@ extern "C" void yoga_bootlog_start(void);
 extern "C" void yoga_display_report(void) __attribute__((weak));
 extern "C" void yoga_gpu_power_report(void);
 extern "C" void yoga_gpu_cx_probe(void);
+extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 
 namespace {
-constexpr IOPhysicalAddress kRightXhciBase = 0x0a000000;
+// Surface Pro 12-inch 2nd Edition (Kalambo). The board DSDT describes the two USB-C ports as the DWC3
+// controllers URS0 at 0x0A600000 and URS1 at 0x0A800000; the X1E baseline used 0x0a000000. The firmware
+// has enumerated the boot disk, so its controller and PHY are powered when the kernel takes over.
+constexpr IOPhysicalAddress kXhciBases[] = {0x0a600000, 0x0a800000};
+constexpr unsigned kXhciCount = sizeof(kXhciBases) / sizeof(kXhciBases[0]);
 constexpr IOByteCount kRightXhciBytes = 0x8000;
 constexpr IOByteCount kArenaBytes = 1024 * 1024;
 constexpr uint32_t kSectorsPerBlock = 4096 / YOGA_USB_SECTOR_BYTES;
@@ -105,13 +110,52 @@ bool yogaUsbStart(const char **reason)
         return false;
     }
     endSector = firstSector + sectors;
-    IODeviceMemory *mmio = IODeviceMemory::withRange(kRightXhciBase, kRightXhciBytes);
-    if (mmio) {
-        registers = mmio->map(kIOMapAnywhere | kIOMapInhibitCache);
-        mmio->release();
+    // Look at both controllers with guarded reads before any write: the one with a connected root port
+    // carries the disk the firmware booted from. surface-usb-port=0|1 restricts the choice to one.
+    unsigned only = kXhciCount;
+    PE_parse_boot_argn("surface-usb-port", &only, sizeof(only));
+    IOMemoryMap *readable = nullptr;
+    for (unsigned index = 0; index < kXhciCount && !registers; ++index) {
+        if (only < kXhciCount && index != only) continue;
+        IODeviceMemory *mmio = IODeviceMemory::withRange(kXhciBases[index], kRightXhciBytes);
+        IOMemoryMap *map = mmio ? mmio->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (mmio) mmio->release();
+        if (!map) {
+            printf("Surface USB: controller %u at 0x%llx: map failed\n", index, (unsigned long long)kXhciBases[index]);
+            continue;
+        }
+        const uintptr_t base = map->getVirtualAddress();
+        uint32_t capability = 0, structural = 0;
+        uint64_t esr = 0;
+        unsigned connected = 0;
+        bool ok = yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base), &capability, &esr) &&
+                  yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + 4), &structural, &esr);
+        const unsigned length = capability & 0xff, ports = structural >> 24;
+        ok = ok && length >= 0x20 && length < 0x100 && ports && ports <= 16;
+        for (unsigned port = 0; ok && port < ports; ++port) {
+            uint32_t status = 0;
+            if (!yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + length + 0x400 + 0x10 * port),
+                                     &status, &esr)) {
+                ok = false;
+            } else if (status & 1) {
+                ++connected;
+            }
+        }
+        printf("Surface USB: controller %u at 0x%llx: %s cap=0x%x hcs1=0x%x connected=%u esr=0x%llx\n", index,
+               (unsigned long long)kXhciBases[index], ok ? "readable" : "not usable", capability, structural,
+               connected, (unsigned long long)esr);
+        if (ok && connected) {
+            registers = map;
+        } else if (ok && !readable) {
+            readable = map;
+        } else {
+            map->release();
+        }
     }
+    if (registers && readable) readable->release();
+    if (!registers) registers = readable;
     if (!registers) {
-        *reason = "Yoga right xHCI MMIO map failed";
+        *reason = "Surface USB: no usable xHCI controller";
         return false;
     }
 
@@ -468,9 +512,10 @@ void yogaSampleReport()
         // its four read-only maps across the switch to slow sampling.
         // X1E80100 TM0..2, CPU top/bottom channels 1..8 and CPUSS 9..10.
         // Snapintosh run173 LEVEL_GET is a raw level, not a frequency.
-        for (unsigned c = 0; c < 3; ++c) sensors[c] = mapStatus(0x0c271000 + 4096 * c);
-        channel = mapStatus(0x17430000);
-        __atomic_store_n(&collecting, true, __ATOMIC_RELEASE);
+        // Surface: the X1E TSENS pages (0x0c271000..) and the CPU level page (0x17430000) are not this SoC's,
+        // and the activity monitor counters read by yoga_clock_sample are not known to be readable at EL1
+        // on this firmware. The sampler takes no hardware readings here: no status maps, collecting stays off.
+        (void)mapStatus;
     }
     // Start live Adreno X1-85 bring-up at report=2 (~10s, after IOSurfaceRoot
     // and NativeLegacyDisplay attach, before WindowServer launches at ~24s).

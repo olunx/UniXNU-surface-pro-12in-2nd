@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "Board identity renamed from yoga-slim7x to surface-pro-12in-2nd in board.toml, the defconfig, the workflows and the packaging tool. Package, patch and script files keep their yoga names because their contents are unchanged.",
   "Removed yoga-usb-cdc, yoga-cx-probe, yoga-gpu-bringup, yoga-gpu-live, gpu-owned-coherent, gpu-metal and gpu-addon from payload.kernel_args. Each gates X1E-specific register access in package/yoga-usb or package/yoga-cdc.",
   "The /chosen/yoga-gpu node still holds the Adreno X1-85 resources of the baseline. It is kept for the packaging check and is not valid for this board.",
@@ -121,6 +122,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "patches/xnu/hamoa-oryon-smp.patch reads the core from MPIDR Aff1 and the cluster from Aff2. All Kalambo cores have Aff2 = 1, so the kernel sees cluster 1 and no cluster 0. MAX_CPUS 12 and MAX_CPU_CLUSTERS 3 are kept.",
   "patches/armcpu/hamoa-12-cpu.patch keeps 12 ArmCpu slots; six are used.",
   "Second hardware boot, read on the boot core at EL2 before the handoff: MIDR_EL1 0x511F0021, MPIDR_EL1 0x80010000, CNTFRQ_EL0 19200000 (matches timebase-frequency in the DTS), ID_AA64MMFR0_EL1 0x2100122100001024 (4 KiB granule yes, 16 KiB granule no, 44-bit PA), ID_AA64PFR0_EL1 0x1301201123111111, ID_AA64ISAR1_EL1 0x0110111100311002 and ID_AA64ISAR2_EL1 0x11005112 (pointer authentication through the QARMA3 fields). Digits were read from a photograph.",
@@ -203,6 +205,8 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: the xHCI base is no longer the X1E right port. yogaUsbStart reads the capability and port status registers of URS0 (0x0A600000) and URS1 (0x0A800000) through yoga_safe_mmio_rd32 and takes the controller with a connected root port; surface-usb-port=0|1 restricts the choice. The xHCI and mass-storage code is unchanged: it resets the controller, polls, and relies on the firmware having powered the PHY for the boot disk. Compiled in CI only.",
+  "The sampler no longer maps the X1E TSENS and CPU level pages and never sets collecting, so yoga_clock_sample reads no activity monitor counters. package/yoga-usb/YogaPlatform.h no longer publishes YogaAdrenoPlatform, whose start reads Adreno X1-85 registers unguarded.",
   "Seventh boot (2026-12-20): the kernel waits for its root device, IOMedia with UUID 84581E99-85BE-4957-AC53-2947E887B3E4. No storage driver is active in the plain Stage 1 build. Board DSDT: the two USB-C ports are DWC3 controllers URS0 at 0x0A600000 (QCOM0F8B) and URS1 at 0x0A800000 (QCOM0F8C), both present; the inherited YogaUsbTransport.cpp hardcodes the X1E right-port controller at 0x0a000000 and X1E status registers at 0x0c271000 and 0x17430000.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "package/yoga-usb/YogaUsbTransport.cpp uses the X1E xHCI base 0x0a000000 and reads X1E thermal (0x0c271000) and frequency (0x17430000) registers once the USB transport runs. These addresses are not valid for this board.",
@@ -212,6 +216,8 @@ completion = [
   "Later stage: external USB root mounts; then the internal UFS.",
 ]
 limits = [
+  "Whether the Surface firmware leaves the USB controller, its PHY and its DMA path usable after ExitBootServices is unknown; the baseline had a hypervisor between the kernel and the SMMU.",
+  "No external system disk has been prepared for this board; the baseline's disk procedure (exFAT file extents, usb-media-layout.json, a Windows deploy script) is only partly in the repository.",
   "No storage path has been derived for this SoC.",
 ]
 next_action = [
@@ -234,6 +240,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "board.toml: payload.kernel_args now passes smp=0 instead of smp=1 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "The inherited code targets the Adreno X1-85 (chip id 0x43050c01) and its GPUCC at 0x03d90000. CI still builds the X1-85 addon and fetches its firmware because the baseline kernel build requires the header.",
@@ -264,6 +271,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "dts/surface_pro_12in_2nd.dts: reduced to the boot core for smp=0 (see cpu). Nothing specific to this area changed.",
   "board.toml: payload.kernel_args now passes smp=0 instead of smp=1 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
@@ -415,6 +423,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "The thermal and frequency sampling of the baseline reads X1E registers and runs only with the USB transport, which Stage 1 does not start.",
 ]

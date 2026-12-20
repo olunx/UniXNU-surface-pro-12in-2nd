@@ -75,8 +75,10 @@ vmm-present = 1
 # INHERITED, NOT VALID FOR THIS BOARD: these are the Adreno X1-85 resources of
 # the X1E baseline. The Surface has an X2-generation Adreno whose addresses are
 # not described yet. The node is kept only because the packaging check and the
-# compiled package expect it. Every consumer that touches hardware is gated by
-# yoga-gpu-live=1 or yoga-cx-probe=1, which this board does not pass.
+# compiled package expect it. The live bring-up and the CX probe are gated by
+# yoga-gpu-live=1 and yoga-cx-probe=1, which this board does not pass, and the
+# YogaAdrenoPlatform device that would sample status registers with USB root is
+# not published on this board (package/yoga-usb/YogaPlatform.h).
 # Passive X1-85 resource discovery under /chosen keeps the active GIC
 # arm-io translation window unchanged. No SM8550 register programming.
 [adt.chosen.yoga-gpu.u32]
