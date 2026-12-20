@@ -434,6 +434,7 @@ procedure = [
 findings = [
   "Added a second pack-stage1-esp.py call without USB root inputs and an upload of surface-pro-12in-2nd-stage1-esp. The step uses continue-on-error because the plain mode has not run against the current prelinked kernel.",
   "Artifact and output paths follow the renamed board.",
+  "tools/patch-darwinboot-el2.py gained bring-up markers and a processor report (details under firmware). The packed files and their names are unchanged; DarwinBoot.efi in the plain Stage 1 ESP now carries them.",
 ]
 completion = [
   "CI produces the plain Stage 1 ESP archive with its manifest.",
@@ -446,4 +447,5 @@ next_action = [
 ]
 evidence = [
   { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "b04ca01b06f1070905becd8515d61a375cb2d830", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50506262024", result = "All steps passed in 22 minutes. surface-pro-12in-2nd-stage1-esp.zip: 11 files, 74062928 bytes, archive hashes verified; boot arguments carry no yoga-usb-root. Hardware: NOT RUN." },
+  { kind = "host", command = "GitHub Actions stage1-kernel.yml on macos-26", revision = "a129a24274a873cc177d985520c21dcddb8aa6e2", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50567263473", result = "All steps passed with the marker loader; surface-pro-12in-2nd-stage1-esp is 74063663 bytes." },
 ]
