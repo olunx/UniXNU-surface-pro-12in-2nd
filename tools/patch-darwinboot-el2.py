@@ -234,6 +234,8 @@ ENTRY_S_NEW = """  ic iallu
   tlbi alle2
   dsb sy
   isb
+  // Cyan at width-228: the EL2 MMU and caches are off.
+  surface_mark 288, 0xFFFF, 0xFF00, 0
   // Confirm the counter survived ExitBootServices with its original budget.
   // Some firmware watchdog drivers stop the timer during that transition.
   cbz x8, 10f
@@ -261,6 +263,8 @@ ENTRY_S_NEW = """  ic iallu
   msr vpidr_el2, x4
   mrs x4, mpidr_el1
   msr vmpidr_el2, x4
+  // Blue at width-264: HCR, timer and trap controls for EL1 are written.
+  surface_mark 432, 0x80FF, 0xFF40, 0
   mrs x4, id_aa64pfr0_el1
   ubfx x4, x4, #24, #4
   cbz x4, 6f
@@ -269,6 +273,8 @@ ENTRY_S_NEW = """  ic iallu
   msr s3_4_c12_c9_5, x4
   isb
 6:
+  // Orange at width-300: past the GIC system register enable.
+  surface_mark 576, 0x8000, 0xFFFF, 0
   mrs x4, sctlr_el1
   bic x4, x4, #1
   bic x4, x4, #4
@@ -345,7 +351,113 @@ SurfaceMark (CONST UINT64 *Video, UINT64 VideoBytes, UINT64 Slot, UINT32 Color)
   }
 }
 
+// Second boot (2026-12-20): EL2, ExitBootServices returned, then nothing. From here on the loader owns
+// the exception vectors, so a fault is reported on screen instead of ending in the firmware's handler.
+VOID EFIAPI SurfaceInstallVectors (VOID);
+UINT64 EFIAPI SurfaceFlushTry (UINT64 Base, UINT64 Size, UINT64 *Far);
+VOID EFIAPI SurfaceFault (UINT64 Esr, UINT64 Elr, UINT64 Far, UINT64 El);
+STATIC UINT64  mSurfaceVideo[6];
+STATIC UINT64  mSurfaceVideoBytes;
+
 """
+
+SURFACE_TEXT = r"""// Surface bring-up: text straight into the frame buffer, usable after ExitBootServices and with the MMU
+// off. 5x12 glyphs scaled 3x on six fixed rows below the menu; each row is cleared, drawn and pushed out
+// of the data cache.
+STATIC
+VOID
+SurfaceText (UINTN Row, CONST CHAR8 *Text)
+{
+  CONST UINT64     *Video = mSurfaceVideo;
+  UINTN            Scale = 3, X = 0, Y, Index, Gx, Gy, Dx, Dy, Cell, Line;
+  volatile UINT32  *Fb;
+  UINT64           Glyph, Data;
+  CHAR8            Ch;
+
+  Cell = 6 * Scale;
+  Line = 14 * Scale;
+  if ((mSurfaceVideoBytes == 0) || (Video[5] != 32) || (Video[3] > Video[2] / 4) || (Video[3] < Cell)) { return; }
+  Y = Video[4] * 9 / 16 + Row * Line;
+  if (Y + Line > Video[4]) { return; }
+  Fb = (volatile UINT32 *)(UINTN)Video[0];
+  for (Gy = 0; Gy < Line; Gy++) {
+    for (Gx = 0; Gx < Video[3]; Gx++) { Fb[(Y + Gy) * (Video[2] / 4) + Gx] = 0xFF000000; }
+  }
+  for (Index = 0; Text[Index] != 0; Index++) {
+    Ch = Text[Index];
+    if ((Ch < 32) || (Ch > 126)) { continue; }
+    if (X + Cell > Video[3]) { break; }
+    Glyph = mDiagFont[Ch - 32];
+    for (Gy = 0; Gy < 12; Gy++) {
+      Data = (Gy < 6) ? ((Glyph >> 32) >> (Gy * 5)) : ((Glyph & 0xFFFFFFFFULL) >> ((Gy - 6) * 5));
+      for (Gx = 0; Gx < 5; Gx++) {
+        if ((Data >> Gx) & 1) {
+          for (Dy = 0; Dy < Scale; Dy++) {
+            for (Dx = 0; Dx < Scale; Dx++) {
+              Fb[(Y + Gy * Scale + Dy) * (Video[2] / 4) + X + Gx * Scale + Dx] = 0xFFFFFFFF;
+            }
+          }
+        }
+      }
+    }
+    X += Cell;
+  }
+  DarwinFlush (Video[0] + Y * Video[2], Line * Video[2]);
+}
+
+// Reached from SurfaceTrap in Entry.S for every exception the flush probe does not expect.
+VOID
+EFIAPI
+SurfaceFault (UINT64 Esr, UINT64 Elr, UINT64 Far, UINT64 El)
+{
+  CHAR8  Line[120];
+
+  AsciiSPrint (Line, sizeof (Line), "SURFACE FAULT el=%lu esr=0x%lx", El, Esr);
+  SurfaceText (3, Line);
+  AsciiSPrint (Line, sizeof (Line), "elr=0x%lx far=0x%lx", Elr, Far);
+  SurfaceText (4, Line);
+  AsciiSPrint (Line, sizeof (Line), "enter=0x%lx flush=0x%lx", (UINT64)(UINTN)DarwinEnter, (UINT64)(UINTN)DarwinFlush);
+  SurfaceText (5, Line);
+  SurfaceMark (mSurfaceVideo, mSurfaceVideoBytes, 8, 0xFFFF0000); // slot 8 red: fault reported
+  CpuDeadLoop ();
+}
+
+// The owned window behind the head, 2 MiB at a time. A chunk the firmware does not map is skipped and
+// counted instead of stopping the boot; row 1 shows progress and elapsed time every 64 MiB.
+STATIC
+VOID
+SurfaceFlushTail (UINT64 Base, UINT64 Size)
+{
+  CHAR8   Line[120];
+  UINT64  Done, Step, Faults, FirstFar, FirstEsr, LastFar, Far, Esr, Start, Hz;
+
+  Faults = 0; FirstFar = 0; FirstEsr = 0; LastFar = 0;
+  Start = READ_SYSREG (cntpct_el0);
+  Hz = READ_SYSREG (cntfrq_el0);
+  if (Hz < 1000) { Hz = 1000; }
+  for (Done = 0; Done < Size; Done += Step) {
+    Step = MIN (Size - Done, SIZE_2MB);
+    Far = 0;
+    Esr = SurfaceFlushTry (Base + Done, Step, &Far);
+    if (Esr != 0) {
+      if (Faults == 0) { FirstFar = Far; FirstEsr = Esr; }
+      LastFar = Far;
+      Faults++;
+    }
+    if (((Done & (SIZE_64MB - 1)) == 0) || (Done + Step >= Size)) {
+      AsciiSPrint (Line, sizeof (Line), "flush 0x%lx: %lu/%lu MiB  skipped=%lu  ms=%lu", Base, (Done + Step) >> 20,
+                   Size >> 20, Faults, (READ_SYSREG (cntpct_el0) - Start) / (Hz / 1000));
+      SurfaceText (1, Line);
+    }
+  }
+  if (Faults != 0) {
+    AsciiSPrint (Line, sizeof (Line), "skipped: first far=0x%lx esr=0x%lx  last far=0x%lx", FirstFar, FirstEsr, LastFar);
+    SurfaceText (2, Line);
+  }
+}
+
+"""
+ALLOC_DECL = 'STATIC\nEFI_STATUS\nAllocateWindow ('
 
 SURFACE_INFO = ENTRY_LOG + r"""
   // Surface bring-up: the processor state at the handoff, on screen for a photograph.
@@ -379,7 +491,17 @@ SURFACE_EXIT_NEW = """    SurfaceMark (Video, VideoBytes, 2, 0xFFFFFF00);       
     // Slot 3: green = firmware released the machine, red = stale map key (retried), orange = other error.
     SurfaceMark (Video, VideoBytes, 3,
                  !EFI_ERROR (Status) ? 0xFF00FF00 : ((Status == EFI_INVALID_PARAMETER) ? 0xFFFF0000 : 0xFFFF8000));
-    if (!EFI_ERROR (Status)) {"""
+    if (!EFI_ERROR (Status)) {
+      CopyMem (mSurfaceVideo, Video, sizeof (mSurfaceVideo));
+      mSurfaceVideoBytes = VideoBytes;
+      SurfaceInstallVectors ();
+      SurfaceText (0, "SURFACE: firmware released the machine; loader exception vectors installed");"""
+
+SURFACE_TAIL_A_OLD = '        if (DarwinRangeBase (Excluded, Index) > Cursor) { DarwinFlush (Cursor, DarwinRangeBase (Excluded, Index) - Cursor); }'
+SURFACE_TAIL_A_NEW = '        if (DarwinRangeBase (Excluded, Index) > Cursor) { SurfaceFlushTail (Cursor, DarwinRangeBase (Excluded, Index) - Cursor); }'
+SURFACE_TAIL_B_OLD = '      if (Address + WindowSize > Cursor) { DarwinFlush (Cursor, Address + WindowSize - Cursor); }'
+SURFACE_TAIL_B_NEW = """      if (Address + WindowSize > Cursor) { SurfaceFlushTail (Cursor, Address + WindowSize - Cursor); }
+      SurfaceMark (Video, VideoBytes, 7, 0xFF4080FF);           // slot 7 blue: tail done, entering DarwinEnter"""
 
 SURFACE_ASM = r"""// Surface bring-up: a 24x24 square, "back" bytes left of the rectangle the loader validated
 // (x14, row bytes in x15). x9-x13 are scratch. With "flush" set, each row leaves the data cache at
@@ -409,6 +531,98 @@ SURFACE_ASM = r"""// Surface bring-up: a 24x24 square, "back" bytes left of the 
   dsb sy
 99:
 .endm
+
+// Surface bring-up: loader-owned exception vectors. Everything below shares one section, so the adr and
+// branch targets need no relocation. x18 is reserved by the platform ABI and holds the probe's recovery
+// address while SurfaceFlushTry runs; SurfaceTrap clobbers only x16 and x17 on the recovery path.
+ASM_FUNC(SurfaceInstallVectors)
+  msr daifset, #15
+  mov x18, #0
+  adr x0, SurfaceVectors
+  mrs x1, CurrentEL
+  cmp x1, #8
+  b.ne 1f
+  msr vbar_el2, x0
+1:
+  // At EL2 this also catches a fault of the kernel's first EL1 instructions, until XNU sets its own.
+  msr vbar_el1, x0
+  isb
+  ret
+
+// UINT64 SurfaceFlushTry (UINT64 Base, UINT64 Size, UINT64 *Far): 0 when the range left the data cache,
+// otherwise the syndrome of the fault that ended it, with the fault address in *Far.
+.global SurfaceFlushTry
+SurfaceFlushTry:
+  cbz x1, 2f
+  add x1, x0, x1
+  mrs x3, ctr_el0
+  ubfx x3, x3, #16, #4
+  mov x4, #4
+  lsl x3, x4, x3
+  sub x4, x3, #1
+  bic x0, x0, x4
+  adr x18, SurfaceFlushRecover
+1:
+  dc civac, x0
+  add x0, x0, x3
+  cmp x0, x1
+  b.lo 1b
+  dsb sy
+  mov x18, #0
+2:
+  mov x0, #0
+  ret
+SurfaceFlushRecover:
+  mrs x4, CurrentEL
+  cmp x4, #8
+  b.ne 3f
+  mrs x0, esr_el2
+  mrs x4, far_el2
+  b 4f
+3:
+  mrs x0, esr_el1
+  mrs x4, far_el1
+4:
+  str x4, [x2]
+  ret
+
+SurfaceTrap:
+  adr x16, SurfaceFlushRecover
+  cmp x18, x16
+  b.ne 2f
+  mov x18, #0
+  mrs x17, CurrentEL
+  cmp x17, #8
+  b.ne 1f
+  msr elr_el2, x16
+  eret
+1:
+  msr elr_el1, x16
+  eret
+2:
+  mrs x3, CurrentEL
+  lsr x3, x3, #2
+  cmp x3, #2
+  b.ne 3f
+  mrs x0, esr_el2
+  mrs x1, elr_el2
+  mrs x2, far_el2
+  b 4f
+3:
+  mrs x0, esr_el1
+  mrs x1, elr_el1
+  mrs x2, far_el1
+4:
+  bl SurfaceFault
+5:
+  b 5b
+
+.balign 0x800
+SurfaceVectors:
+.rept 16
+  b SurfaceTrap
+  .balign 0x80
+.endr
 
 """
 
@@ -466,6 +680,9 @@ def main():
         (ENTRY_LOG, SURFACE_INFO),
         (SURFACE_MAP_OLD, SURFACE_MAP_NEW),
         (SURFACE_EXIT_OLD, SURFACE_EXIT_NEW),
+        (ALLOC_DECL, SURFACE_TEXT + ALLOC_DECL),
+        (SURFACE_TAIL_A_OLD, SURFACE_TAIL_A_NEW),
+        (SURFACE_TAIL_B_OLD, SURFACE_TAIL_B_NEW),
     ):
         c_source = replace_once(c_path, c_source, old, new)
 
