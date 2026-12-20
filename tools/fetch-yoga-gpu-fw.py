@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Fetch SHA-pinned Adreno X1-85 (gen70500) firmware from upstream linux-firmware
-and emit a temporary C header for the Yoga Slim 7x EL1 bring-up build.
-Proprietary firmware blobs are never committed to the device repository.
+"""Fetch SHA-pinned Adreno firmware from upstream linux-firmware and emit a temporary C header
+for the EL1 bring-up build. Proprietary firmware blobs are never committed to the device repository.
+
+Surface Pro 12-inch 2nd Edition: only the Adreno X2 (gen80100) image is embedded. The X1-85 (gen70500)
+symbols that the inherited X1E code refers to are emitted empty: this board has no X1-85, those paths
+cannot run here, and the prelinked kernel text has no room for both sets (run 50642845467 was
+0x19e60 bytes short in __PRELINK_TEXT with all three images).
 """
 import hashlib
 import os
@@ -19,7 +23,10 @@ SOURCES = [
     'https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/',
 ]
 
-FIRMWARE = (
+# Symbols kept for the inherited X1E sources, with length 0.
+EMPTY = ('kYogaGen70500GmuFw', 'kYogaGen70500SqeFw')
+
+X1E_FIRMWARE = (
     (
         'qcom/gen70500_gmu.bin',
         'kYogaGen70500GmuFw',
@@ -34,6 +41,9 @@ FIRMWARE = (
         '05ae89e6dea62268cec3f4abb5d7d6db2c95270ff105fd056f77262e39d2e527',
         '465e45269e08fc67278d393dad46d9561057b65a',
     ),
+)
+
+FIRMWARE = (
     # Surface Pro 12-inch 2nd Edition: Adreno X2 family (A8xx GEN2), the GMU image mainline loads for
     # chip ids 0x44070001 and 0x44060000.
     (
@@ -98,6 +108,10 @@ def main():
         '#include <stdint.h>',
         '',
     ]
+    for symbol in EMPTY:
+        parts.append(f'static const uint8_t {symbol}[1] = {{0}};')
+        parts.append(f'static constexpr uint32_t {symbol}Len = 0u;')
+        parts.append('')
     for rel_path, symbol, expected_len, expected_sha256, expected_blob in FIRMWARE:
         data = download(rel_path)
         verify(rel_path, data, expected_len, expected_sha256, expected_blob)
