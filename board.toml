@@ -127,6 +127,9 @@ kernel_args = [
   "native-ufs-diagnostics=1",
   # Surface: read-only Adreno X2 power-state probe, once, about 30 s after boot (YogaPlatform.h).
   "surface-gpu-probe=1",
+  # Surface: bounded cold boot of the GMU with the public gen80100 image, undone before it returns
+  # (SurfaceGpuGmu.h); runs once, about a minute after boot.
+  "surface-gpu-gmu=1",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",

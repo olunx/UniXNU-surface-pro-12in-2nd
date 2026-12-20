@@ -4,6 +4,7 @@
 #include "YogaAdreno.h"
 #include "YogaCxVote.h"
 #include "YogaGpuBringup.h"
+#include "SurfaceGpuGmu.h"
 #include "YogaGen70500Fw.h"
 #include <pexpert/pexpert.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -493,6 +494,128 @@ extern "C" void surface_gpu_probe(void)
         surfaceGpuRead("smmu idr2", 0x03da0028u, false, value);
     }
     IOLog("Surface GPU: probe end\n");
+}
+
+// Surface: bounded cold boot of the Adreno X2 GMU with the public gen80100 image (surface-gpu-gmu=1), called once
+// from the sampler after the read-only probe. SurfaceGpuGmu::run undoes its own changes before it returns.
+extern "C" void surface_gpu_gmu_boot(void);
+extern "C" void surface_gpu_gmu_boot(void)
+{
+    unsigned enabled = 0;
+    if (!PE_parse_boot_argn("surface-gpu-gmu", &enabled, sizeof(enabled)) || enabled != 1) return;
+    IOLog("Surface GMU: bounded boot start, image %u bytes\n", kSurfaceGen80100GmuFwLen);
+    auto *ccMap = yogaMapMmio(0x03d90000u, 0xa000u, 0);
+    auto *gpuMap = yogaMapMmio(0x03d00000u, 0x90000u, 0);
+    auto *smmuMap = yogaMapMmio(0x03da0000u, 0x40000u, 0);
+    auto *gccMap = yogaMapMmio(0x00171000u, 0x1000u, 0);
+    auto *cxMap = yogaMapMmio(0x03d9e000u, 0x2000u, kIOMapReadOnly);
+    YogaDmaBuf tables, misc, debug, icache;
+    const bool dma = tables.alloc(128u * 1024u, true) && misc.alloc(64u * 1024u, true) &&
+                     debug.alloc(SurfaceGpuGmu::kDebugSize, true) && icache.alloc(SurfaceGpuGmu::kIcacheSize, false);
+    SurfaceGmuReport rep = {};
+    if (ccMap && gpuMap && smmuMap && gccMap && cxMap && dma) {
+        auto *cc = reinterpret_cast<volatile uint32_t *>(ccMap->getVirtualAddress());
+        auto *gpu = reinterpret_cast<volatile uint32_t *>(gpuMap->getVirtualAddress());
+        auto *smmu = reinterpret_cast<volatile uint32_t *>(smmuMap->getVirtualAddress());
+        auto *gcc = reinterpret_cast<volatile uint32_t *>(gccMap->getVirtualAddress());
+        auto *cx = reinterpret_cast<volatile const uint32_t *>(cxMap->getVirtualAddress());
+        SurfaceGmuArena arena = {};
+        arena.cb1TablesVa = tables.va;
+        arena.cb1TablesPa = tables.pa;
+        arena.cb1TablesBytes = tables.bytes;
+        arena.miscVa = misc.va;
+        arena.miscPa = misc.pa;
+        arena.debugVa = debug.va;
+        arena.debugPa = debug.pa;
+        arena.icacheVa = icache.va;
+        arena.icacheBytes = icache.bytes;
+        SurfaceGpuGmu::run(
+            arena, kSurfaceGen80100GmuFw, kSurfaceGen80100GmuFwLen,
+            [cc](uint32_t off, uint32_t &v, uint64_t &esr) {
+                if (off >= 0xa000u) { v = ~0u; esr = 0; return false; }
+                return yoga_safe_mmio_rd32(cc + off / 4u, &v, &esr);
+            },
+            [cc](uint32_t off, uint32_t v, uint64_t &esr) {
+                if (off >= 0xa000u) { esr = 0; return false; }
+                return yoga_safe_mmio_wr32(cc + off / 4u, v, &esr);
+            },
+            [gpu](uint32_t dw, uint32_t &v, uint64_t &esr) {
+                if (dw >= 0x90000u / 4u) { v = ~0u; esr = 0; return false; }
+                return yoga_safe_mmio_rd32(gpu + dw, &v, &esr);
+            },
+            [gpu](uint32_t dw, uint32_t v, uint64_t &esr) {
+                if (dw >= 0x90000u / 4u) { esr = 0; return false; }
+                return yoga_safe_mmio_wr32(gpu + dw, v, &esr);
+            },
+            [smmu](uint32_t off, uint32_t &v, uint64_t &esr) {
+                if (off >= 0x40000u) { v = ~0u; esr = 0; return false; }
+                return yoga_safe_mmio_rd32(smmu + off / 4u, &v, &esr);
+            },
+            [smmu](uint32_t off, uint32_t v, uint64_t &esr) {
+                if (off >= 0x40000u) { esr = 0; return false; }
+                return yoga_safe_mmio_wr32(smmu + off / 4u, v, &esr);
+            },
+            [gcc](uint32_t off, uint32_t &v, uint64_t &esr) {
+                if (off >= 0x1000u) { v = ~0u; esr = 0; return false; }
+                return yoga_safe_mmio_rd32(gcc + off / 4u, &v, &esr);
+            },
+            [gcc](uint32_t off, uint32_t v, uint64_t &esr) {
+                if (off != 0x10u) { esr = 0; return false; }
+                return yoga_safe_mmio_wr32(gcc + off / 4u, v, &esr);
+            },
+            [cx](uint32_t off, uint32_t &v, uint64_t &esr) {
+                if (off >= 0x2000u) { v = ~0u; esr = 0; return false; }
+                return yoga_safe_mmio_rd32(cx + off / 4u, &v, &esr);
+            },
+            [&icache](uint32_t off) { return icache.pagePa(off); },
+            [](const void *va, size_t len) { yogaCleanVa(va, len); },
+            [](unsigned us) { IODelay(us); },
+            [](const char *name) {
+                // The log writer commits every 2 s: a stage that stalls leaves its name on the disk.
+                IOLog("Surface GMU: next %s\n", name);
+                IOSleep(2500);
+            },
+            rep);
+    } else {
+        rep.phase = "no-resources";
+    }
+    IOLog("Surface GMU: phase=%s step=%u faults=%u maps=%u%u%u%u%u dma=%u\n", rep.phase, rep.lastStep, rep.faultCount,
+          unsigned(!!ccMap), unsigned(!!gpuMap), unsigned(!!smmuMap), unsigned(!!gccMap), unsigned(!!cxMap), unsigned(dma));
+    IOLog("Surface GMU clk: cx_gdscr=%x ready=%x ahb=%x>%x gmu=%x>%x cxo=%x>%x hub=%x>%x rscc=%x>%x smmu=%x>%x gemnoc=%x>%x\n",
+          rep.cxGdscr, rep.clkReadyMask, rep.clkBefore[0], rep.clkAfter[0], rep.clkBefore[1], rep.clkAfter[1],
+          rep.clkBefore[2], rep.clkAfter[2], rep.clkBefore[3], rep.clkAfter[3], rep.clkBefore[4], rep.clkAfter[4],
+          rep.clkBefore[5], rep.clkAfter[5], rep.gemnocBefore, rep.gemnocAfter);
+    IOLog("Surface GMU rcg: gmu=%x/%x hub=%x/%x pll0=%x l=%x tcm_ret=%x slices=%x sw_fuse=%x\n", rep.gmuRcgCmd,
+          rep.gmuRcgCfg, rep.hubRcgCmd, rep.hubRcgCfg, rep.pll0Mode, rep.pll0L, rep.tcmRet, rep.sliceMask, rep.swFuse);
+    IOLog("Surface GMU smmu: scr0=%x>%x idr=%x/%x/%x gfsr=%x valid=%u pt=%u smr5=%x s2cr5=%x cb1_sctlr=%x\n",
+          rep.smmuScr0, rep.smmuScr0After, rep.smmuIdr0, rep.smmuIdr1, rep.smmuIdr2, rep.smmuGfsr, rep.smmuValidSmr,
+          rep.cb1TablesUsed, rep.smr5Rb, rep.s2cr5Rb, rep.cb1SctlrRb);
+    for (unsigned i = 0; i < rep.smmuValidSmr && i < 4u; ++i)
+        IOLog("Surface GMU smmu: valid smr[%u]=%x s2cr=%x\n", rep.validSmrIndex[i], rep.validSmr[i], rep.validS2cr[i]);
+    IOLog("Surface GMU fw: itcm=%u dtcm=%u icache=%uB dummy=%uB unmatched=%u@%x ver=%x\n", rep.itcmWords,
+          rep.dtcmWords, rep.icacheBytesLoaded, rep.dummyBytesLoaded, rep.unmatchedBlocks, rep.firstUnmatchedAddr,
+          rep.coreFwVer);
+    IOLog("Surface GMU start: init=%x polls=%u ready=%u hfi=%x polls=%u ready=%u hfi_ver=%x\n", rep.fwInitResult,
+          rep.fwInitPolls, unsigned(rep.gmuReady), rep.hfiStatus, rep.hfiPolls, unsigned(rep.hfiReady), rep.hfiVersion);
+    IOLog("Surface GMU end: g2h=%x ao_int=%x fence=%x pwr_clk=%x cb1_fsr=%x far=%x:%x syn=%x log=%x/%x/%x/%x/%x/%x/%x/%x\n",
+          rep.g2hInfo, rep.aoIntStatus, rep.fenceStatus, rep.pwrClkStatus, rep.cb1Fsr, rep.cb1FarHi, rep.cb1FarLo,
+          rep.cb1Fsynr0, rep.gmuLog[0], rep.gmuLog[1], rep.gmuLog[2], rep.gmuLog[3], rep.gmuLog[4], rep.gmuLog[5],
+          rep.gmuLog[6], rep.gmuLog[7]);
+    for (unsigned i = 0; i < rep.faultCount && i < 6u; ++i) {
+        const auto &f = rep.faults[i];
+        IOLog("Surface GMU FAULT[%u/%u]: step=%u region=%u off=0x%x %s esr=0x%llx\n", i, rep.faultCount,
+              unsigned(f.step), unsigned(f.region), f.off, f.isWrite ? "WR" : "RD",
+              static_cast<unsigned long long>(f.esr));
+    }
+    icache.free();
+    debug.free();
+    misc.free();
+    tables.free();
+    if (cxMap) cxMap->release();
+    if (gccMap) gccMap->release();
+    if (smmuMap) smmuMap->release();
+    if (gpuMap) gpuMap->release();
+    if (ccMap) ccMap->release();
 }
 
 static void yogaPublishPlatform(IOService *provider, IOService *service, const char *kind)

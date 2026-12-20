@@ -14,6 +14,7 @@ extern "C" void yoga_display_report(void) __attribute__((weak));
 extern "C" void yoga_gpu_power_report(void);
 extern "C" void yoga_gpu_cx_probe(void);
 extern "C" void surface_gpu_probe(void);
+extern "C" void surface_gpu_gmu_boot(void);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 
 namespace {
@@ -527,6 +528,8 @@ void yogaSampleReport()
     // Surface: one read-only look at the Adreno X2 power state (surface-gpu-probe=1), about half a minute in,
     // when storage and the log writer are settled. It sleeps between register blocks; the sampler waits.
     if (current == 8) surface_gpu_probe();
+    // Surface: bounded GMU cold boot (surface-gpu-gmu=1), after the probe has printed the state it starts from.
+    if (current == 12) surface_gpu_gmu_boot();
     yogaSampleProgress(current, 2);
     if ((reports >= 30 || reports % 10 == 0) && yoga_display_report)
         yoga_display_report();

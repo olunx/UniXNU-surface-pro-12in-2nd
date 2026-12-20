@@ -34,6 +34,15 @@ FIRMWARE = (
         '05ae89e6dea62268cec3f4abb5d7d6db2c95270ff105fd056f77262e39d2e527',
         '465e45269e08fc67278d393dad46d9561057b65a',
     ),
+    # Surface Pro 12-inch 2nd Edition: Adreno X2 family (A8xx GEN2), the GMU image mainline loads for
+    # chip ids 0x44070001 and 0x44060000.
+    (
+        'qcom/gen80100_gmu.bin',
+        'kSurfaceGen80100GmuFw',
+        117596,
+        'dae725872a751eccb73aa563dc2d4aeee3ddcc53805a900783787c329cab4d20',
+        '7f8947a8d618d17bd5748cafd40b2f1ba923afe4',
+    ),
 )
 
 

@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   ".github/workflows/stage1-kernel.yml: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
@@ -125,6 +126,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "patches/xnu/hamoa-oryon-smp.patch reads the core from MPIDR Aff1 and the cluster from Aff2. All Kalambo cores have Aff2 = 1, so the kernel sees cluster 1 and no cluster 0. MAX_CPUS 12 and MAX_CPU_CLUSTERS 3 are kept.",
@@ -211,6 +213,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceGpuGmu.h: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "Boot 8 log: controller 0 (0x0a600000) readable with no device, controller 1 (0x0a800000) carries the disk; port speed ID 3 (high speed), 1953525168 sectors, root [4196352, 38309888). All three windows mount (SystemOS and App volumes ready, uuid_matches=1). tools/make-surface-usb-disk.py gains --update-loader: it checks the GPT, the SHNGROOT header hash and the log header, empties the boot log and replaces only the files on partition 1.",
   "Owner's Mac, 2026-12-20: --images-only extracted and verified all three images (OS and SystemOS are AEA members in this IPSW, App is plain; 17.5 GB of root windows). The first disk run stopped before any write to the disk: /usr/sbin/gpt answered \"gpt create: operation not permitted: create\" for the external USB disk under sudo. The tool now writes the protective MBR and both GPT copies itself and writes the root windows and the log through the whole-disk raw node at the partition offsets; only the FAT32 partition still needs its device node (newfs_msdos, diskutil mount). --dump-log finds partition 3 by reading the GPT.",
   "tools/make-surface-usb-disk.py (macOS, owner-run) prepares the external disk without a file system for the kernel-read data: GPT with a 2 GiB FAT32 ESP at LBA 2048 and three raw partitions (root windows, 8 MiB boot log, 4 GiB reserved journal). It extracts 141-22233-021 (AEA, key through ipsw, decrypted by /usr/bin/aea), 141-22145-021 and 141-22106-021 from the 26C5035r IPSW, checks them against the profile's pinned SHA-256, writes the SHNGROOT layout of tools/build-usb-root.py to partition 2 and reads it back, writes the YOGALOG1 header, copies the usb-root ESP bundle with a hash check and appends yoga-usb-root-lba, yoga-usb-root-sectors, yoga-usb-log-lba and yoga-usb-log-id to the menu. The baseline's Windows deploy script expects usb-media-layout.json, which nothing in the repository writes.",
@@ -243,7 +246,7 @@ evidence = [
 id = "gpu"
 status = "planned"
 components = ["Adreno740", "AdrenoMetal", "ArmSmmu4K", "AdrenoPM4", "AdrenoFirmware", "Sm8550Platform"]
-paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*"]
+paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/SurfaceGpuGmu.h", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*"]
 inputs = [
   "Adreno X2-45 (ACPI QCOM0FF5).",
 ]
@@ -254,6 +257,8 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "tools/fetch-yoga-gpu-fw.py also fetches qcom/gen80100_gmu.bin at the same pinned linux-firmware commit and emits kSurfaceGen80100GmuFw into the generated header; the image is not committed.",
+  "SurfaceGpuGmu.h: bounded cold boot of the GMU for the A8xx GEN2 family, run once by surface_gpu_gmu_boot (surface-gpu-gmu=1) and undone before it returns. Order and values follow mainline a6xx_gmu_resume / a6xx_gmu_fw_start / a6xx_gmu_fw_load / a6xx_gmu_start / a6xx_gmu_hfi_start for adreno_is_a8xx: FAL veto at 0x1f7ec/0x1f7ed, no TCM retention write, no host RPMh/PDC programming, AHB fence range 0x32/0x8c0, chip id in GENERAL_10 (0x1f9ca), log in GENERAL_8 (0x1f9c8), the a840 CX GBIF list and GMU_MRC_GBIF_QOS_CTRL before the core is released. The GMU chip id is 0x080a0000, that of catalog entry 0x44060000 (three slices at most): mahua.dtsi removes the fourth slice's sensors and the Windows INF puts this board on the DEV_0FF5 platform, so the two-slice X2-45 is taken to be that design with one slice fused off (an inference). The SMMU context for SID 5 and the HFI table are YogaGpuBringup's; the debug region is at 0x60400000 as in mainline. Clocks: the six GPUCC branches of the glymur gmu node plus gcc_gpu_gemnoc_gfx_clk (GCC 0x71010); only branches whose enable bit was clear are set, and those are cleared again. The clock source rates are left as the firmware set them (mainline requests gpu_cc_gmu_clk_src from gpu_cc_pll0), so the waits are 3 s and 1 s instead of 100 ms and 10 ms. gen80100_gmu.bin (117596 bytes, v5.02.26) has the block layout of gen70500: ITCM at 0, icache at 0x4000, DTCM at 0x10007f98 and 0x10007fdc, prealloc requests inside 0x60000000..0x60003fff. Limits of this step: no HFI message is sent, GX stays off, and the core is reset without the RSC sleep request mainline sends in a6xx_rpmh_stop.",
   "Boot 9: the firmware leaves the GPU CX domain powered and clocked, so GPUCC, CX_MISC and the GPU SMMU are readable from EL1 without any vote; the GX domain is down. slice_enable_final = 0x3 means two slices are enabled: the X2-45 is a two-slice configuration of the X2 slice architecture that mainline handles as one family with partial slice masks (chip id bits 7:4 carry the slice count). This supports, and does not prove, that the public gen80100 SQE/GMU firmware fits; the GMU has to boot with it first. The SMMU reports 25 context banks (idr1 low byte 0x19). --update-loader worked on the owner's Mac on first use.",
   "Windows identity of the GPU, from the owner's hardware inventory and the display driver's INF (file names and matching lines only; the driver package stays with the owner): the device is ACPI\\\\VEN_QCOM&DEV_0FF5&SUBSYS_CDPS8480&REV_004B, named Adreno X2-45. The DSDT returns MHID QCOM0FF5 for GPU0 because \\\\_SB.SDFE is 0xA8 (GHID QCOM0F36 is the 0xA1 case). qcdx8480.inf installs four base configurations: 8480_185 for DEV_0F36, and 8480_ma_185, 8480_ma_096 and 8480_ma_091 for the DEV_0FF5 platform; REV_004B selects 8480_ma_091. The Windows package carries its firmware inside qcdxkmbase8480_*.bin, with no separate SQE or GMU files, and the zap image qcdxkmsuc8480.mbn. Which mainline chip id corresponds to ma_091 is open: a8xx_catalog.c has 0x44070001 (4 slices) and 0x44060000 (3 slices) for this platform, both on gen80100 firmware.",
   "Boot 8 log (snapshot 218, 1067 s, panic=0, kept private): WindowServer is started 17 times and exits with SIGABRT about 30 s after each start. Each instance opens NativeLegacyDisplay with result 0, looks up AGXAccelerator (e00002f0) and subscribes to IOAccelerator; no accelerator is published on this board, so the 30 s interval is read as a wait for one (an inference, the log does not state the abort reason). Mainline Linux describes the X2 GPU as the A8xx family: a8xx_catalog.c carries 0x44070001 (4 slices, X2-85) and 0x44060000 (3 slices), both with gen80100 SQE/GMU/AQE firmware, and derives the chip id from CX_MISC_SLICE_ENABLE_FINAL. The DSDT GPU0 node (QCOM0F36) lists GFX_REGS at 0x03d00000, the address of gpu@3d00000 in glymur.dtsi. YogaPlatform.h gains surface_gpu_probe (boot argument surface-gpu-probe=1): guarded reads of the QFPROM speed bin, the GPUCC CX GDSC and clock branches, and, only when the CX domain reports on, CX_MISC status, slice and fuse registers, the GX GDSC and the SMMU ID registers. No write. Not run on the device.",
@@ -291,6 +296,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "dts/surface_pro_12in_2nd.dts: reduced to the boot core for smp=0 (see cpu). Nothing specific to this area changed.",
@@ -444,6 +450,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
@@ -475,6 +482,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tests/yoga-worker.cpp: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "The on-disk boot log works on this board: snapshot 218 of boot 8 decoded with tools/read-yoga-boot-log.py (446657 bytes, nothing omitted). surface_gpu_probe prints each register block before it reads it and waits 2.5 s, so a read that stalls the bus leaves its announcement in the last committed snapshot.",
   "tools/pack-stage1-esp.py now patches the panic screen into the USB-root kernel as well; the baseline left it out because its on-disk log covers that stage. tests/yoga-worker.cpp expects no status maps and no sensor reads, and mocks the guarded read. make-surface-usb-disk.py --dump-log copies the log partition for tools/read-yoga-boot-log.py.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
@@ -512,6 +520,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "tools/fetch-yoga-gpu-fw.py: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "tools/make-surface-usb-disk.py: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "tools/make-surface-usb-disk.py: the disk tool writes its own GPT (see storage). Nothing specific to this area changed.",
   "The USB-root archive is now this board's Stage 2 input (panic screen included); tools/make-surface-usb-disk.py consumes it. Run 50622108030 failed in tests/yoga-worker.py: the transport's new guarded read had no mock; fixed in the test.",
