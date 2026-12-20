@@ -32,6 +32,8 @@ python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd
 ## 真机记录与验收
 
 - 第一阶段用 CI 产物 `surface-pro-12in-2nd-stage1-esp`（不带 USB 根），已到根设备等待。第二阶段用 `surface-pro-12in-2nd-usb-root-esp`：其 xHCI 基址已改为本机 DSDT 的 URS0 / URS1，X1E 的温度、频率状态页和 Adreno X1-85 平台设备不再访问；这些改动只在 CI 编译过，实机未跑。不要给本机加 `yoga-usb-cdc=1`、`yoga-gpu-live=1`、`yoga-cx-probe=1`、`yoga-gpu-bringup=1`，它们对应的地址仍是 X1E 的。
+- 第二阶段已在实机完成（2026-12-20，第八次启动）：内核从外置盘挂载系统并进入用户态，WindowServer 因没有显卡加速器而反复中止。当前是第三阶段的第一步：`surface-gpu-probe=1` 对 Adreno X2 的电源和时钟状态做一次只读探测，不写任何寄存器。显卡上电、固件加载、SMMU 接管都还没有实现，开始前需要先看探测结果。
+- 换引导包用 `make-surface-usb-disk.py --update-loader`，只替换第一分区的文件并清空启动日志；取日志用 `--dump-log`。原始日志含本机信息，不进仓库。
 - 外置系统盘由机主在 macOS 上用 [tools/make-surface-usb-disk.py](tools/make-surface-usb-disk.py) 制作：GPT，FAT32 ESP 加三个裸分区（根窗口、启动日志、预留的数据日志），根窗口和日志的起始扇区直接写进启动参数。基线的 exFAT 文件区间加 Windows [部署脚本](tools/deploy-usb-root.ps1) 流程在本仓库不完整（`usb-media-layout.json` 没有生成者），本机不用。
 - UEFI 日志在 ESP 的 `EFI/UniXNU/yoga-boot.log`（文件名继承自基线）。[CDC 采集脚本](tools/capture-yoga-cdc.ps1)、外置数据卷上的 `kernel-boot-log.bin` 和 [解码脚本](tools/read-yoga-boot-log.py) 依赖 USB 根，属于后续阶段。早期故障保留屏幕照片。
 - 存储按 USB 容量、块读取及校验、SystemOS / App / OS 各卷 UUID 与父设备、APFS 挂载、Data、Cryptex、launchd 逐项验证。卷异步发布，`11 Root storage returned` 只说明启动函数返回。Data 持久化需跨重启验证。

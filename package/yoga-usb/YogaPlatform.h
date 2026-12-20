@@ -429,6 +429,72 @@ public:
 };
 OSDefineMetaClassAndStructors(YogaAdrenoPlatform, IOService)
 
+// Surface: one read-only look at the Adreno X2 power state, called once from the sampler. Nothing is written.
+// Addresses are those of mainline glymur.dtsi (gpucc 0x03d90000, gxclkctl 0x03d64000, cx_mem 0x03d9e000,
+// adreno_smmu 0x03da0000, qfprom 0x361c8000); the DSDT of this board gives the same GFX_REGS base 0x03d00000.
+// Register offsets: gpucc-glymur.c, gxclkctl-kaanapali.c and the A8XX CX_MISC block of a6xx.xml.
+static bool surfaceGpuRead(const char *what, uint32_t address, bool settle, uint32_t &value)
+{
+    value = 0;
+    if (settle) {
+        // The log writer commits every 2 s. If this read stalls the bus, the line below is already on the disk.
+        IOLog("Surface GPU: next %s @0x%x\n", what, address);
+        IOSleep(2500);
+    }
+    auto *map = yogaMapMem(address & ~4095u, 4096u, kIOMapInhibitCache, kIOMapReadOnly);
+    if (!map) {
+        IOLog("Surface GPU: %s @0x%x map failed\n", what, address);
+        return false;
+    }
+    uint64_t esr = 0;
+    const bool ok = yoga_safe_mmio_rd32(
+        reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress() + (address & 4095u)), &value, &esr);
+    map->release();
+    IOLog("Surface GPU: %s @0x%x = 0x%08x %s esr=0x%llx\n", what, address, value, ok ? "ok" : "FAULT",
+          (unsigned long long)esr);
+    return ok;
+}
+
+extern "C" void surface_gpu_probe(void);
+extern "C" void surface_gpu_probe(void)
+{
+    unsigned enabled = 0;
+    if (!PE_parse_boot_argn("surface-gpu-probe", &enabled, sizeof(enabled)) || enabled != 1) return;
+    IOLog("Surface GPU: read-only probe start\n");
+    uint32_t bin = 0, cx = 0, value = 0, ahb = 0, smmuVote = 0;
+    if (surfaceGpuRead("qfprom gpu-speed-bin", 0x361c8138u, true, bin))
+        IOLog("Surface GPU: speed bin field = 0x%x\n", bin & 0x1ffu);
+    if (!surfaceGpuRead("gpucc cx_gdscr", 0x03d99080u, true, cx)) {
+        IOLog("Surface GPU: probe end, GPUCC not readable\n");
+        return;
+    }
+    surfaceGpuRead("gpucc ahb_clk", 0x03d990bcu, false, ahb);
+    surfaceGpuRead("gpucc cx_gmu_clk", 0x03d990d4u, false, value);
+    surfaceGpuRead("gpucc cxo_clk", 0x03d990e4u, false, value);
+    surfaceGpuRead("gpucc hub_cx_int_clk", 0x03d990e8u, false, value);
+    surfaceGpuRead("gpucc rscc_hub_aon_clk", 0x03d993e8u, false, value);
+    surfaceGpuRead("gpucc gx_ahb_ff_clk", 0x03d99064u, false, value);
+    surfaceGpuRead("gpucc gpu_smmu_vote_clk", 0x03d97000u, false, smmuVote);
+    const bool cxOn = cx >> 31, ahbOn = !(ahb >> 31);
+    IOLog("Surface GPU: cx_gdsc %s, ahb_clk %s, smmu_vote %s\n", cxOn ? "ON" : "off", ahbOn ? "running" : "off",
+          !(smmuVote >> 31) ? "running" : "off");
+    if (!cxOn || !ahbOn) {
+        // Registers behind a collapsed domain are left alone: a read there can stall instead of faulting.
+        IOLog("Surface GPU: probe end, CX domain is down: CX_MISC, GX and SMMU registers not read\n");
+        return;
+    }
+    surfaceGpuRead("cx_misc gfx_pwr_clk_status", 0x03d9e20cu, true, value);
+    surfaceGpuRead("cx_misc slice_enable_final", 0x03d9e21cu, false, value);
+    surfaceGpuRead("cx_misc sw_fuse_value", 0x03d9f000u, true, value);
+    surfaceGpuRead("gxclkctl gx_gdscr", 0x03d68024u, true, value);
+    if (!(smmuVote >> 31)) {
+        surfaceGpuRead("smmu idr0", 0x03da0020u, true, value);
+        surfaceGpuRead("smmu idr1", 0x03da0024u, false, value);
+        surfaceGpuRead("smmu idr2", 0x03da0028u, false, value);
+    }
+    IOLog("Surface GPU: probe end\n");
+}
+
 static void yogaPublishPlatform(IOService *provider, IOService *service, const char *kind)
 {
     const bool attached = service && service->init(static_cast<OSDictionary *>(nullptr)) &&

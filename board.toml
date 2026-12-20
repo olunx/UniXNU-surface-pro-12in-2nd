@@ -125,6 +125,8 @@ kernel_args = [
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",
   "native-ufs-diagnostics=1",
+  # Surface: read-only Adreno X2 power-state probe, once, about 30 s after boot (YogaPlatform.h).
+  "surface-gpu-probe=1",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",

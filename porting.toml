@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   ".github/workflows/stage1-kernel.yml: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "Board identity renamed from yoga-slim7x to surface-pro-12in-2nd in board.toml, the defconfig, the workflows and the packaging tool. Package, patch and script files keep their yoga names because their contents are unchanged.",
@@ -124,6 +125,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "patches/xnu/hamoa-oryon-smp.patch reads the core from MPIDR Aff1 and the cluster from Aff2. All Kalambo cores have Aff2 = 1, so the kernel sees cluster 1 and no cluster 0. MAX_CPUS 12 and MAX_CPU_CLUSTERS 3 are kept.",
   "patches/armcpu/hamoa-12-cpu.patch keeps 12 ArmCpu slots; six are used.",
@@ -172,6 +174,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "Boot 8 log: sheng-fb default surface 2196x1464 stride 8832, Yoga FB registered, NativeLegacyDisplay attached with a 256-byte EDID; WindowServer opens it (clients up to 66, hz=60) and never offers a surface (offers=0) before it aborts.",
   "tools/pack-stage1-esp.py: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: reduced to the boot core for smp=0 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
@@ -208,6 +211,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Boot 8 log: controller 0 (0x0a600000) readable with no device, controller 1 (0x0a800000) carries the disk; port speed ID 3 (high speed), 1953525168 sectors, root [4196352, 38309888). All three windows mount (SystemOS and App volumes ready, uuid_matches=1). tools/make-surface-usb-disk.py gains --update-loader: it checks the GPT, the SHNGROOT header hash and the log header, empties the boot log and replaces only the files on partition 1.",
   "Owner's Mac, 2026-12-20: --images-only extracted and verified all three images (OS and SystemOS are AEA members in this IPSW, App is plain; 17.5 GB of root windows). The first disk run stopped before any write to the disk: /usr/sbin/gpt answered \"gpt create: operation not permitted: create\" for the external USB disk under sudo. The tool now writes the protective MBR and both GPT copies itself and writes the root windows and the log through the whole-disk raw node at the partition offsets; only the FAT32 partition still needs its device node (newfs_msdos, diskutil mount). --dump-log finds partition 3 by reading the GPT.",
   "tools/make-surface-usb-disk.py (macOS, owner-run) prepares the external disk without a file system for the kernel-read data: GPT with a 2 GiB FAT32 ESP at LBA 2048 and three raw partitions (root windows, 8 MiB boot log, 4 GiB reserved journal). It extracts 141-22233-021 (AEA, key through ipsw, decrypted by /usr/bin/aea), 141-22145-021 and 141-22106-021 from the 26C5035r IPSW, checks them against the profile's pinned SHA-256, writes the SHNGROOT layout of tools/build-usb-root.py to partition 2 and reads it back, writes the YOGALOG1 header, copies the usb-root ESP bundle with a hash check and appends yoga-usb-root-lba, yoga-usb-root-sectors, yoga-usb-log-lba and yoga-usb-log-id to the menu. The baseline's Windows deploy script expects usb-media-layout.json, which nothing in the repository writes.",
   "package/yoga-usb/YogaUsbTransport.cpp: the xHCI base is no longer the X1E right port. yogaUsbStart reads the capability and port status registers of URS0 (0x0A600000) and URS1 (0x0A800000) through yoga_safe_mmio_rd32 and takes the controller with a connected root port; surface-usb-port=0|1 restricts the choice. The xHCI and mass-storage code is unchanged: it resets the controller, polls, and relies on the firmware having powered the PHY for the boot disk. Compiled in CI only.",
@@ -250,6 +254,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Boot 8 log (snapshot 218, 1067 s, panic=0, kept private): WindowServer is started 17 times and exits with SIGABRT about 30 s after each start. Each instance opens NativeLegacyDisplay with result 0, looks up AGXAccelerator (e00002f0) and subscribes to IOAccelerator; no accelerator is published on this board, so the 30 s interval is read as a wait for one (an inference, the log does not state the abort reason). Mainline Linux describes the X2 GPU as the A8xx family: a8xx_catalog.c carries 0x44070001 (4 slices, X2-85) and 0x44060000 (3 slices), both with gen80100 SQE/GMU/AQE firmware, and derives the chip id from CX_MISC_SLICE_ENABLE_FINAL. The DSDT GPU0 node (QCOM0F36) lists GFX_REGS at 0x03d00000, the address of gpu@3d00000 in glymur.dtsi. YogaPlatform.h gains surface_gpu_probe (boot argument surface-gpu-probe=1): guarded reads of the QFPROM speed bin, the GPUCC CX GDSC and clock branches, and, only when the CX domain reports on, CX_MISC status, slice and fuse registers, the GX GDSC and the SMMU ID registers. No write. Not run on the device.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "board.toml: payload.kernel_args now passes smp=0 instead of smp=1 (see cpu). Nothing specific to this area changed.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
@@ -281,6 +286,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "board.toml: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "dts/surface_pro_12in_2nd.dts: reduced to the boot core for smp=0 (see cpu). Nothing specific to this area changed.",
   "board.toml: payload.kernel_args now passes smp=0 instead of smp=1 (see cpu). Nothing specific to this area changed.",
@@ -433,6 +439,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "The thermal and frequency sampling of the baseline reads X1E registers and runs only with the USB transport, which Stage 1 does not start.",
@@ -463,6 +470,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "The on-disk boot log works on this board: snapshot 218 of boot 8 decoded with tools/read-yoga-boot-log.py (446657 bytes, nothing omitted). surface_gpu_probe prints each register block before it reads it and waits 2.5 s, so a read that stalls the bus leaves its announcement in the last committed snapshot.",
   "tools/pack-stage1-esp.py now patches the panic screen into the USB-root kernel as well; the baseline left it out because its on-disk log covers that stage. tests/yoga-worker.cpp expects no status maps and no sensor reads, and mocks the guarded read. make-surface-usb-disk.py --dump-log copies the log partition for tools/read-yoga-boot-log.py.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "The USB CDC console and the kernel log on the external data volume depend on the X1E USB addresses and are not used.",
@@ -499,6 +507,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "tools/make-surface-usb-disk.py: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "tools/make-surface-usb-disk.py: the disk tool writes its own GPT (see storage). Nothing specific to this area changed.",
   "The USB-root archive is now this board's Stage 2 input (panic screen included); tools/make-surface-usb-disk.py consumes it. Run 50622108030 failed in tests/yoga-worker.py: the transport's new guarded read had no mock; fixed in the test.",
   ".github/workflows/stage1-kernel.yml: changed for the ArmCpu GICv4 patch (see cpu). Nothing specific to this area changed.",

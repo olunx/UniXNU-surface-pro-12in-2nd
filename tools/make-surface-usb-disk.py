@@ -4,7 +4,11 @@
     sudo python3 make-surface-usb-disk.py --list
     sudo python3 make-surface-usb-disk.py --ipsw UniversalMac_27.3_26C5035r_Restore.ipsw \
         --bundle surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
+    sudo python3 make-surface-usb-disk.py --disk diskN --update-loader --bundle surface-pro-12in-2nd-usb-root-esp.zip
     sudo python3 make-surface-usb-disk.py --disk diskN --dump-log kernel-boot-log.bin
+
+--update-loader replaces only the loader, kernel and boot menu on partition 1 of a disk this tool made;
+the system images and the partition table stay as they are, and the boot log is emptied.
 
 The disk is ERASED. It gets a GPT with four partitions, all on 1 MiB boundaries:
 
@@ -416,6 +420,23 @@ def write_gpt(fd, root_sectors):
     return starts
 
 
+def inspect_disk(fd):
+    """Check that the disk carries this tool's layout; return (partitions, root bytes, log id)."""
+    parts = read_gpt(fd)
+    if (len(parts) != 4 or parts.get(1) != (ESP_START, ESP_SECTORS) or parts[3][1] != LOG_SECTORS or
+            parts[2][0] != ESP_START + ESP_SECTORS or parts[3][0] != parts[2][0] + parts[2][1]):
+        raise Refused('This disk does not carry the layout of this tool; make it with --ipsw first.')
+    header = read_at(fd, parts[2][0] * SECTOR, HEADER_SIZE)
+    magic, version, count, total = struct.unpack_from('<8sIIQ', header, 0)
+    if (magic != b'SHNGROOT' or hashlib.sha256(header[:HASH_OFFSET]).digest() != header[HASH_OFFSET:] or
+            total != parts[2][1] * SECTOR):
+        raise Refused('The root window header on partition 2 is missing or damaged; make the disk again with --ipsw.')
+    log = read_at(fd, parts[3][0] * SECTOR, 4096)
+    if log[:8] != b'YOGALOG1' or struct.unpack_from('<I', log, 24)[0] != LOG_BLOCKS:
+        raise Refused('The boot log header on partition 3 is missing; make the disk again with --ipsw.')
+    return parts, total, log[8:24].hex()
+
+
 def read_gpt(fd):
     header = read_at(fd, SECTOR, SECTOR)
     if header[:8] != b'EFI PART':
@@ -530,6 +551,8 @@ def main():
     parser.add_argument('--work', type=Path, help='directory for the extracted images (default: beside the IPSW)')
     parser.add_argument('--images-only', action='store_true', help='extract and verify the images, touch no disk')
     parser.add_argument('--yes', action='store_true', help='skip the typed confirmation')
+    parser.add_argument('--update-loader', action='store_true',
+                        help='replace only the loader bundle on a disk this tool made; needs --bundle and --disk')
     parser.add_argument('--dump-log', type=Path, metavar='FILE',
                         help='read-only: copy the boot log partition of --disk to FILE for tools/read-yoga-boot-log.py')
     args = parser.parse_args()
@@ -556,6 +579,43 @@ def main():
                 raise Refused(f'Partition 3 of {name} does not start with the boot log header.')
             args.dump_log.write_bytes(data)
             say(f'Wrote {args.dump_log} ({len(data)} bytes)')
+            return
+        if args.update_loader:
+            if not args.bundle or not args.bundle.exists() or not args.disk:
+                raise Refused('Give --bundle and --disk with --update-loader.')
+            if os.geteuid() != 0:
+                raise Refused('Reading the disk layout needs root: run the same command with sudo.')
+            with tempfile.TemporaryDirectory() as scratch:
+                bundle = open_bundle(args.bundle, Path(scratch))
+                manifest, files, config, line = check_bundle(bundle)
+                name, info = check_disk(args.disk)
+                run('diskutil', 'unmountDisk', 'force', f'/dev/{name}', check=False, capture=True)
+                fd = open_disk(name, write=True)
+                try:
+                    starts, total, _ = inspect_disk(fd)
+                    # A fresh, empty log: the next --dump-log then holds this boot only.
+                    log_id = write_log(fd, starts[3][0] * SECTOR)
+                finally:
+                    os.close(fd)
+                wait_for(name, f'/dev/r{name}s1')
+                storage_args = storage_arguments(starts, total, log_id)
+                report = {
+                    'disk_bytes': int(info.get('TotalSize') or 0),
+                    'partitions': {str(index): {'start_lba': start, 'sectors': sectors}
+                                   for index, (start, sectors) in starts.items()},
+                    'root': {'bytes': total}, 'log': {'blocks': LOG_BLOCKS, 'id': log_id},
+                    'boot_args_added': storage_args, 'loader_updated': True,
+                }
+                say(f'Replacing the loader, kernel and boot menu on {name}s1')
+                mount = mount_esp(name)
+                if (mount / 'EFI').is_dir():
+                    shutil.rmtree(mount / 'EFI')
+                install_esp(bundle, files, config, line, storage_args, mount, report)
+                run('diskutil', 'unmountDisk', f'/dev/{name}', check=False, capture=True)
+                run('diskutil', 'eject', f'/dev/{name}', check=False, capture=True)
+            say('')
+            say(f'Done. Boot arguments: {storage_args}')
+            say('The disk is ejected and can be moved to the Surface.')
             return
         if not args.ipsw or not args.ipsw.is_file():
             raise Refused('Give the IPSW with --ipsw.')
