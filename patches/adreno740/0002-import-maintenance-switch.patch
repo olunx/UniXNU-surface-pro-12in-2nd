@@ -1,0 +1,27 @@
+diff --git a/NativeAdrenoMemory.cpp b/NativeAdrenoMemory.cpp
+index 2ff514d..7a5bc05 100644
+--- a/NativeAdrenoMemory.cpp
++++ b/NativeAdrenoMemory.cpp
+@@ -545,11 +545,22 @@ IOReturn NativeAdrenoMemory::publishForDevice(size_t offset,size_t bytes,bool wr
+     return NativeAdrenoMaintainOwnedPages(static_cast<unsigned char *>(mapping_)+offset,bytes,
+         writes?NativeAdrenoCleanInvalidate:NativeAdrenoClean);
+ }
++/* Surface Pro 12-inch 2nd Edition, an experiment the board sets from surface-import-maint=0: [0] nonzero leaves the CPU caches over
++ * imported memory alone after the GPU wrote it, [1] counts the passes left out, [2] their KiB. With it a CPU reader of such
++ * memory through a cacheable mapping (the display's copy to the scanout) may see lines from before the write. It exists to
++ * measure what this pass costs: boots 21 to 23 spent 0.4 to 1.7 s between a commit and its submission once WindowServer
++ * rendered into 103 MB surfaces. */
++extern "C" {volatile uint64_t native_adreno_import_acquire_skip[3];}
+ IOReturn NativeAdrenoMemory::acquireDeviceWrites(size_t offset,size_t bytes,unsigned phase)
+ {
+     if(!backed() || !prepared_ || quarantined_)return kIOReturnNotReady;
+     if(!bytes || ((offset|bytes)&4095) || offset>bytes_ || bytes>bytes_-offset)return kIOReturnBadArgument;
+     if(grant_ || (imported_ && owner_uncached_))return kIOReturnSuccess;
++    if(imported_ && native_adreno_import_acquire_skip[0]) {
++        __atomic_fetch_add(&native_adreno_import_acquire_skip[1],1,__ATOMIC_RELAXED);
++        __atomic_fetch_add(&native_adreno_import_acquire_skip[2],(bytes+1023)>>10,__ATOMIC_RELAXED);
++        return kIOReturnSuccess;
++    }
+     /* Imported pages may hold the owner's unrelated dirty lines next to the GPU's writes: clean as well as invalidate. */
+     if(imported_) {NativeAdrenoNotePhase(phase,bytes);return maintainImported(offset,bytes,NativeAdrenoCleanInvalidate);}
+     if(write_combined_)return kIOReturnSuccess;

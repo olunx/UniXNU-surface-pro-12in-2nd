@@ -59,20 +59,22 @@ ADRENO_CPP = (
 # Surface: the driver is fetched at the revision the framework pins; its generation-8 (A8xx) backend is a
 # patch of this repository on top of that revision. Apply it once, in place, before anything reads the sources
 # (the accelerator build that follows compiles against the same headers).
-gen8_patch = DEVICE / 'patches/adreno740/0001-gen8-backend.patch'
 adreno_dir = ROOT / 'drivers/Adreno740'
-def _git_apply(*flags):
-    return subprocess.run(['git', 'apply', *flags, str(gen8_patch)], cwd=adreno_dir, capture_output=True, text=True)
-if _git_apply('--check').returncode == 0:
-    applied = _git_apply()
-    if applied.returncode:
-        sys.exit(f'gen8 backend patch failed to apply:\n{applied.stderr[-2000:]}')
-    print('Applied patches/adreno740/0001-gen8-backend.patch to drivers/Adreno740')
-elif _git_apply('--reverse', '--check').returncode == 0:
-    print('patches/adreno740/0001-gen8-backend.patch is already applied')
-else:
-    sys.exit('gen8 backend patch neither applies nor is applied: the pinned Adreno740 revision changed\n'
-             + _git_apply('--check').stderr[-2000:])
+# The patches touch different files, so each can be told applied or not on its own, in a fresh checkout and in one an
+# earlier run already patched.
+for adreno_patch in ('0001-gen8-backend.patch', '0002-import-maintenance-switch.patch'):
+    def _git_apply(*flags, patch=DEVICE / 'patches/adreno740' / adreno_patch):
+        return subprocess.run(['git', 'apply', *flags, str(patch)], cwd=adreno_dir, capture_output=True, text=True)
+    if _git_apply('--check').returncode == 0:
+        applied = _git_apply()
+        if applied.returncode:
+            sys.exit(f'{adreno_patch} failed to apply:\n{applied.stderr[-2000:]}')
+        print(f'Applied patches/adreno740/{adreno_patch} to drivers/Adreno740')
+    elif _git_apply('--reverse', '--check').returncode == 0:
+        print(f'patches/adreno740/{adreno_patch} is already applied')
+    else:
+        sys.exit(f'{adreno_patch} neither applies nor is applied: the pinned Adreno740 revision changed\n'
+                 + _git_apply('--check').stderr[-2000:])
 
 sources = sorted(p for p in (ROOT / 'kits/ArmSmmu4K').glob('ArmSmmu4K*.c'))
 sources += [ROOT / 'kits/AdrenoPM4/AdrenoPM4.c']

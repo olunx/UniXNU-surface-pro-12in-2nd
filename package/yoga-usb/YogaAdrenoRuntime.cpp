@@ -79,6 +79,10 @@ extern volatile uint32_t native_adreno_method_stats[20][4];
 extern volatile uint64_t native_adreno_import_diag[10];
 extern "C" volatile uint64_t native_adreno_fence_wake[8];
 extern "C" volatile uint64_t native_adreno_wait_outer[5];
+extern "C" volatile uint64_t native_adreno_cache_stats[5];          // ticks, bytes, longest pass in ticks, passes, WC pages
+extern "C" volatile uint64_t native_adreno_maint_phase[8][2];        // per phase: passes, KiB
+extern "C" volatile uint64_t native_adreno_retire_unlocked[4];
+extern "C" volatile uint64_t native_adreno_import_acquire_skip[3];  // patches/adreno740/0002: switch, passes left out, their KiB
 extern volatile uint32_t native_adreno_map_fail[7][2];
 extern volatile uint32_t native_adreno_window_overflow[4][3];
 extern volatile uint64_t native_adreno_import_fail_pa;
@@ -1204,6 +1208,35 @@ extern "C" void yoga_gpu_live_status_report(void) {
           static_cast<unsigned long long>(native_adreno_fence_wake[4]), static_cast<unsigned long long>(native_adreno_fence_wake[5]),
           static_cast<unsigned long long>(native_adreno_fence_wake[6]), static_cast<unsigned long long>(native_adreno_wait_outer[0]),
           static_cast<unsigned long long>(native_adreno_wait_outer[1]), static_cast<unsigned long long>(native_adreno_wait_outer[3]));
+    // Where the driver's own time went. Per method: calls and the microseconds spent inside it (6 WaitFence, 7 Submit).
+    {
+        char tbuf[320];
+        int tpos = 0;
+        for (unsigned m = 1u; m < 20u && tpos < static_cast<int>(sizeof(tbuf)) - 36; ++m) {
+            if (!native_adreno_method_stats[m][0]) continue;
+            const int w = snprintf(tbuf + tpos, sizeof(tbuf) - static_cast<size_t>(tpos), " m%u=%u:%uus", m,
+                                   native_adreno_method_stats[m][0], native_adreno_method_stats[m][3]);
+            if (w > 0) tpos += (w < static_cast<int>(sizeof(tbuf)) - 1 - tpos) ? w : static_cast<int>(sizeof(tbuf)) - 1 - tpos;
+        }
+        if (tpos > 0) IOLog("Yoga GPU time:%s\n", tbuf);
+    }
+    // CPU cache maintenance over memory the GPU reads or wrote: total and longest pass, bytes, passes; then passes and MiB by
+    // phase (0 write, 1 allocate, 2 map, 3 submit, 4 complete, ...), and what surface-import-maint=0 left out.
+    {
+        const auto us = [](uint64_t ticks) { uint64_t ns = 0; absolutetime_to_nanoseconds(ticks, &ns); return ns / 1000ull; };
+        IOLog("Yoga GPU maint: us=%llu longest_us=%llu MiB=%llu passes=%llu | phase 0=%llu/%lluM 1=%llu/%lluM 2=%llu/%lluM 3=%llu/%lluM 4=%llu/%lluM 5=%llu/%lluM | retire batches=%llu items=%llu waits=%llu | skipped=%llu/%lluM switch=%llu\n",
+              static_cast<unsigned long long>(us(native_adreno_cache_stats[0])), static_cast<unsigned long long>(us(native_adreno_cache_stats[2])),
+              static_cast<unsigned long long>(native_adreno_cache_stats[1] >> 20), static_cast<unsigned long long>(native_adreno_cache_stats[3]),
+              static_cast<unsigned long long>(native_adreno_maint_phase[0][0]), static_cast<unsigned long long>(native_adreno_maint_phase[0][1] >> 10),
+              static_cast<unsigned long long>(native_adreno_maint_phase[1][0]), static_cast<unsigned long long>(native_adreno_maint_phase[1][1] >> 10),
+              static_cast<unsigned long long>(native_adreno_maint_phase[2][0]), static_cast<unsigned long long>(native_adreno_maint_phase[2][1] >> 10),
+              static_cast<unsigned long long>(native_adreno_maint_phase[3][0]), static_cast<unsigned long long>(native_adreno_maint_phase[3][1] >> 10),
+              static_cast<unsigned long long>(native_adreno_maint_phase[4][0]), static_cast<unsigned long long>(native_adreno_maint_phase[4][1] >> 10),
+              static_cast<unsigned long long>(native_adreno_maint_phase[5][0]), static_cast<unsigned long long>(native_adreno_maint_phase[5][1] >> 10),
+              static_cast<unsigned long long>(native_adreno_retire_unlocked[0]), static_cast<unsigned long long>(native_adreno_retire_unlocked[1]),
+              static_cast<unsigned long long>(native_adreno_retire_unlocked[2]), static_cast<unsigned long long>(native_adreno_import_acquire_skip[1]),
+              static_cast<unsigned long long>(native_adreno_import_acquire_skip[2] >> 10), static_cast<unsigned long long>(native_adreno_import_acquire_skip[0]));
+    }
     if (native_adreno_import_diag[0] || native_adreno_import_diag[1]) {
         IOLog("Yoga GPU import: calls=%llu ref=%llu last=%x@%llu(%lluB@%llx) first=%x@%llu(%lluB) fail_pa=%llx+%llx\n",
               static_cast<unsigned long long>(native_adreno_import_diag[0]),
@@ -2002,6 +2035,12 @@ extern "C" bool surface_gpu_live_bringup(void) {
     if (gAttempted) return gLiveActive;
     gAttempted = true;
     gSurface = true;
+    // surface-import-maint=0: the experiment of patches/adreno740/0002 (no CPU cache maintenance over imported memory the GPU wrote).
+    unsigned importMaint = 1;
+    if (PE_parse_boot_argn("surface-import-maint", &importMaint, sizeof(importMaint)) && importMaint == 0) {
+        native_adreno_import_acquire_skip[0] = 1;
+        IOLog("Surface GPU live: surface-import-maint=0, imported memory is not maintained after GPU writes\n");
+    }
     const bool ok = surfaceLiveBringup();
     IOLog("Surface GPU live: %s at stage %u, restart_asks=%u\n", ok ? "up" : "STOPPED", gSurfaceStage, gSurfaceRestartAsks);
     return ok;

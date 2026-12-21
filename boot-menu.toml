@@ -1,23 +1,24 @@
 # Menu entries of the USB root bundle (tools/pack-stage1-esp.py). All of them start the same kernel; they differ in the
 # boot arguments only, so a combination that does not start is left by restarting and choosing another entry, with no
 # rebuild. In the menu: the number key of an entry starts it at once; up/down and Enter also work; with no key, the first
-# entry starts after the timeout. tools/make-surface-usb-disk.py --update-loader --entry ID changes which one that is.
+# entry starts after the timeout. tools/make-surface-usb-disk.py --update-loader --entry ID changes which one that is,
+# and --args adds arguments to every entry.
 #
 # remove names arguments of board.toml payload.kernel_args to leave out; add appends arguments.
 
 timeout = 8
 
-# Round 21 (2026-12-21). The main entry carries everything new: six cores (smp=1 with the EL2 entry for secondary
-# cores), the write-combined scanout mapping (surface-fb-wc=1) and the graphics driver started about 10 s in.
+# Round 24 (2026-12-21). The main entry is the configuration of boot 23 without gpu-fence-wake=0: six cores,
+# write-combined scanout, early GPU start, system-memory rendering.
+
+# The experiment of patches/adreno740/0002: no CPU cache maintenance over imported surfaces after the GPU wrote them.
+[[variant]]
+id = "nomaint"
+title = "2  No cache maintenance over imported surfaces (experiment)"
+add = ["surface-import-maint=0"]
 
 [[variant]]
 id = "onecore"
-title = "2  New switches, one core"
+title = "3  One core"
 remove = ["smp"]
 add = ["smp=0", "cpus=1"]
-
-[[variant]]
-id = "boot20"
-title = "3  As boot 20 (one core, old screen mapping)"
-remove = ["smp", "surface-fb-wc"]
-add = ["smp=0", "cpus=1", "surface-gpu-live-at=12"]

@@ -148,6 +148,10 @@ kernel_args = [
   "gpu-addon=1",
   # The Metal plugin sends its telemetry rows to the kernel log (patches/adreno-metal).
   "metal-rows=1",
+  # Turnip renders every pass in system memory, without tile memory. Boot 22 showed the top quarter of the panel and the
+  # upper edge of a panel behind a stair-stepped, tile-sized edge; boot 23 with this switch showed a clean picture. The tile
+  # geometry of patches/mesa-surface/x2-45.patch is inferred and stays to be corrected.
+  "tu-debug=sysmem",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",
