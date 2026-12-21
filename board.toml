@@ -156,8 +156,10 @@ kernel_args = [
   "fb-half=2",
   "vsync=60",
 ]
-# WindowServer 8-bit BGRA scanout fixup for macOS 27.3 26C5035r (matches sheng board.toml).
-text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5"]
+# No text fixups. The baseline carried one ("dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5", a four-byte change to a
+# system library in memory, meant to give WindowServer an 8-bit BGRA scanout). This repository's rules do not allow changing
+# Apple's binaries, and with it applied WindowServer still made its display destination RGB10A8_2P_XR10 (boots 15 to 18).
+text_fixups = []
 
 [package]
 unixnu = "../UniXNU"

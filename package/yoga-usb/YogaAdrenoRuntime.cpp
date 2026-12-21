@@ -1949,7 +1949,7 @@ extern "C" void surface_gpu_live_report(void) {
 }
 
 // The Metal plugin's own account of the render server, as the framework driver keeps it: up to 48 text rows the plugin sends through
-// open-type markers (patches/adreno-metal/0001-render-server-rows.patch puts the problem rows first; boot argument metal-rows=1), the
+// open-type markers (patches/adreno-metal/0001-surface-port.patch puts the problem rows first; boot argument metal-rows=1), the
 // latest sixteen progress markers and one failure line per other client process. Printed when the rows changed, at most 24 times.
 struct SurfaceClientText { char name[20]; char text[64]; };
 extern "C" char native_adreno_metal_rows[48][96];
