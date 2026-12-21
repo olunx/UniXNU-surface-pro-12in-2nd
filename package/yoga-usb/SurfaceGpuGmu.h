@@ -15,6 +15,7 @@
 // Register offsets: a6xx_gmu.xml and a6xx.xml (dwords from the GPU base 0x03d00000), gpucc-glymur.c,
 // gcc-glymur.c (gcc_gpu_gemnoc_gfx_clk).
 #include "YogaGpuBringup.h"
+#include "SurfaceGpuX2Tables.h"
 
 struct SurfaceGmuArena {
     uint8_t *cb1TablesVa = nullptr;   // page tables of the GMU context, contiguous
@@ -26,11 +27,19 @@ struct SurfaceGmuArena {
     uint64_t debugPa = 0;
     uint8_t *icacheVa = nullptr;      // 16 MiB - 16 KiB, page-mapped
     uint32_t icacheBytes = 0;
+    // mode 3
+    uint8_t *gpuTablesVa = nullptr;   // page tables of the GPU context, contiguous
+    uint64_t gpuTablesPa = 0;
+    uint32_t gpuTablesBytes = 0;
+    uint8_t *gpuMemVa = nullptr;      // 256 KiB contiguous: SQE 128K, AQE 32K, ring 32K, memptrs 4K, pwrup 4K
+    uint64_t gpuMemPa = 0;
+    uint32_t gpuMemBytes = 0;
 };
 
 struct SurfaceGmuReport {
     struct Fault {
-        uint8_t step = 0;     // 1 clocks, 2 smmu audit, 3 smmu program, 4 gmu load, 5 gmu start, 6 quiesce, 7 hfi, 8 gx, 9 slumber
+        uint8_t step = 0;     // 1 clocks, 2 smmu audit, 3 smmu program, 4 gmu load, 5 gmu start, 6 quiesce, 7 hfi, 8 gx, 9 slumber,
+                              // 10 gpu smmu, 11 hw init, 12 cp init, 13 secure exit, 14 cp fence
         uint8_t region = 0;   // 1 gpucc, 2 smmu, 3 gpu/gmu, 4 gcc, 5 cx_misc, 6 cmd-db
         uint8_t isWrite = 0;
         uint32_t off = 0;
@@ -69,6 +78,20 @@ struct SurfaceGmuReport {
     int32_t slumberErr = 0;
     uint32_t busyStatus = 0, busyPolls = 0, rscStatus = 0, rscPolls = 0, pwrAfter = 0, gxGdscrAfter = 0;
     bool gxOn = false, slumbered = false, rscSlept = false;
+
+    // mode 3
+    const char *gpuPhase = "not-run";
+    uint32_t cb0TablesUsed = 0, smr0Rb = 0, smr1Rb = 0, s2cr0Rb = 0, cb0SctlrRb = 0;
+    uint32_t rbbmBefore = 0, int0Before = 0, sqeBaseRb = 0, sqeCntlRb = 0, protectCntlRb = 0, protect0Rb = 0;
+    uint32_t cpInitWptr = 0, cpInitRptr = 0, cpInitPolls = 0, rbbmAfterInit = 0, int0AfterInit = 0;
+    uint32_t cpGlobalAfterInit = 0, brHwFault = 0, brIntStatus = 0, brSqeStatus = 0, brPipeStatus = 0;
+    uint32_t secvidRb = 0xffffffffu, gmemProtectRb = 0, int0AfterSecure = 0;
+    uint32_t fenceWptr = 0, fenceRptr = 0, fenceGot = 0, fencePolls = 0, shadowRptr = 0;
+    uint32_t rbbmEnd = 0, int0End = 0, cpGlobalEnd = 0, gfsrEnd = 0;
+    uint32_t cb0Fsr = 0, cb0FarLo = 0, cb0FarHi = 0, cb0Fsynr0 = 0;
+    uint32_t gbifAck[2] = {}, gbifPolls[2] = {};
+    uint32_t gxBranch[4] = {};
+    bool cpInitOk = false, fenceOk = false;
 
     void recordFault(uint8_t step, uint8_t region, uint8_t isWrite, uint32_t off, uint64_t esr) {
         if (faultCount < 6u) faults[faultCount] = {step, region, isWrite, off, esr};
@@ -115,6 +138,39 @@ struct SurfaceGpuGmu {
     static constexpr uint32_t kRscStatus0Drv0 = 0x50000u / 4u + 0x4u;  // RSCC is at GPU base + 0x50000 on a8xx
     static constexpr uint32_t kCxMiscPwrClk = 0x20cu;
 
+    // Mode 3: the GPU's own address space (SMMU context 0, stream ids 0 and 1 as glymur.dtsi) and the dword
+    // register offsets of a8xx_gpu.c hw_init, resolved through a6xx.xml.
+    static constexpr uint32_t kGpuSqeVa = 0x00100000u, kGpuAqeVa = 0x00180000u, kGpuRingVa = 0x00200000u;
+    static constexpr uint32_t kGpuMemptrsVa = 0x00300000u, kGpuPwrupVa = 0x00301000u;
+    static constexpr uint32_t kSqeOff = 0x00000u, kAqeOff = 0x20000u, kRingOff = 0x28000u;
+    static constexpr uint32_t kMemptrsOff = 0x30000u, kPwrupOff = 0x31000u, kGpuMemBytes = 0x32000u;
+    static constexpr uint32_t kRingDwords = 8192u;
+    static constexpr uint64_t kUcheTrapBase = 0x1fffffffff000ULL;   // adreno_gpu->uche_trap_base
+    static constexpr uint32_t kApertureHost = 0x0081cu;
+    static constexpr uint32_t kGbifHalt = 0x03c45u, kGbifHaltAck = 0x03c46u, kRbbmGbifHalt = 0x0000au;
+    static constexpr uint32_t kSecvidTsbBase = 0x0f800u, kSecvidTsbSize = 0x0f802u, kSecvidTsbCntl = 0x0f803u;
+    static constexpr uint32_t kSecvidTrustCntl = 0x0f400u;
+    static constexpr uint32_t kPerfctrGpuBusyMasked = 0x0019eu, kPerfctrCntl = 0x00460u, kSlicePerfctrCntl = 0x00500u;
+    static constexpr uint32_t kCcheGmemRangeMin = 0x00f08u, kHlsqGmemRangeMin = 0x0ae10u;
+    static constexpr uint32_t kUcheTrap = 0x00e08u, kUcheWriteThru = 0x00e06u, kCcheTrap = 0x00f06u;
+    static constexpr uint32_t kCcheWriteThru = 0x00f04u, kUcheClientPf = 0x00e11u;
+    static constexpr uint32_t kCpPerfctrCpSel0 = 0x008d0u;
+    static constexpr uint32_t kGrasNcMode = 0x08700u, kRbCcuNcMode = 0x08e08u, kRbCmpNcMode = 0x08f00u;
+    static constexpr uint32_t kSpNcMode = 0x0ae02u, kTpl1NcMode = 0x0b604u, kTpl1Bicubic = 0x0b606u;
+    static constexpr uint32_t kHangIntCntl = 0x0002fu, kSliceHangIntCntl = 0x0058fu;
+    static constexpr uint32_t kPowerCounterSelect0 = 0x1fc40u, kPowerCounterSelect1 = 0x1fc41u, kAoCxBusyMask = 0x23b0eu;
+    static constexpr uint32_t kCpProtectCntlPipe = 0x0084eu, kCpProtectGlobal = 0x00850u, kCpProtectPipe = 0x008a0u;
+    static constexpr uint32_t kRbGmemSaveRestore = 0x08e50u, kRbGmemProtect = 0x08e09u;
+    static constexpr uint32_t kCpAprivCntlPipe = 0x0084du, kCpIntMaskPipe = 0x008b8u, kCpHwFaultMaskPipe = 0x008b4u;
+    static constexpr uint32_t kCpIntMaskGlobal = 0x008b6u, kCpIntStatusGlobal = 0x008b5u;
+    static constexpr uint32_t kCpHwFaultStatusPipe = 0x008b3u, kCpIntStatusPipe = 0x008b7u;
+    static constexpr uint32_t kCpPipeStatusPipe = 0x008b9u, kCpSqeStatusPipe = 0x008bbu;
+    static constexpr uint32_t kRbbmInt0Mask = 0x00062u, kRbbmInt0Status = 0x0006au, kRbbmIntClear = 0x00061u;
+    static constexpr uint32_t kCpSqeInstrBase = 0x00816u, kCpAqeInstrBase0 = 0x00818u, kCpSqeCntl = 0x00815u;
+    static constexpr uint32_t kCpRbBase = 0x00800u, kCpRbCntl = 0x00802u, kCpRbRptrAddr = 0x00804u;
+    static constexpr uint32_t kCpRbRptr = 0x00806u, kCpRbWptr = 0x00807u, kCpRbRptrAddrBv = 0x00808u;
+    static constexpr uint32_t kPipeNone = 0u, kPipeBr = 1u, kPipeBv = 2u, kPipeLpac = 3u, kPipeLast = 7u;
+
     // Lowest operating point of glymur.dtsi: 310 MHz at LOW_SVS_D1 with 2136719 kB/s; GMU at LOW_SVS.
     static constexpr uint32_t kGpuFreqKhz = 310000u, kGpuLevel = 56u, kGpuBwKbps = 2136719u;
     static constexpr uint32_t kGmuFreqKhz = 575000u, kGmuLevel = 64u;
@@ -148,6 +204,7 @@ struct SurfaceGpuGmu {
               typename RdGcc, typename WrGcc, typename RdCxMisc, typename RdCmdDb,
               typename IcachePagePa, typename CleanVa, typename DelayUs, typename Stage>
     static void run(unsigned mode, const SurfaceGmuArena &arena, const uint8_t *fw, uint32_t fwLen,
+                    const uint8_t *sqe, uint32_t sqeLen, const uint8_t *aqe, uint32_t aqeLen,
                     RdCc safeReadCc, WrCc safeWriteCc, RdGpu safeReadGpu, WrGpu safeWriteGpu,
                     RdSmmu safeReadSmmu, WrSmmu safeWriteSmmu, RdGcc safeReadGcc, WrGcc safeWriteGcc,
                     RdCxMisc safeReadCxMisc, RdCmdDb safeReadCmdDb,
@@ -157,6 +214,12 @@ struct SurfaceGpuGmu {
         if (!arena.cb1TablesVa || !arena.miscVa || !arena.debugVa || !arena.icacheVa ||
             arena.icacheBytes < kIcacheSize || !fw || fwLen < 16u) {
             rep.phase = "bad-arena";
+            return;
+        }
+        if (mode >= 3u && (!arena.gpuTablesVa || arena.gpuTablesBytes < 0x8000u || !arena.gpuMemVa ||
+                           arena.gpuMemBytes < kGpuMemBytes || !sqe || sqeLen <= 4u || sqeLen - 4u > 0x20000u ||
+                           !aqe || aqeLen <= 4u || aqeLen - 4u > 0x8000u)) {
+            rep.phase = "bad-gpu-arena";
             return;
         }
         uint8_t curStep = 1u;
@@ -345,8 +408,18 @@ struct SurfaceGpuGmu {
         rep.smr5Rb = readSmmu(0x0800u + 4u * 5u);
         rep.s2cr5Rb = readSmmu(0x0c00u + 4u * 5u);
         rep.cb1SctlrRb = readSmmu(cb1 + 0x000u);
+        bool cb0Active = false;
         auto removeCb1 = [&]() {
             setStep(6u);
+            if (cb0Active) {
+                writeSmmu(0x0c00u + 0u, 2u << 16);
+                writeSmmu(0x0800u + 0u, 0u);
+                writeSmmu(0x0c00u + 4u, 2u << 16);
+                writeSmmu(0x0800u + 4u, 0u);
+                writeSmmu(cbBase + 0x000u, 0u);
+                smmuTlbi(0u);
+                cb0Active = false;
+            }
             writeSmmu(0x0c00u + 4u * 5u, 2u << 16);
             writeSmmu(0x0800u + 4u * 5u, 0u);
             writeSmmu(cb1 + 0x000u, 0u);
@@ -739,11 +812,305 @@ struct SurfaceGpuGmu {
         rep.gxOn = (rep.gxPwrStatus & 3u) == 0u;
         if (rep.gxOn) rep.rbbmStatus = readGpu(kRbbmStatus);
 
+        // Steps 10-14 (mode 3): with the GX domain held on, give the GPU its own SMMU context, program the
+        // registers of a8xx_gpu.c hw_init with the X2 tables, start the command processor on the public
+        // gen80100 SQE and AQE microcode, send CP_ME_INIT, leave secure mode the way Linux does on a board
+        // without a zap shader, and have the CP write one word to memory. Interrupts stay masked (nothing here
+        // takes them) and hardware clock gating is left off; both differ from Linux and are noted in the record.
+        bool gpuStarted = false;
+        if (mode >= 3u && rep.gxOn) {
+            setStep(10u);
+            stage("gpu smmu");
+            rep.gpuPhase = "gpu-smmu";
+            // The four GX clock branches of gpucc-glymur.c (gx_gmu, gx_ahb_ff, gx_acd_ahb_ff, gx_rcg_ahb_ff) as
+            // they stand while the GMU holds the domain on; bit 31 set means the branch is off. The GX core
+            // clock itself belongs to the GMU-owned gxclkctl block, whose layout mainline does not describe.
+            {
+                static constexpr uint32_t kGxBranches[4] = {0x9060u, 0x9064u, 0x9068u, 0x906cu};
+                for (unsigned i = 0; i < 4u; ++i) rep.gxBranch[i] = readCc(kGxBranches[i]);
+            }
+            const uint32_t faultsBeforeGpu = rep.faultCount;
+            uint8_t *mem = arena.gpuMemVa;
+            memset(mem, 0, kGpuMemBytes);
+            memcpy(mem + kSqeOff, sqe + 4u, sqeLen - 4u);   // the first dword is the file's version word
+            memcpy(mem + kAqeOff, aqe + 4u, aqeLen - 4u);
+            cleanVa(mem, kGpuMemBytes);
+            YogaGpuBringup::LpaeTable pt0;
+            bool pt0Ok = pt0.init(arena.gpuTablesVa, arena.gpuTablesPa, arena.gpuTablesBytes);
+            pt0Ok = pt0Ok && pt0.mapContiguous(kGpuSqeVa, arena.gpuMemPa + kSqeOff, 0x20000u, YogaGpuBringup::kUnprivRo);
+            pt0Ok = pt0Ok && pt0.mapContiguous(kGpuAqeVa, arena.gpuMemPa + kAqeOff, 0x8000u, YogaGpuBringup::kUnprivRo);
+            pt0Ok = pt0Ok && pt0.mapContiguous(kGpuRingVa, arena.gpuMemPa + kRingOff, 0x8000u, YogaGpuBringup::kPrivRw);
+            pt0Ok = pt0Ok && pt0.mapContiguous(kGpuMemptrsVa, arena.gpuMemPa + kMemptrsOff, 0x1000u, YogaGpuBringup::kPrivRw);
+            pt0Ok = pt0Ok && pt0.mapContiguous(kGpuPwrupVa, arena.gpuMemPa + kPwrupOff, 0x1000u, YogaGpuBringup::kPrivRw);
+            rep.cb0TablesUsed = pt0.used;
+            if (!pt0Ok) {
+                rep.gpuPhase = "gpu-pt-fail";
+            } else {
+                cleanVa(arena.gpuTablesVa, pt0.used);
+                // Context 0 for stream ids 0 and 1, programmed like context 1 above; ASID 0.
+                const uint32_t cb0 = cbBase;
+                writeSmmu(0x0c00u + 0u, 2u << 16);
+                writeSmmu(0x0800u + 0u, 0u);
+                writeSmmu(0x0c00u + 4u, 2u << 16);
+                writeSmmu(0x0800u + 4u, 0u);
+                writeSmmu(cb0 + 0x000u, 0u);
+                cb0Active = true;
+                writeSmmu(cb0 + 0x004u, (3u << 8) | 3u);
+                writeSmmu(0x1800u + 0u, 1u);
+                writeSmmu(0x1000u + 0u, (1u << 16) | (0xfu << 12) | (3u << 8));
+                writeSmmu(cb0 + 0x010u, 2u | (7u << 15) | (1u << 4));
+                writeSmmu(cb0 + 0x030u, (2u << 12) | 32u | (1u << 23));
+                writeSmmu(cb0 + 0x020u, uint32_t(pt0.rootPa() & 0xffffffffu));
+                writeSmmu(cb0 + 0x024u, uint32_t(pt0.rootPa() >> 32));
+                writeSmmu(cb0 + 0x028u, 0u);
+                writeSmmu(cb0 + 0x02cu, 0u);
+                writeSmmu(cb0 + 0x038u, 0xf404ff44u);
+                writeSmmu(cb0 + 0x03cu, 0u);
+                writeSmmu(cb0 + 0x058u, 0xffffffffu);
+                writeSmmu(cb0 + 0x000u, (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5) | (1u << 6) | (1u << 8) | (1u << 12));
+                if (rep.faultCount == faultsBeforeGpu) {
+                    smmuTlbi(0u);
+                    writeSmmu(0x0c00u + 0u, 0u);
+                    writeSmmu(0x0800u + 0u, (1u << 31) | 0u);
+                    writeSmmu(0x0c00u + 4u, 0u);
+                    writeSmmu(0x0800u + 4u, (1u << 31) | 1u);
+                }
+                rep.smr0Rb = readSmmu(0x0800u + 0u);
+                rep.smr1Rb = readSmmu(0x0800u + 4u);
+                rep.s2cr0Rb = readSmmu(0x0c00u + 0u);
+                rep.cb0SctlrRb = readSmmu(cb0 + 0x000u);
+            }
+            if (pt0Ok && rep.faultCount != faultsBeforeGpu) rep.gpuPhase = "gpu-smmu-fault";
+
+            if (pt0Ok && rep.faultCount == faultsBeforeGpu) {
+                setStep(11u);
+                stage("gpu hw init");
+                rep.gpuPhase = "hw-init";
+                auto wr64 = [&](uint32_t dw, uint64_t v) {
+                    writeGpu(dw, uint32_t(v & 0xffffffffu));
+                    writeGpu(dw + 1u, uint32_t(v >> 32));
+                };
+                auto aperture = [&](uint32_t pipe) { writeGpu(kApertureHost, pipe << 12); };
+                rep.rbbmBefore = readGpu(kRbbmStatus);
+                rep.int0Before = readGpu(kRbbmInt0Status);
+                aperture(kPipeNone);
+                writeGpu(kGbifHalt, 0u);
+                (void)readGpu(kGbifHalt);
+                writeGpu(kRbbmGbifHalt, 0u);
+                (void)readGpu(kRbbmGbifHalt);
+                writeGpu(kSecvidTsbCntl, 0u);
+                wr64(kSecvidTsbBase, 0u);
+                writeGpu(kSecvidTsbSize, 0u);
+                writeGpu(kPerfctrGpuBusyMasked, 0xffffffffu);
+                wr64(kCcheGmemRangeMin, 0x04000000u);
+                wr64(kHlsqGmemRangeMin, 0x04000000u);
+                wr64(kUcheTrap, kUcheTrapBase);
+                wr64(kUcheWriteThru, kUcheTrapBase);
+                wr64(kCcheTrap, kUcheTrapBase);
+                wr64(kCcheWriteThru, kUcheTrapBase);
+                writeGpu(kPerfctrCntl, 1u);
+                writeGpu(kSlicePerfctrCntl, 1u);
+                writeGpu(kPowerCounterSelect1, 4u);
+                writeGpu(kCpPerfctrCpSel0, 1u);
+                // a8xx_set_ubwc_config with highest bank bit 16, UBWC 5, both swizzle levels on. These are the
+                // values of the Adreno 830 port; they are not read from this board and only matter for UBWC surfaces.
+                aperture(kPipeBv);
+                writeGpu(kGrasNcMode, 3u << 5);
+                aperture(kPipeBr);
+                writeGpu(kGrasNcMode, 3u << 5);
+                writeGpu(kRbCcuNcMode, 3u << 1);
+                writeGpu(kRbCmpNcMode, 0x00020006u);
+                aperture(kPipeNone);
+                writeGpu(kSpNcMode, (2u << 4) | (3u << 1));
+                writeGpu(kTpl1NcMode, 3u << 1);
+                static constexpr uint32_t kBicubic[20] = {
+                    0x00000000u, 0x3fe05ff4u, 0x3fa0ebeeu, 0x3f5193edu, 0x3f0243f0u, 0x00000000u, 0x3fd093e8u,
+                    0x3f4133dcu, 0x3ea1dfdbu, 0x3e0283e0u, 0x0000ac2bu, 0x0000f01du, 0x00114412u, 0x0021980au,
+                    0x0051ec05u, 0x0000380eu, 0x3ff09001u, 0x3fc10bfau, 0x3f9193f7u, 0x3f7227f7u};
+                for (unsigned i = 0; i < 20u; ++i) writeGpu(kTpl1Bicubic + i, kBicubic[i]);
+                writeGpu(kUcheClientPf, (1u << 7) | 1u);
+                uint32_t gmemProtect = 0;
+                for (uint32_t pipe = kPipeNone; pipe <= kPipeLast; ++pipe) {
+                    if (pipe == kPipeLpac) continue;
+                    aperture(pipe);
+                    for (const auto &r : kSurfaceGpuX2Nonctxt) {
+                        if (!(r.pipes & (1u << pipe))) continue;
+                        if (r.reg == kRbGmemProtect) gmemProtect = r.value;
+                        writeGpu(r.reg, r.value);
+                    }
+                }
+                aperture(kPipeNone);
+                writeGpu(kHangIntCntl, (1u << 30) | 0x00cfffffu);
+                writeGpu(kSliceHangIntCntl, 1u << 30);
+                writeGpu(kAoCxBusyMask, 0xff000000u);
+                writeGpu(kPowerCounterSelect0, (readGpu(kPowerCounterSelect0) & ~0xffu) | (1u << 5));
+                writeGpu(kPowerCounterEnable, 1u);
+                // a8xx_set_cp_protect
+                constexpr uint32_t protectCntl = 0xffff0000u | (1u << 3) | (1u << 1) | (1u << 0);
+                aperture(kPipeBr);
+                writeGpu(kCpProtectCntlPipe, protectCntl);
+                aperture(kPipeBv);
+                writeGpu(kCpProtectCntlPipe, protectCntl);
+                aperture(kPipeNone);
+                constexpr unsigned protectCount = sizeof(kSurfaceGpuX2Protect) / sizeof(kSurfaceGpuX2Protect[0]);
+                for (unsigned i = 0; i < protectCount; ++i) writeGpu(kCpProtectGlobal + i, kSurfaceGpuX2Protect[i]);
+                aperture(kPipeBr);
+                writeGpu(kCpProtectPipe + 15u, kSurfaceGpuX2Protect[protectCount - 1u]);
+                rep.protectCntlRb = readGpu(kCpProtectCntlPipe);
+                aperture(kPipeBv);
+                writeGpu(kCpProtectPipe + 15u, kSurfaceGpuX2Protect[protectCount - 1u]);
+                aperture(kPipeNone);
+                rep.protect0Rb = readGpu(kCpProtectGlobal);
+                aperture(kPipeBr);
+                writeGpu(kRbGmemSaveRestore, 1u);
+                for (uint32_t pipe = kPipeBr; pipe <= kPipeLast; ++pipe) {
+                    if (pipe == kPipeLpac) continue;
+                    aperture(pipe);
+                    writeGpu(kCpAprivCntlPipe, pipe == kPipeBr ? 0x6fu : 0x0fu);
+                    writeGpu(kCpIntMaskPipe, 0x07e83f7fu);
+                    writeGpu(kCpHwFaultMaskPipe, 0x0000077fu);
+                }
+                aperture(kPipeNone);
+                writeGpu(kCpIntMaskGlobal, 0x007f007fu);
+                writeGpu(kRbbmInt0Mask, 0u);   // Linux writes A8XX_INT_MASK here; no handler is attached in this test
+                wr64(kCpSqeInstrBase, kGpuSqeVa);
+                wr64(kCpAqeInstrBase0, kGpuAqeVa);
+                wr64(kCpRbBase, kGpuRingVa);
+                writeGpu(kCpRbCntl, 12u | (2u << 8));   // MSM_GPU_RB_CNTL_DEFAULT for a 32 KiB ring
+                wr64(kCpRbRptrAddr, kGpuMemptrsVa);
+                wr64(kCpRbRptrAddrBv, kGpuMemptrsVa + 8u);
+                rep.sqeBaseRb = readGpu(kCpSqeInstrBase);
+
+                auto *rb = reinterpret_cast<volatile uint32_t *>(mem + kRingOff);
+                uint32_t wptr = 0;
+                auto rbPut = [&](uint32_t v) {
+                    rb[wptr] = v;
+                    wptr = (wptr + 1u) & (kRingDwords - 1u);
+                };
+                auto rbFlush = [&]() {
+                    cleanVa(mem + kRingOff, kRingDwords * 4u);
+                    writeGpu(kCpRbWptr, wptr);
+                };
+                auto pipeStatus = [&]() {
+                    aperture(kPipeBr);
+                    rep.brHwFault = readGpu(kCpHwFaultStatusPipe);
+                    rep.brIntStatus = readGpu(kCpIntStatusPipe);
+                    rep.brPipeStatus = readGpu(kCpPipeStatusPipe);
+                    rep.brSqeStatus = readGpu(kCpSqeStatusPipe);
+                    aperture(kPipeNone);
+                };
+
+                if (rep.faultCount != faultsBeforeGpu) {
+                    rep.gpuPhase = "hw-init-fault";
+                } else {
+                    setStep(12u);
+                    stage("cp init");
+                    rep.gpuPhase = "cp-init";
+                    gpuStarted = true;
+                    writeGpu(kCpSqeCntl, 1u);
+                    rep.sqeCntlRb = readGpu(kCpSqeCntl);
+                    // a8xx_cp_init: CP_THREAD_CONTROL (concurrent binning off), CP_ME_INIT with the register
+                    // list address. The list page is all zero here, as it is on Linux's first CP_ME_INIT.
+                    rbPut(YogaGpuBringup::pkt7(23u, 1u));
+                    rbPut(1u << 27);
+                    rbPut(YogaGpuBringup::pkt7(72u, 7u));
+                    rbPut((1u << 0) | (1u << 1) | (1u << 3) | (1u << 6) | (1u << 8));
+                    rbPut(0x00000003u);
+                    rbPut(0x20000000u);
+                    rbPut(0x00000002u);
+                    rbPut(kGpuPwrupVa);
+                    rbPut(0u);
+                    rbPut(1u << 31);
+                    rbFlush();
+                    rep.cpInitWptr = wptr;
+                    for (unsigned t = 0; t < 2000u && rep.faultCount == faultsBeforeGpu; ++t) {
+                        rep.cpInitRptr = readGpu(kCpRbRptr);
+                        rep.cpInitPolls = t + 1u;
+                        if (rep.cpInitRptr == wptr) break;
+                        delayUs(1000u);
+                    }
+                    delayUs(2000u);
+                    rep.rbbmAfterInit = readGpu(kRbbmStatus);
+                    rep.int0AfterInit = readGpu(kRbbmInt0Status);
+                    rep.cpGlobalAfterInit = readGpu(kCpIntStatusGlobal);
+                    pipeStatus();
+                    rep.cpInitOk = rep.faultCount == faultsBeforeGpu && rep.cpInitRptr == wptr;
+                    if (!rep.cpInitOk) {
+                        rep.gpuPhase = rep.faultCount != faultsBeforeGpu ? "cp-init-fault" : "cp-init-timeout";
+                    } else {
+                        setStep(13u);
+                        stage("secure exit");
+                        rep.gpuPhase = "secure-exit";
+                        // glymur.dtsi has no zap shader node, so Linux takes the register path on this platform.
+                        writeGpu(kSecvidTrustCntl, 0u);
+                        rep.secvidRb = readGpu(kSecvidTrustCntl);
+                        aperture(kPipeBr);
+                        writeGpu(kRbGmemProtect, gmemProtect);
+                        rep.gmemProtectRb = readGpu(kRbGmemProtect);
+                        aperture(kPipeNone);
+                        rep.int0AfterSecure = readGpu(kRbbmInt0Status);
+                    }
+                    if (rep.cpInitOk && rep.faultCount != faultsBeforeGpu) {
+                        rep.gpuPhase = "secure-exit-fault";
+                    } else if (rep.cpInitOk) {
+                        setStep(14u);
+                        stage("cp fence");
+                        rep.gpuPhase = "cp-fence";
+                        constexpr uint32_t fenceValue = 0x58324735u;
+                        rbPut(YogaGpuBringup::pkt7(23u, 1u));
+                        rbPut((1u << 31) | 1u);   // CP_SYNC_THREADS | CP_SET_THREAD_BR, as a submission starts
+                        rbPut(YogaGpuBringup::pkt7(61u, 3u));   // CP_MEM_WRITE
+                        rbPut(kGpuMemptrsVa + 0x10u);
+                        rbPut(0u);
+                        rbPut(fenceValue);
+                        rbFlush();
+                        rep.fenceWptr = wptr;
+                        for (unsigned t = 0; t < 2000u && rep.faultCount == faultsBeforeGpu; ++t) {
+                            cleanVa(mem + kMemptrsOff, 64u);
+                            rep.fenceGot = *reinterpret_cast<const volatile uint32_t *>(mem + kMemptrsOff + 0x10u);
+                            rep.fencePolls = t + 1u;
+                            if (rep.fenceGot == fenceValue) break;
+                            delayUs(1000u);
+                        }
+                        rep.fenceRptr = readGpu(kCpRbRptr);
+                        cleanVa(mem + kMemptrsOff, 64u);
+                        rep.shadowRptr = *reinterpret_cast<const volatile uint32_t *>(mem + kMemptrsOff);
+                        rep.fenceOk = rep.faultCount == faultsBeforeGpu && rep.fenceGot == fenceValue;
+                        pipeStatus();
+                        rep.gpuPhase = rep.fenceOk ? "cp-fence-ok"
+                                                   : (rep.faultCount != faultsBeforeGpu ? "cp-fence-fault" : "cp-fence-timeout");
+                    }
+                }
+                rep.rbbmEnd = readGpu(kRbbmStatus);
+                rep.int0End = readGpu(kRbbmInt0Status);
+                rep.cpGlobalEnd = readGpu(kCpIntStatusGlobal);
+            }
+            rep.gfsrEnd = readSmmu(0x0048u);
+            rep.cb0Fsr = readSmmu(cbBase + 0x058u);
+            rep.cb0FarLo = readSmmu(cbBase + 0x060u);
+            rep.cb0FarHi = readSmmu(cbBase + 0x064u);
+            rep.cb0Fsynr0 = readSmmu(cbBase + 0x068u);
+        }
+
         // Step 9: release the request and let the GMU take everything down itself (a6xx_gmu_shutdown).
         setStep(9u);
         stage("slumber");
         writeGpu(kH2gIrqSet, 1u << 31);
         delayUs(5000u);
+        if (gpuStarted) {
+            // a8xx_bus_clear_pending_transactions(gx_off = false): stop new GBIF client requests, then all
+            // AXI requests, and clear the halt again before the GMU powers the core down.
+            for (unsigned k = 0; k < 2u; ++k) {
+                writeGpu(kGbifHalt, 1u << k);
+                for (unsigned t = 0; t < 1000u; ++t) {
+                    rep.gbifAck[k] = readGpu(kGbifHaltAck);
+                    rep.gbifPolls[k] = t + 1u;
+                    if (rep.gbifAck[k] & (1u << k)) break;
+                    delayUs(100u);
+                }
+            }
+            writeGpu(kGbifHalt, 0u);
+        }
         writeGpu(kPowerCounterEnable, 0u);
         rep.slumberErr = hfiSend(33u, zero, 2u);   // HFI_H2F_MSG_PREPARE_SLUMBER
         writeGpu(kAoAhbFenceCtrl, 0u);

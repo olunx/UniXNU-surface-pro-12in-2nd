@@ -3,10 +3,15 @@
 """Fetch SHA-pinned Adreno firmware from upstream linux-firmware and emit a temporary C header
 for the EL1 bring-up build. Proprietary firmware blobs are never committed to the device repository.
 
-Surface Pro 12-inch 2nd Edition: only the Adreno X2 (gen80100) image is embedded. The X1-85 (gen70500)
+Surface Pro 12-inch 2nd Edition: only the Adreno X2 (gen80100) images are embedded. The X1-85 (gen70500)
 symbols that the inherited X1E code refers to are emitted empty: this board has no X1-85, those paths
 cannot run here, and the prelinked kernel text has no room for both sets (run 50642845467 was
 0x19e60 bytes short in __PRELINK_TEXT with all three images).
+
+The gen80100 arrays are placed in __DATA,__data. Constant arrays land in the kernel's __TEXT, which must fit a
+fixed hole of the original __PRELINK_TEXT (XnuPrelink fileset_layout.py); native __DATA has no such limit
+(place_data falls back to a separate segment). The SQE and AQE microcode add 151768 bytes, more than the
+text hole has left.
 """
 import hashlib
 import os
@@ -53,6 +58,20 @@ FIRMWARE = (
         'dae725872a751eccb73aa563dc2d4aeee3ddcc53805a900783787c329cab4d20',
         '7f8947a8d618d17bd5748cafd40b2f1ba923afe4',
     ),
+    (
+        'qcom/gen80100_sqe.fw',
+        'kSurfaceGen80100SqeFw',
+        119828,
+        'bfcc5193269855bab8961a83425d7ef1f1188e76cd6aee70a5a82f0c1aa7b258',
+        'a6c1105a7b91a73fc4728f0c0e772465be5a9598',
+    ),
+    (
+        'qcom/gen80100_aqe.fw',
+        'kSurfaceGen80100AqeFw',
+        31940,
+        'ddaac1eecddd02b03e6f6be28836148dbece8535b87123e40d9a082e2f1a2c88',
+        'fd6c86d7e73d3ba135ab960f0a15c159d988be9a',
+    ),
 )
 
 
@@ -88,7 +107,8 @@ def verify(rel_path, data, expected_len, expected_sha256, expected_blob):
 
 
 def format_array(symbol, data):
-    lines = [f'static const uint8_t {symbol}[{len(data)}] = {{']
+    # Not const, and pinned to __DATA,__data so that the optimiser cannot move it back into constant data.
+    lines = [f'static uint8_t {symbol}[{len(data)}] SURFACE_FW_DATA = {{']
     for i in range(0, len(data), 16):
         chunk = ', '.join(f'0x{b:02x}' for b in data[i:i + 16])
         lines.append(f'    {chunk},')
@@ -106,6 +126,11 @@ def main():
         '// Generated from SHA-pinned upstream linux-firmware; do not commit.',
         '#pragma once',
         '#include <stdint.h>',
+        '#if defined(__APPLE__)',
+        '#define SURFACE_FW_DATA __attribute__((section("__DATA,__data")))',
+        '#else',
+        '#define SURFACE_FW_DATA',
+        '#endif',
         '',
     ]
     for symbol in EMPTY:

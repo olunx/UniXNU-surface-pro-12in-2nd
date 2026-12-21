@@ -503,7 +503,7 @@ extern "C" void surface_gpu_gmu_boot(void);
 extern "C" void surface_gpu_gmu_boot(void)
 {
     unsigned enabled = 0;
-    if (!PE_parse_boot_argn("surface-gpu-gmu", &enabled, sizeof(enabled)) || (enabled != 1 && enabled != 2)) return;
+    if (!PE_parse_boot_argn("surface-gpu-gmu", &enabled, sizeof(enabled)) || (enabled < 1 || enabled > 3)) return;
     IOLog("Surface GMU: bounded boot start, mode %u, image %u bytes\n", enabled, kSurfaceGen80100GmuFwLen);
     auto *ccMap = yogaMapMmio(0x03d90000u, 0xa000u, 0);
     auto *gpuMap = yogaMapMmio(0x03d00000u, 0x90000u, 0);
@@ -511,10 +511,11 @@ extern "C" void surface_gpu_gmu_boot(void)
     auto *gccMap = yogaMapMmio(0x00171000u, 0x1000u, 0);
     auto *cxMap = yogaMapMmio(0x03d9e000u, 0x2000u, kIOMapReadOnly);
     // The AOP command database (aop-cmd-db@81c60000 in glymur.dtsi) holds the rail levels and bus nodes.
-    auto *cmdDbMap = enabled == 2 ? yogaMapMem(0x81c60000u, 0x20000u, kIOMapWriteCombineCache, kIOMapReadOnly) : nullptr;
-    YogaDmaBuf tables, misc, debug, icache;
+    auto *cmdDbMap = enabled >= 2 ? yogaMapMem(0x81c60000u, 0x20000u, kIOMapWriteCombineCache, kIOMapReadOnly) : nullptr;
+    YogaDmaBuf tables, misc, debug, icache, gpuTables, gpuMem;
     const bool dma = tables.alloc(128u * 1024u, true) && misc.alloc(64u * 1024u, true) &&
-                     debug.alloc(SurfaceGpuGmu::kDebugSize, true) && icache.alloc(SurfaceGpuGmu::kIcacheSize, false);
+                     debug.alloc(SurfaceGpuGmu::kDebugSize, true) && icache.alloc(SurfaceGpuGmu::kIcacheSize, false) &&
+                     (enabled < 3 || (gpuTables.alloc(64u * 1024u, true) && gpuMem.alloc(256u * 1024u, true)));
     SurfaceGmuReport rep = {};
     if (ccMap && gpuMap && smmuMap && gccMap && cxMap && dma && (enabled == 1 || cmdDbMap)) {
         auto *cc = reinterpret_cast<volatile uint32_t *>(ccMap->getVirtualAddress());
@@ -533,8 +534,17 @@ extern "C" void surface_gpu_gmu_boot(void)
         arena.debugPa = debug.pa;
         arena.icacheVa = icache.va;
         arena.icacheBytes = icache.bytes;
+        if (enabled >= 3) {
+            arena.gpuTablesVa = gpuTables.va;
+            arena.gpuTablesPa = gpuTables.pa;
+            arena.gpuTablesBytes = gpuTables.bytes;
+            arena.gpuMemVa = gpuMem.va;
+            arena.gpuMemPa = gpuMem.pa;
+            arena.gpuMemBytes = gpuMem.bytes;
+        }
         SurfaceGpuGmu::run(
             enabled, arena, kSurfaceGen80100GmuFw, kSurfaceGen80100GmuFwLen,
+            kSurfaceGen80100SqeFw, kSurfaceGen80100SqeFwLen, kSurfaceGen80100AqeFw, kSurfaceGen80100AqeFwLen,
             [cc](uint32_t off, uint32_t &v, uint64_t &esr) {
                 if (off >= 0xa000u) { v = ~0u; esr = 0; return false; }
                 return yoga_safe_mmio_rd32(cc + off / 4u, &v, &esr);
@@ -610,7 +620,7 @@ extern "C" void surface_gpu_gmu_boot(void)
           rep.g2hInfo, rep.aoIntStatus, rep.fenceStatus, rep.pwrClkStatus, rep.cb1Fsr, rep.cb1FarHi, rep.cb1FarLo,
           rep.cb1Fsynr0, rep.gmuLog[0], rep.gmuLog[1], rep.gmuLog[2], rep.gmuLog[3], rep.gmuLog[4], rep.gmuLog[5],
           rep.gmuLog[6], rep.gmuLog[7]);
-    if (enabled == 2) {
+    if (enabled >= 2) {
         IOLog("Surface GMU cmddb: magic=%x found=%x gfx=%u:%u/%u/%u/%u/%u/%u/%u/%u sec=%u mx=%u:%u/%u/%u/%u cx=%u:%u/%u/%u/%u gbx=%u\n",
               rep.cmdDbMagic, rep.cmdDbFound, rep.gfxCount, rep.gfxLevels[0], rep.gfxLevels[1], rep.gfxLevels[2],
               rep.gfxLevels[3], rep.gfxLevels[4], rep.gfxLevels[5], rep.gfxLevels[6], rep.gfxLevels[7], rep.secCount,
@@ -630,12 +640,30 @@ extern "C" void surface_gpu_gmu_boot(void)
               rep.slumberErr, rep.busyStatus, rep.busyPolls, unsigned(rep.slumbered), rep.pwrAfter, rep.gxGdscrAfter,
               rep.rscStatus, rep.rscPolls, unsigned(rep.rscSlept));
     }
+    if (enabled >= 3) {
+        IOLog("Surface GPU: phase=%s pt=%u smr=%x/%x s2cr0=%x cb0_sctlr=%x gx_clk=%x/%x/%x/%x\n", rep.gpuPhase,
+              rep.cb0TablesUsed, rep.smr0Rb, rep.smr1Rb, rep.s2cr0Rb, rep.cb0SctlrRb, rep.gxBranch[0], rep.gxBranch[1],
+              rep.gxBranch[2], rep.gxBranch[3]);
+        IOLog("Surface GPU init: rbbm=%x int0=%x sqe_base=%x sqe_cntl=%x prot_cntl=%x prot0=%x wptr=%u rptr=%u polls=%u ok=%u\n",
+              rep.rbbmBefore, rep.int0Before, rep.sqeBaseRb, rep.sqeCntlRb, rep.protectCntlRb, rep.protect0Rb,
+              rep.cpInitWptr, rep.cpInitRptr, rep.cpInitPolls, unsigned(rep.cpInitOk));
+        IOLog("Surface GPU cp: rbbm=%x int0=%x global=%x br_hwfault=%x br_int=%x br_pipe=%x br_sqe=%x\n", rep.rbbmAfterInit,
+              rep.int0AfterInit, rep.cpGlobalAfterInit, rep.brHwFault, rep.brIntStatus, rep.brPipeStatus, rep.brSqeStatus);
+        IOLog("Surface GPU fence: secvid=%x gmem_protect=%x int0=%x wptr=%u rptr=%u shadow=%u got=%x polls=%u ok=%u\n",
+              rep.secvidRb, rep.gmemProtectRb, rep.int0AfterSecure, rep.fenceWptr, rep.fenceRptr, rep.shadowRptr,
+              rep.fenceGot, rep.fencePolls, unsigned(rep.fenceOk));
+        IOLog("Surface GPU end: rbbm=%x int0=%x global=%x gfsr=%x cb0_fsr=%x far=%x:%x syn=%x gbif=%x/%x polls=%u/%u\n",
+              rep.rbbmEnd, rep.int0End, rep.cpGlobalEnd, rep.gfsrEnd, rep.cb0Fsr, rep.cb0FarHi, rep.cb0FarLo, rep.cb0Fsynr0,
+              rep.gbifAck[0], rep.gbifAck[1], rep.gbifPolls[0], rep.gbifPolls[1]);
+    }
     for (unsigned i = 0; i < rep.faultCount && i < 6u; ++i) {
         const auto &f = rep.faults[i];
         IOLog("Surface GMU FAULT[%u/%u]: step=%u region=%u off=0x%x %s esr=0x%llx\n", i, rep.faultCount,
               unsigned(f.step), unsigned(f.region), f.off, f.isWrite ? "WR" : "RD",
               static_cast<unsigned long long>(f.esr));
     }
+    gpuMem.free();
+    gpuTables.free();
     icache.free();
     debug.free();
     misc.free();
