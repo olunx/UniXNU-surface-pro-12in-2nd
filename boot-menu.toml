@@ -8,18 +8,23 @@
 
 timeout = 8
 
-# Round 27 (2026-12-22). The main entry: six cores, write-combined scanout, system-memory rendering, the GPU started late
-# (2196x1464 surfaces, boot 26) and at its second operating point, 410 MHz with a 6.1 GB/s bus vote (new, not yet run).
+# Round 28 (2026-12-22). The main entry is boot 27's (six cores, write-combined scanout, system-memory rendering, the GPU
+# started late and at 410 MHz: 3.7 frames a second) with the automatic memory window, which no boot has run yet.
 
-# The operating point of every boot up to 26: 310 MHz with a 2.1 GB/s bus vote. The entry to take if the first one shows
-# no picture or a corrupted one.
+# The 6 GiB window of every boot up to 27. The entry to take if the first one stops before the picture.
 [[variant]]
-id = "opp310"
-title = "2  GPU at 310 MHz (as before)"
-add = ["surface-gpu-opp=0"]
+id = "mem6g"
+title = "2  6 GiB window (as before)"
+add = ["window-auto=0"]
 
-# The GPU started early, as in boots 21 to 25: the picture comes 40 s sooner and WindowServer renders 4392x2928 surfaces.
+# Higher operating points of the GPU table. From 572 MHz up the table asks for ACD, which this port does not set up, so these
+# are experiments: a hang or a corrupted picture means the point does not hold without it.
 [[variant]]
-id = "early"
-title = "3  GPU started early (4392x2928 surfaces)"
-remove = ["surface-gpu-live-at"]
+id = "opp572"
+title = "3  GPU at 572 MHz (experiment)"
+add = ["surface-gpu-opp=2"]
+
+[[variant]]
+id = "opp760"
+title = "4  GPU at 760 MHz (experiment)"
+add = ["surface-gpu-opp=3"]

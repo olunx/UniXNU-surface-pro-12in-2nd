@@ -110,7 +110,7 @@ gmu-sid = 5
 volume = "SURFPRO12"
 size_mib = 200
 loader = "payload"
-title = "1  macOS 27.3 on Surface Pro 12in 2nd (GPU 410 MHz, late start)"
+title = "1  macOS 27.3 on Surface Pro 12in 2nd (14 GiB window, GPU 410 MHz)"
 kernel_args = [
   # First Surface boot: no argument that makes the inherited X1E package touch
   # hardware (GPU, GPUCC/CX rail, USB device-mode console) is passed.
@@ -129,8 +129,10 @@ kernel_args = [
   # A one-core entry (smp=0 cpus=1) was in boot-menu.toml until round 24.
   "smp=1",
   "armcpu-self-ipi=1",
-  # Keep the cold-boot mapping within the native 4 KiB bootstrap table budget.
-  "window-auto=0",
+  # window-auto=0 is no longer passed (round 28): the loader sizes the window itself, from the first to the last free byte
+  # above 4 GiB, 14 GiB on this machine, with the firmware's ranges inside it excluded; owned_memory_size (6 GiB) is what it
+  # falls back to. The kernel's bootstrap table pool holds it since patches/xnu/surface-bootstrap-pool-34.patch (16 pages, 6 GiB,
+  # before). The menu entry "mem6g" passes window-auto=0 again.
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",
   "native-ufs-diagnostics=1",

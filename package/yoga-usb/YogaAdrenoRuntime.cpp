@@ -1685,12 +1685,20 @@ bool surfaceLiveBringup() {
     // Stage 2: GMU cold boot, HFI start and GX power-on, left running (SurfaceGpuGmu mode 4).
     surfaceStage(2u, "gmu");
     SurfaceGmuArena arena = {};
-    // surface-gpu-opp: the GPU's operating point. 0 = 310 MHz with a 2.1 GB/s bus vote (every boot up to 26), 1 = 410 MHz with
-    // 6.1 GB/s, the default from round 27: boots 25 and 26 spent a frame's whole time in the GPU at about 1 GB/s of surface
-    // traffic whatever the surface size.
+    // surface-gpu-opp: the GPU's operating point, a row of the GPU table of glymur.dtsi (kHz, RPMh level, bus kB/s).
+    // 0 ran in every boot up to 26; 1 is the default since round 27 (boot 27: 3.7 frames a second against 2.8, the clock's
+    // ratio). The table marks only 0 and 1 "ACD is disabled"; 2 and 3 carry an ACD level there, and this port sends no ACD
+    // table and has no channel to the AOSS to switch ACD, so they are experiments (boot-menu.toml).
+    static const uint32_t kSurfaceOpp[4][3] = {
+        {310000u, 56u, 2136719u},    // LOW_SVS_D1
+        {410000u, 64u, 6074219u},    // LOW_SVS
+        {572000u, 128u, 12449219u},  // SVS
+        {760000u, 192u, 12449219u},  // SVS_L1
+    };
     unsigned wantOpp = 1u;
     PE_parse_boot_argn("surface-gpu-opp", &wantOpp, sizeof(wantOpp));
-    if (wantOpp == 1u) { arena.gpuFreqKhz = 410000u; arena.gpuLevel = 64u; arena.gpuBwKbps = 6074219u; }
+    if (wantOpp > 3u) wantOpp = 1u;
+    arena.gpuFreqKhz = kSurfaceOpp[wantOpp][0]; arena.gpuLevel = kSurfaceOpp[wantOpp][1]; arena.gpuBwKbps = kSurfaceOpp[wantOpp][2];
     IOLog("Surface GPU live opp: asked=%u kHz=%u level=%u bw_kBps=%u\n", wantOpp, arena.gpuFreqKhz, arena.gpuLevel, arena.gpuBwKbps);
     arena.cb1TablesVa = gCb1Pt.va;
     arena.cb1TablesPa = gCb1Pt.pa;
