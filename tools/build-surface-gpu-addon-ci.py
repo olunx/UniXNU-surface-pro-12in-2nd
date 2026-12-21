@@ -19,7 +19,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +33,83 @@ _spec = importlib.util.spec_from_file_location('yoga_gpu_addon', HERE / 'build-y
 yoga = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(yoga)
 run, checkout = yoga.run, yoga.checkout
+
+
+OUTLINER_OFF = '-Cllvm-args=-enable-machine-outliner=never'
+
+
+def run_logged(command, env=None):
+    """Run a command, echo its output and return (exit status, output)."""
+    print('+', ' '.join(str(c) for c in command), flush=True)
+    process = subprocess.Popen([str(c) for c in command], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = []
+    for line in process.stdout:
+        sys.stdout.write(line)
+        lines.append(line)
+    sys.stdout.flush()
+    return process.wait(), ''.join(lines)
+
+
+def describe_rejected_branch(image, output):
+    """Print the code the framework's pointer-authentication rewriter refused to classify, and its callers.
+
+    The image is this build's own plugin (Rust bridge and Objective-C frontend); nothing of the system is read."""
+    match = re.search(r'unclassified br x(\d+) at (0x[0-9a-f]+) in (\S+) \[(0x[0-9a-f]+)\.\.(0x[0-9a-f]+)\)', output)
+    if not match or not image.is_file():
+        return
+    start, end = int(match[4], 16), int(match[5], 16)
+    text = subprocess.run(['xcrun', 'llvm-objdump', '-d', '--no-show-raw-insn', str(image)], capture_output=True, text=True).stdout
+    if not text:
+        text = subprocess.run(['xcrun', 'otool', '-tV', str(image)], capture_output=True, text=True).stdout
+    listing = text.splitlines()
+    address = re.compile(r'^\s*([0-9a-f]+)[:\s]')
+
+    def at(line):
+        found = address.match(line)
+        return int(found[1], 16) if found else None
+
+    print(f'--- rejected branch: br x{match[1]} at {match[2]} in {match[3]} ---', flush=True)
+    for line in listing:
+        where = at(line)
+        if where is not None and start - 8 <= where < end + 8:
+            print('   ', line.strip())
+    target = re.compile(r'\b(bl?|b\.\w+|cbn?z|tbn?z)\b.*\b0x%x\b' % start)
+    callers = [index for index, line in enumerate(listing) if target.search(line)]
+    print(f'--- {len(callers)} references to {start:#x}; context of the first 6 ---', flush=True)
+    for index in callers[:6]:
+        low = index
+        while low > 0 and index - low < 400 and not listing[low].rstrip().endswith(':'):
+            low -= 1
+        print('   in', listing[low].strip())
+        for line in listing[max(low + 1, index - 28):index + 3]:
+            print('   ', line.strip())
+        print('    ...', flush=True)
+
+
+def build_plugin(tree, plugin):
+    """build-adreno-metal-plugin.py for macOS 27; one retry with the Rust machine outliner off.
+
+    The framework's rust-pac-rewrite.py refuses any indirect branch it cannot prove to be a jump table or an
+    inter-procedural call (it fails closed). With the outliner on, a branch can end up in a three-instruction
+    outlined fragment whose origin the rewriter cannot see. The retry changes only code generation: the same
+    branch then sits in its own function and the unchanged rewriter classifies it or refuses it there."""
+    command = [sys.executable, tree / 'scripts/build-adreno-metal-plugin.py', '--target', 'macos27', '--no-replay']
+    image = plugin / 'NativeAdrenoMetal.bundle/Contents/MacOS/NativeAdrenoMetal'
+    status, output = run_logged(command + ['--reuse-bridge'])
+    if status == 0:
+        print('Plugin built with the default Rust code generation', flush=True)
+        return
+    if 'FAIL-CLOSED' not in output:
+        raise SystemExit(f'build-adreno-metal-plugin.py failed ({status})')
+    describe_rejected_branch(image, output)
+    flags = (os.environ.get('RUSTFLAGS', '') + ' ' + OUTLINER_OFF).strip()
+    print(f'Retrying with RUSTFLAGS={flags}', flush=True)
+    status, output = run_logged(command, env=dict(os.environ, RUSTFLAGS=flags))
+    if status:
+        if 'FAIL-CLOSED' in output:
+            describe_rejected_branch(image, output)
+        raise SystemExit(f'build-adreno-metal-plugin.py failed with the outliner off ({status})')
+    print(f'Plugin built with {OUTLINER_OFF}', flush=True)
 
 
 def main():
@@ -82,8 +161,8 @@ def main():
 
     # 3. Turnip for arm64e macOS 27 with the Darwin kernel backend, then the plugin (which builds the Rust bridge).
     script('build-turnip-darwin.py', '--target', 'macos27')
-    script('build-adreno-metal-plugin.py', '--target', 'macos27', '--no-replay', '--reuse-bridge')
     plugin = tree / 'build/adreno-metal-plugin-macos27'
+    build_plugin(tree, plugin)
     bundle = plugin / 'NativeAdrenoMetal.bundle'
     turnip = [p for p in bundle.rglob('libvulkan_freedreno.dylib')]
     if not (bundle / 'Contents/MacOS/NativeAdrenoMetal').is_file() or len(turnip) != 1:
