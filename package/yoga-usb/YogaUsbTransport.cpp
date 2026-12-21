@@ -26,6 +26,32 @@ namespace {
 // has enumerated the boot disk, so its controller and PHY are powered when the kernel takes over.
 constexpr IOPhysicalAddress kXhciBases[] = {0x0a600000, 0x0a800000};
 constexpr unsigned kXhciCount = sizeof(kXhciBases) / sizeof(kXhciBases[0]);
+
+// URS1 (usb_1 at 0x0a800000 in mainline glymur.dtsi) is clocked from the global clock controller at 0x00100000: power domain
+// gcc_usb30_sec_gdsc 0xe2010 (bit 31 on), core clock gcc_usb30_sec_master_clk 0xe2024 and bus clocks gcc_cfg_noc_usb3_sec_axi_clk
+// 0xe2000 and gcc_aggre_usb3_sec_axi_clk 0xe2004 (bit 31 set: clock off). A controller that is not powered and clocked must not be
+// read: such an access can end as an asynchronous error that no guarded read catches. The clock controller itself is always on.
+bool surfaceSecondUsbClocked() {
+    IODeviceMemory *mmio = IODeviceMemory::withRange(0x001e2000, 0x1000);
+    IOMemoryMap *map = mmio ? mmio->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (mmio) mmio->release();
+    if (!map) {
+        printf("Surface USB: controller 1 clocks: map failed\n");
+        return false;
+    }
+    const uintptr_t base = map->getVirtualAddress();
+    uint32_t domain = 0, core = ~0u, config = ~0u, bus = ~0u;
+    uint64_t esr = 0;
+    const bool read = yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + 0x10), &domain, &esr) &&
+                      yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + 0x24), &core, &esr) &&
+                      yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + 0x00), &config, &esr) &&
+                      yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + 0x04), &bus, &esr);
+    map->release();
+    const bool on = read && (domain >> 31) && !(core >> 31) && !(config >> 31) && !(bus >> 31);
+    printf("Surface USB: controller 1 clocks: gdsc=0x%x core=0x%x cfg=0x%x aggre=0x%x esr=0x%llx -> %s\n", domain, core, config, bus,
+           (unsigned long long)esr, on ? "on, reading it" : "off, not read");
+    return on;
+}
 constexpr IOByteCount kRightXhciBytes = 0x8000;
 constexpr IOByteCount kArenaBytes = 1024 * 1024;
 constexpr uint32_t kSectorsPerBlock = 4096 / YOGA_USB_SECTOR_BYTES;
@@ -120,8 +146,10 @@ bool yogaUsbStart(const char **reason)
     unsigned only = kXhciCount;
     PE_parse_boot_argn("surface-usb-port", &only, sizeof(only));
     IOMemoryMap *readable = nullptr;
-    for (unsigned index = 0; index < kXhciCount && !registers; ++index) {
-        if (only < kXhciCount && index != only) continue;
+    // Every controller is looked at and reported, also after the disk's one is found: the other port's state (powered by the
+    // firmware or not, a hub or device seen on it) decides how input devices can be reached. Reads only.
+    for (unsigned index = 0; index < kXhciCount; ++index) {
+        if (index == 1 && !surfaceSecondUsbClocked()) continue;
         IODeviceMemory *mmio = IODeviceMemory::withRange(kXhciBases[index], kRightXhciBytes);
         IOMemoryMap *map = mmio ? mmio->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
         if (mmio) mmio->release();
@@ -137,19 +165,30 @@ bool yogaUsbStart(const char **reason)
                   yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + 4), &structural, &esr);
         const unsigned length = capability & 0xff, ports = structural >> 24;
         ok = ok && length >= 0x20 && length < 0x100 && ports && ports <= 16;
+        uint32_t portStatus[4] = {};
         for (unsigned port = 0; ok && port < ports; ++port) {
             uint32_t status = 0;
             if (!yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + length + 0x400 + 0x10 * port),
                                      &status, &esr)) {
                 ok = false;
-            } else if (status & 1) {
-                ++connected;
+            } else {
+                if (port < 4) portStatus[port] = status;
+                if (status & 1) ++connected;
             }
         }
+        uint32_t command = 0, state = 0;
+        if (ok) ok = yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + length), &command, &esr) &&
+                     yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(base + length + 4), &state, &esr);
         printf("Surface USB: controller %u at 0x%llx: %s cap=0x%x hcs1=0x%x connected=%u esr=0x%llx\n", index,
                (unsigned long long)kXhciBases[index], ok ? "readable" : "not usable", capability, structural,
                connected, (unsigned long long)esr);
-        if (ok && connected) {
+        if (ok)
+            printf("Surface USB: controller %u usbcmd=0x%x usbsts=0x%x portsc=0x%x 0x%x 0x%x 0x%x\n", index, command, state,
+                   portStatus[0], portStatus[1], portStatus[2], portStatus[3]);
+        const bool candidate = !registers && (only >= kXhciCount || index == only);
+        if (!candidate) {
+            map->release();
+        } else if (ok && connected) {
             registers = map;
         } else if (ok && !readable) {
             readable = map;

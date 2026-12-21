@@ -1,0 +1,24 @@
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -524,6 +524,11 @@
+ console_write(char *str, int size)
+ {
+ 	if (disableConsoleOutput) {
++		/* Surface: the graphical interface turns the console off; the on-disk boot log keeps recording. */
++		extern void yoga_bootlog_putc(char);
++		for (int at = 0; str != NULL && at < size; at++) {
++			yoga_bootlog_putc(str[at]);
++		}
+ 		return;
+ 	}
+ 
+@@ -609,6 +614,8 @@
+ console_write_unbuffered(char c)
+ {
+ 	if (disableConsoleOutput) {
++		extern void yoga_bootlog_putc(char);
++		yoga_bootlog_putc(c);
+ 		return;
+ 	}
+ 

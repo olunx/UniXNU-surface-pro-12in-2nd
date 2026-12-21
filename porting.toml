@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "patches/xnu/series: changed for the boot 20 diagnostics (see diagnostics and input). Nothing specific to this area changed.",
   "board.toml: [adt.product.string] artwork-display-gamut = sRGB overrides the macOS 27.3 profile's Rec2020, so that WindowServer presents an 8-bit display surface (see gpu). Hardware: NOT RUN.",
   "board.toml: text_fixups is now empty. The baseline's entry changed four bytes of a system library in memory (dyld_shared_cache_arm64e.03+0x5de1134), which this repository's rules exclude, and boots 15 to 18 show WindowServer choosing the two-plane XR10 destination with it applied. Whether WindowServer chooses another destination format without it is not known until the next boot.",
   "board.toml: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
@@ -228,6 +229,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the boot 20 diagnostics (see diagnostics and input). Nothing specific to this area changed.",
   "package/yoga-usb/YogaAdrenoRuntime.cpp: changed after boot 18 (see gpu and configuration). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed after boot 17 (see gpu): the crash-report capture keeps one page per report. Nothing else in this area changed.",
   "package/yoga-usb/YogaDataOverlay.h: changed for the crash-report capture of boot 17 (see gpu): whole pages written to the in-memory Data volume are offered to yogaDataPageWritten, which copies the first pages of a WindowServer crash report for the sampler to print. No block is changed and nothing is written to the disk.",
@@ -281,6 +283,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Boot 19 video (owner, 7 s): the panel shows the macOS Setup Assistant 'hello' page with the wallpaper and the animated greeting; colours look plausible. Seen: a notch drawn at the top centre (the Mac17,11 identity), a jagged strip along the top edge in some frames, and very slow frame updates (one CPU core, GPU at its lowest clock, CPU copy with per-pixel 10-bit to 8-bit conversion for every frame).",
   "Boot 19 (formats 550/551 made BGR10A2Unorm over plane 0, text fixup removed, gamut still the profile's Rec2020): WindowServer no longer aborts. The instance that starts before the GPU is up ends as before (pid 106, 54.4 s); the next one (pid 246) is still running when the log ends at 234 s, loginwindow and the Setup Assistant language chooser start, and the owner reports a graphical desktop on the panel. So the nil display-destination texture was the last cause of the abort loop, the frontend mapping together with the inherited 'b3a8' scanout conversion carries the picture, and the four-byte text fixup is not needed for it. Not known from this boot: which format WindowServer asked for and the swap counters, because kernel log capture nearly stops once WindowServer owns the display (about 80 s: only the log writer's own ticks are recorded afterwards, no GPU, display or plugin lines). Colours through this path are not verified (extended range and the 8-bit alpha plane are dropped). Input was not tested.",
   "Reference found on 2026-12-21: github.com/nansi00/OPPO-Pad-Mini-macOS-Release (BSD-2-Clause-Patent) runs macOS 27.3 26C5035r on an Adreno 829 (chip id 0x44030a20, a8xx gen2, two slices: the device entry this port's X2-45 Mesa entry borrowed its geometry from) with the same user-space route, the framework's build-turnip-darwin.py and build-adreno-metal-plugin.py for macos27 (its scripts/prepare_runtime_inputs.py). It avoids the two-plane XR10 display destination by the device-tree property artwork-display-gamut = sRGB, which board.toml now sets too; the frontend's 550/551 mapping stays as the fallback and the 'ST ok' / 'SR!' lines will show which format WindowServer asks for. That port also keeps the four-byte text fixup this port removed, and adds others; they are not taken. Its GPU clock bring-up (GPUCC PLL0, GMU at 475 MHz, ACD) in Opd2515GpuProbe.cpp is a reference for this port's later clock work.",
   "Boot 18 (immediate surface-texture lines): the cause of the WindowServer assertion is on the log. Each instance first makes one BGRA8 texture over a one-plane 2196x91 surface ('ST ok f80 BGRA pl0/0 2196x91 row8832 u5'), then asks for MTLPixelFormatRGB10A8_2P_XR10 (550) over plane 0 of the display's two-plane 'b3a8' surface and is refused at step 5: 'SR! step5 f550 b3a8 pl0/2 2196x1464 row8832 off0 al16211968', with the runtime's text 'texture over surface refused: texture over buffer: Unsupported(TextureFormat { pixel_format: RGB10A82PXR10 })'. This is not a device limit of the X2-45: metal2vulkan holds a texture of this format as one R32G32_UINT image of both planes side by side (metal/format/mod.rs), which a texture over a surface's two separate planes cannot be; its own replay skips that case ('RGB10A8_2P_XR10 over a surface of two planes, which reads across them'). The reference port met the same request with its other plugin and answered it by making the texture BGR10A2Unorm over plane 0 (its round #85); the display driver patch inherited from it (scripts/build-yoga-display.py) already accepts 'b3a8' swaps and converts plane 0's 10-bit codes to BGRA8 for the firmware framebuffer. The plugin patch (now patches/adreno-metal/0001-surface-port.patch) does the same in the AdrenoMetal frontend: texture descriptors, texture views and pipeline colour attachments of formats 550 and 551 go to the runtime as BGR10A2Unorm (94) while the texture still answers the format it was asked for, as the frontend already does for PVRTC; boot argument metal-xr10-native=1 restores the runtime's own answer. Known loss: extended-range values and the surface's 8-bit alpha plane (the texture has the word's two alpha bits).",
@@ -420,6 +423,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Boot 19's screen stops at the Setup Assistant welcome page: there is no keyboard, pointer or touch driver. The owner has a wired USB mouse on a USB-C dock and no USB keyboard. This port's USB code (xhci.c, usb_msc.c) drives only the boot disk's controller for mass storage; it has no hub or HID support. As a first step the start-up code now reports both DWC3 controllers (URS0 0x0a600000, URS1 0x0a800000) with guarded reads: capability, USBCMD, USBSTS and each PORTSC; URS1 is read only if its power domain and clocks are on in the global clock controller (gcc_usb30_sec_gdsc 0xe2010, gcc_usb30_sec_master_clk 0xe2024, cfg and aggre AXI 0xe2000/0xe2004, from mainline gcc-glymur.c and glymur.dtsi). With the dock attached to the second port at power-on this shows whether the firmware leaves that port powered and whether the hub is seen. No write is made to the second controller.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
   "No macOS driver for the Surface Aggregator Module exists in UniXNU or the baseline.",
 ]
@@ -534,6 +538,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the boot 20 diagnostics (see diagnostics and input). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed after boot 17 (see gpu): the crash-report capture keeps one page per report. Nothing else in this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the crash-report capture of boot 17 (see gpu): whole pages written to the in-memory Data volume are offered to yogaDataPageWritten, which copies the first pages of a WindowServer crash report for the sampler to print. No block is changed and nothing is written to the disk.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
@@ -560,7 +565,7 @@ evidence = []
 id = "diagnostics"
 status = "planned"
 components = []
-paths = ["diagnostics/**", "tools/symbolize.py", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch"]
+paths = ["diagnostics/**", "tools/symbolize.py", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch", "patches/xnu/surface-log-after-console-off.patch"]
 inputs = [
   "Built-in panel through GOP. External USB stick.",
 ]
@@ -571,6 +576,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "Boot 19 showed the on-disk boot log stops recording kernel output about 25 s after WindowServer stays up: the capture point is in _cnputc, and console_write returns before it once the graphical interface sets disableConsoleOutput. patches/xnu/surface-log-after-console-off.patch feeds the characters to yoga_bootlog_putc on that early-return path (console_write and console_write_unbuffered), so GPU, display and plugin lines keep reaching the log. CI only; Hardware: NOT RUN.",
   "tests/yoga-worker.cpp: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   "tests/yoga-worker.cpp: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "tests/yoga-worker.cpp: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",

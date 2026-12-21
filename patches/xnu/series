@@ -12,3 +12,4 @@ yoga-macos-startup.patch
 yoga-console-scroll.patch
 yoga-gui-progress.patch
 yoga-mmio-guard.patch
+surface-log-after-console-off.patch
