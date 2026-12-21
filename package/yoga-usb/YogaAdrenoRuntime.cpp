@@ -1988,6 +1988,25 @@ bool surfaceLiveBringup() {
 
 // The periodic state of the live GPU (fences, interrupt count, user-client opens); nothing when it is not up.
 extern "C" void surface_gpu_live_report(void);
+// The kernel's memory, for the log (boots 21 to 24: the kernel manages 5.77 GiB of this machine's 16, the framework's idle
+// compressor starts within a minute and free memory was 92 to 143 MiB when it first ran). Page counts as MiB of 4 KiB pages.
+extern "C" {
+extern unsigned int vm_page_free_count, vm_page_wire_count, vm_page_active_count, vm_page_inactive_count;
+extern unsigned int vm_page_speculative_count, vm_page_throttled_count;
+extern unsigned int vm_page_pageable_internal_count, vm_page_pageable_external_count;
+extern uint32_t c_segment_pages_compressed;
+extern uint64_t vm_idle_compress_runs, vm_idle_compress_pages_moved;
+void surface_vm_report(void);
+}
+extern "C" void surface_vm_report(void) {
+    const auto mib = [](uint64_t pages) { return static_cast<unsigned long long>(pages >> 8); };
+    IOLog("Yoga VM: free=%lluM wired=%lluM active=%lluM inactive=%lluM spec=%lluM throttled=%lluM | anon=%lluM file=%lluM | "
+          "compressed=%lluM idle_runs=%llu idle_moved=%lluM\n",
+          mib(vm_page_free_count), mib(vm_page_wire_count), mib(vm_page_active_count), mib(vm_page_inactive_count),
+          mib(vm_page_speculative_count), mib(vm_page_throttled_count), mib(vm_page_pageable_internal_count),
+          mib(vm_page_pageable_external_count), mib(c_segment_pages_compressed),
+          static_cast<unsigned long long>(vm_idle_compress_runs), mib(vm_idle_compress_pages_moved));
+}
 extern "C" void surface_gpu_live_report(void) {
     if (gSurface && __atomic_load_n(&gLiveActive, __ATOMIC_ACQUIRE)) yoga_gpu_live_status_report();
 }

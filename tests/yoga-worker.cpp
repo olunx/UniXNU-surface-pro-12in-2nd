@@ -18,6 +18,7 @@ static unsigned surfaceLiveBringups;
 bool surface_gpu_live_bringup() { ++surfaceLiveBringups; return false; }
 void surface_gpu_live_report() {}
 void surface_gpu_rows_report() {}
+void surface_vm_report() {}
 volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram_block_failures;
 volatile uint64_t ml_cpu_up_processors = 4095;
 volatile uint32_t armcpu_core_timer[12], armcpu_core_sgi[12], armcpu_cpu_init_completed;
