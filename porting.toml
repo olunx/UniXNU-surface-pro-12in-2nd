@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "AGENTS.md: branch convention agreed with the owner on 2026-12-21. Attempts go to the dev branch, which the owner builds from; dev is merged into main without squashing only after a step is verified on the device, so main is always the last state that ran on hardware and evidence revisions stay reachable.",
   ".github/workflows/stage1-kernel.yml: the push trigger is removed and only workflow_dispatch remains, at the owner's request of 2026-12-21: online builds are paused and his local build (tools/build-local.sh) is the default until he asks for an online build again. runs-on is back to macos-26; the macos-15 trial (run 50817672990) never got a runner either, so nothing is known about building on that image, and its Xcode selection step is removed.",
   ".github/workflows/stage1-kernel.yml: runs-on is macos-15 as a trial. GitHub cancelled six runs on macos-26 on 2026-12-21 (50783713496, 50799765089, 50803579040, 50806180714, 50809929757, 50812722802) with 'The job was not acquired by Runner of type hosted'. On macos-15 the first step selects the newest /Applications/Xcode_26*.app. Whether the build works on that image is not known until the run finishes; macos-26 with Xcode 26.6 (17F113) remains the reference.",
   "patches/xnu/series: changed for the boot 20 diagnostics (see diagnostics and input). Nothing specific to this area changed.",
