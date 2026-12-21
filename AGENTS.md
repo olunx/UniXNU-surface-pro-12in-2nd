@@ -19,7 +19,7 @@
 
 ## 构建与验证
 
-1. Surface 原厂 UEFI 外置 USB ESP 的正式构建入口是 [stage1-kernel.yml](.github/workflows/stage1-kernel.yml)。GitHub 没有 macOS 构建机可分配时（2026-12-21 下午连续六次被取消），机主在自己的 Mac 上用 [tools/build-local.sh](tools/build-local.sh) 构建：它按同样的顺序执行工作流的各步，其他仓库的固定提交从工作流文件里读，不装任何东西（除非给 `--install-tools`），产物放到 `~/Downloads`，不碰任何磁盘。本地构建的证据记为 host 类，写明命令、设备仓库提交和产物 SHA-256。机主 2026-12-21 要求：线上构建暂停，默认用他本地的构建，除非他明确要求再跑线上构建。工作流因此只保留手动触发（`workflow_dispatch`），push 不再启动它；不要自行触发，也不要为它设定时检查。核对其中的依赖、预链接检查、[打包脚本](tools/pack-stage1-esp.py) 和 [部署脚本](tools/deploy-usb-root.ps1)。通用 `package.yml` 是模板。涉及运行时组件时，逐项确认配置、编译、打包清单、部署和实际加载。
+1. Surface 原厂 UEFI 外置 USB ESP 的正式构建入口是 [stage1-kernel.yml](.github/workflows/stage1-kernel.yml)。GitHub 没有 macOS 构建机可分配时（2026-12-21 下午连续六次被取消），机主在自己的 Mac 上用 [tools/build-local.sh](tools/build-local.sh) 构建：它按同样的顺序执行工作流的各步，其他仓库的固定提交从工作流文件里读，不装任何东西（除非给 `--install-tools`），产物放到 `~/Downloads/surface`（机主把本项目的本地文件——启动日志、导出的驱动、引导包——都放在这个文件夹；不存在时退回 `~/Downloads`），不碰任何磁盘。给机主的命令里，日志和引导包的路径都用这个文件夹。本地构建的证据记为 host 类，写明命令、设备仓库提交和产物 SHA-256。机主 2026-12-21 要求：线上构建暂停，默认用他本地的构建，除非他明确要求再跑线上构建。工作流因此只保留手动触发（`workflow_dispatch`），push 不再启动它；不要自行触发，也不要为它设定时检查。核对其中的依赖、预链接检查、[打包脚本](tools/pack-stage1-esp.py) 和 [部署脚本](tools/deploy-usb-root.ps1)。通用 `package.yml` 是模板。涉及运行时组件时，逐项确认配置、编译、打包清单、部署和实际加载。
 2. 优先复用现有主机和 WSL/QEMU 环境，检查已安装工具后再考虑安装。用独立目录测试可模拟的页表、地址换算、短读、错误传播、日志恢复和打包流程。同步检查 GUI 依赖及各阶段启动耗时。优化前后使用同一计时起点和终点。
 3. 合并相容的诊断点，保留可回滚基线。每次实机测试说明还有哪项硬件行为无法离线确认、一次启动要收集哪些信号，以及不同结果如何决定下次修改。重复同一测试须说明新增信息或复现目的。
 4. 分列主机、QEMU、Actions、部署和实机结果。仅完成离线工作时写明 `Hardware: NOT RUN`。对别人的构建缺少记录时写“实机状态未知”。CI 成功只覆盖实际运行的检查。
