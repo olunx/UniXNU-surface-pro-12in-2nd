@@ -3,7 +3,7 @@
 #
 # Build the USB-root loader bundle on the owner's own Mac: the steps of .github/workflows/stage1-kernel.yml, in order, for when
 # GitHub has no macOS runner to give. Nothing is installed unless --install-tools is given, nothing outside the work directory
-# and the owner's Surface folder in ~/Downloads is written, and no disk is touched (writing the bundle to the T7 stays a separate command of the owner's).
+# is written, and no disk is touched (writing the bundle to the T7 stays a separate command of the owner's).
 #
 # Layout: this repository must be cloned as <work>/UniXNU-surface-pro-12in-2nd; the other checkouts and all build output go
 # next to it in <work>.
@@ -12,10 +12,10 @@
 #   git clone https://github.com/olunx/UniXNU-surface-pro-12in-2nd
 #   UniXNU-surface-pro-12in-2nd/tools/build-local.sh --check           # say what is missing, change nothing
 #   UniXNU-surface-pro-12in-2nd/tools/build-local.sh --install-tools   # Homebrew packages and the Rust toolchain
-#   UniXNU-surface-pro-12in-2nd/tools/build-local.sh                   # build; the bundle lands in ~/Downloads/surface
+#   UniXNU-surface-pro-12in-2nd/tools/build-local.sh                   # build; ends by printing the command for the T7
 #
-# The bundle goes to ~/Downloads/surface, where the owner keeps this project's files (boot logs, exported drivers); if that
-# folder does not exist it goes to ~/Downloads. SURFACE_OUT=<directory> overrides both.
+# The bundle stays in <work>/bundles (the one before it is kept beside it as the way back), and the build ends by printing
+# the command that writes it to the T7. SURFACE_OUT=<directory> puts it somewhere else.
 #
 # The pinned revisions of the other repositories are read from the workflow file, so the two cannot drift apart.
 #
@@ -35,9 +35,7 @@ WORKFLOW="$DEVICE/.github/workflows/stage1-kernel.yml"
 BREW_PACKAGES=(llvm lld mtools dtc openssl@3 glslang shaderc spirv-tools bison pkgconf ninja rustup python@3.13 blacktop/tap/ipsw)
 RUST_VERSION=1.98.0
 BUNDLE_NAME=surface-pro-12in-2nd-usb-root-esp.zip
-if [[ -n "${SURFACE_OUT:-}" ]]; then OUT_DIR="$SURFACE_OUT"
-elif [[ -d "$HOME/Downloads/surface" ]]; then OUT_DIR="$HOME/Downloads/surface"
-else OUT_DIR="$HOME/Downloads"; fi
+OUT_DIR="${SURFACE_OUT:-$WORK/bundles}"
 
 # Everything below is one function, so that bash has read the whole file before it runs any of it: a 'git pull' during a
 # build cannot change the commands of the build that is running.
@@ -309,7 +307,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
     --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
     --output-dir stage1-out
 
-[[ -d "$OUT_DIR" ]] || fail "the output directory $OUT_DIR does not exist"
+mkdir -p "$OUT_DIR"
 target="$OUT_DIR/$BUNDLE_NAME"
 [[ -f "$target" ]] && mv -f "$target" "$OUT_DIR/${BUNDLE_NAME%.zip}-previous.zip"
 cp "stage1-out/$BUNDLE_NAME" "$target"
@@ -319,7 +317,7 @@ echo "bundle            : $target"
 echo "sha256            : $(shasum -a 256 "$target" | cut -d' ' -f1)"
 echo "build log         : $LOG"
 echo
-echo "Next, with the T7 attached:"
+echo "Next, with the T7 attached to this Mac (check the disk number in the first command's output, then use it in the second):"
 echo "  python3 $DEVICE/tools/make-surface-usb-disk.py --list"
 echo "  sudo python3 $DEVICE/tools/make-surface-usb-disk.py --disk diskN --update-loader --bundle $target"
 }
