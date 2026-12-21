@@ -1,0 +1,269 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# Build the USB-root loader bundle on the owner's own Mac: the steps of .github/workflows/stage1-kernel.yml, in order, for when
+# GitHub has no macOS runner to give. Nothing is installed unless --install-tools is given, nothing outside the work directory
+# and ~/Downloads is written, and no disk is touched (writing the bundle to the T7 stays a separate command of the owner's).
+#
+# Layout: this repository must be cloned as <work>/UniXNU-surface-pro-12in-2nd; the other checkouts and all build output go
+# next to it in <work>.
+#
+#   mkdir -p ~/surface-macos-build && cd ~/surface-macos-build
+#   git clone https://github.com/olunx/UniXNU-surface-pro-12in-2nd
+#   UniXNU-surface-pro-12in-2nd/tools/build-local.sh --check           # say what is missing, change nothing
+#   UniXNU-surface-pro-12in-2nd/tools/build-local.sh --install-tools   # Homebrew packages and the Rust toolchain
+#   UniXNU-surface-pro-12in-2nd/tools/build-local.sh                   # build; the bundle lands in ~/Downloads
+#
+# The pinned revisions of the other repositories are read from the workflow file, so the two cannot drift apart.
+set -euo pipefail
+
+DEVICE="$(cd "$(dirname "$0")/.." && pwd -P)"
+WORK="$(dirname "$DEVICE")"
+WORKFLOW="$DEVICE/.github/workflows/stage1-kernel.yml"
+BREW_PACKAGES=(llvm lld mtools dtc openssl@3 glslang shaderc spirv-tools bison pkgconf ninja rustup python@3.13 blacktop/tap/ipsw)
+RUST_VERSION=1.98.0
+BUNDLE_NAME=surface-pro-12in-2nd-usb-root-esp.zip
+
+mode=build
+case "${1:-}" in
+    "") ;;
+    --check) mode=check ;;
+    --install-tools) mode=install ;;
+    *) echo "usage: $0 [--check | --install-tools]" >&2; exit 2 ;;
+esac
+
+say() { printf '\n== %s\n' "$*"; }
+fail() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
+
+[[ "$(basename "$DEVICE")" == UniXNU-surface-pro-12in-2nd ]] ||
+    fail "clone this repository as <work>/UniXNU-surface-pro-12in-2nd (it is at $DEVICE)"
+[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail "this build needs an Apple silicon Mac"
+
+# --- what the build needs ---------------------------------------------------------------------------------------------------
+missing=()
+xcode_note=""
+if ! developer="$(xcode-select -p 2>/dev/null)" || [[ "$developer" != *Xcode*.app* ]]; then
+    xcode_note="the full Xcode app is not selected (xcode-select -p: ${developer:-none}). Install Xcode from the App Store, open it once, then: sudo xcode-select -s /Applications/Xcode.app"
+elif ! xcodebuild -version >/dev/null 2>&1; then
+    xcode_note="xcodebuild does not run; open Xcode once and accept its licence (sudo xcodebuild -license accept)"
+fi
+if command -v brew >/dev/null; then
+    for package in "${BREW_PACKAGES[@]}"; do
+        brew list --formula "${package##*/}" >/dev/null 2>&1 || missing+=("$package")
+    done
+else
+    missing=("${BREW_PACKAGES[@]}")
+fi
+
+if command -v brew >/dev/null; then
+    # The order the workflow's GITHUB_PATH lines produce, plus Homebrew's Python (the framework needs tomllib: Python 3.11+)
+    # and the rustup proxies, which Homebrew keeps out of its bin directory.
+    for package in python@3.13 rustup llvm lld bison; do
+        prefix="$(brew --prefix "$package" 2>/dev/null || true)"
+        [[ -n "$prefix" && -d "$prefix" ]] || continue
+        [[ "$package" == python@3.13 ]] && PATH="$prefix/libexec/bin:$PATH" || PATH="$prefix/bin:$PATH"
+    done
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+fi
+rust_ok=no
+if command -v rustup >/dev/null && rustup toolchain list 2>/dev/null | grep -q "^$RUST_VERSION" &&
+    rustup component list --toolchain "$RUST_VERSION" 2>/dev/null | grep -q '^rust-src.*(installed)'; then
+    rust_ok=yes
+fi
+python_ok=no
+python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' 2>/dev/null && python_ok=yes
+free_gb="$(df -g "$WORK" | awk 'NR==2 {print $4}')"
+
+report() {
+    say "Build prerequisites"
+    echo "work directory : $WORK ($free_gb GB free; the build was sized for about 60 GB, not measured on this Mac)"
+    if [[ -z "$xcode_note" ]]; then
+        echo "Xcode          : $(xcodebuild -version | tr '\n' ' ')(GitHub's runner used Xcode 26.6, build 17F113)"
+    else
+        echo "Xcode          : MISSING: $xcode_note"
+    fi
+    command -v brew >/dev/null && echo "Homebrew       : $(brew --prefix)" || echo "Homebrew       : MISSING (https://brew.sh)"
+    [[ ${#missing[@]} -eq 0 ]] && echo "brew packages  : all present" || echo "brew packages  : MISSING: ${missing[*]}"
+    echo "Rust $RUST_VERSION    : $rust_ok (with rust-src)"
+    echo "python3 >= 3.11: $python_ok ($(command -v python3 || echo none))"
+}
+
+if [[ "$mode" == install ]]; then
+    command -v brew >/dev/null || fail "install Homebrew first (https://brew.sh); this script does not install it"
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        say "brew install ${missing[*]}"
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew install "${missing[@]}"
+    fi
+    PATH="$(brew --prefix rustup)/bin:$PATH"
+    say "rustup toolchain install $RUST_VERSION (with rust-src)"
+    rustup toolchain install "$RUST_VERSION" --profile minimal --component rust-src
+    echo
+    echo "Tools installed. Run $0 --check to confirm, then $0 to build."
+    exit 0
+fi
+
+report
+if [[ -n "$xcode_note" || ${#missing[@]} -gt 0 || "$rust_ok" != yes || "$python_ok" != yes ]]; then
+    echo
+    [[ -n "$xcode_note" ]] && echo "1. Xcode: $xcode_note"
+    [[ ${#missing[@]} -gt 0 || "$rust_ok" != yes || "$python_ok" != yes ]] && echo "2. Tools: $0 --install-tools"
+    [[ "$mode" == check ]] && exit 1
+    fail "prerequisites are missing"
+fi
+[[ "$mode" == check ]] && { echo; echo "Everything the build needs is present."; exit 0; }
+
+# --- the build ----------------------------------------------------------------------------------------------------------------
+STAMP="$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$WORK/logs" "$WORK/tmp"
+LOG="$WORK/logs/build-$STAMP.log"
+exec > >(tee "$LOG") 2>&1
+trap 'status=$?; [[ $status -eq 0 ]] || printf "\nBUILD FAILED (exit %s). Send this file to Claude: %s\n" "$status" "$LOG"' EXIT
+
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
+export GITHUB_WORKSPACE="$WORK"
+export RUNNER_TEMP="$WORK/tmp/run-$STAMP"
+# Earlier runs' temporary files (a 2 GiB disk image among them) are not needed once a new run starts.
+find "$WORK/tmp" -mindepth 1 -maxdepth 1 -name 'run-*' -exec rm -rf {} + 2>/dev/null || true
+mkdir -p "$RUNNER_TEMP"
+cd "$WORK"
+
+say "Device repository $(git -C "$DEVICE" rev-parse HEAD) $(git -C "$DEVICE" status --porcelain | grep -q . && echo '(with local changes)' || true)"
+clang --version | head -n 1
+xcodebuild -version | tr '\n' ' '; echo
+cargo "+$RUST_VERSION" --version
+
+# The repository, revision and directory of each extra checkout, from the workflow's actions/checkout steps.
+checkouts="$(python3 - "$WORKFLOW" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+for block in re.split(r'\n      - name: ', text):
+    if 'uses: actions/checkout@' not in block or 'repository:' not in block:
+        continue
+    field = lambda key: re.search(rf'^\s+{key}:\s*(\S+)', block, re.M).group(1)
+    print(field('repository'), field('ref'), field('path'))
+PY
+)"
+[[ "$(wc -l <<<"$checkouts" | tr -d ' ')" == 3 ]] || fail "expected three pinned checkouts in the workflow, found: $checkouts"
+while read -r repository revision directory; do
+    say "Check out $repository at $revision into $directory"
+    [[ -d "$directory/.git" ]] || git clone --quiet "https://github.com/$repository" "$directory"
+    git -C "$directory" cat-file -e "$revision^{commit}" 2>/dev/null || git -C "$directory" fetch --quiet origin "$revision"
+    git -C "$directory" checkout --quiet --detach "$revision"
+done <<<"$checkouts"
+
+say "Check the porting record and run the host tests"
+(cd UniXNU && python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd)
+python3 UniXNU-surface-pro-12in-2nd/tests/yoga-launch-policy.py UniXNU
+python3 UniXNU-surface-pro-12in-2nd/tests/yoga-worker.py
+
+say "Resolve the configuration, fetch components and system image members, assemble the tree"
+(
+    cd UniXNU
+    ./unixnu defconfig surface_pro_12in_2nd_macos_defconfig -D ../UniXNU-surface-pro-12in-2nd
+    ./unixnu status --json
+    ./unixnu fetch
+    ./unixnu ipsw info
+    ./unixnu ipsw fetch
+    ./unixnu tree
+)
+
+say "Generate an empty, temporary APFS container image and verify it (a disk image file; no real disk is touched)"
+formatter="$RUNNER_TEMP/prepare_qemu_isc.py"
+curl --fail --silent --show-error --retry 3 -o "$formatter" \
+    'https://raw.githubusercontent.com/CrossDarwin/macOS-ForSheng/ca57db73c066162323e77156a9f0f1d72b1de4ff/scripts/prepare_qemu_isc.py'
+echo "2c74e18057449e92e51afa670dfd84e73ba6e1e5f99eedf9985f50807cc44410  $formatter" | shasum -a 256 -c -
+if ! python3 "$formatter" --output "$RUNNER_TEMP/yoga-isc"; then
+    # The formatter makes a 2 GiB image file, attaches it without mounting, creates an APFS container with three empty volumes
+    # on that image and detaches it. GitHub's runner does this as root; ask for that only if it does not work without.
+    echo "The formatter did not complete as this user; running it once more with sudo (it changes only its own image file)."
+    sudo rm -rf "$RUNNER_TEMP/yoga-isc"
+    sudo "$(command -v python3)" "$formatter" --output "$RUNNER_TEMP/yoga-isc"
+    sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/yoga-isc"
+fi
+python3 UniXNU-surface-pro-12in-2nd/tools/pack-yoga-isc.py "$RUNNER_TEMP/yoga-isc" "$RUNNER_TEMP/YogaIscSeed.h"
+clang++ -std=c++17 -Wall -Werror -IUniXNU-surface-pro-12in-2nd/package/yoga-usb -I"$RUNNER_TEMP" \
+    UniXNU-surface-pro-12in-2nd/tests/yoga-isc.cpp -o "$RUNNER_TEMP/test-isc"
+"$RUNNER_TEMP/test-isc" "$RUNNER_TEMP/yoga-isc/isc.raw"
+export YOGA_ISC_HEADER="$RUNNER_TEMP/YogaIscSeed.h"
+
+say "Fetch the hash-pinned public GPU firmware"
+python3 UniXNU-surface-pro-12in-2nd/tools/fetch-yoga-gpu-fw.py "$RUNNER_TEMP/YogaGen70500Fw.h"
+export YOGA_GPU_FW_HEADER="$RUNNER_TEMP/YogaGen70500Fw.h"
+
+say "Bundle the original trust caches, verify the APFS windows and generate Data"
+UNIXNU_OUT_DIR="$(cd UniXNU && ./unixnu status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')"
+export UNIXNU_OUT_DIR
+export YOGA_DISPLAY_REFERENCE="$WORK/display-reference"
+export YOGA_STORAGE_REFERENCE="$WORK/storage-reference"
+export YOGA_ROOT_POLICIES="$RUNNER_TEMP/yoga-root-policies"
+(cd UniXNU && python3 ../UniXNU-surface-pro-12in-2nd/tools/prepare-usb-root-ci.py "$UNIXNU_OUT_DIR/tree" "$RUNNER_TEMP")
+
+say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
+    --tree "$UNIXNU_OUT_DIR/tree" \
+    --base-trust "$RUNNER_TEMP/yoga.trustcache" \
+    --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
+    --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
+
+say "Build the kernel"
+for patch in hamoa-12-cpu.patch surface-gicv4.patch; do
+    # A second run finds the tree already patched: apply only what is not there yet.
+    if git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply --check "$DEVICE/patches/armcpu/$patch" 2>/dev/null; then
+        git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$DEVICE/patches/armcpu/$patch"
+    elif ! git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply --reverse --check "$DEVICE/patches/armcpu/$patch" 2>/dev/null; then
+        fail "patches/armcpu/$patch neither applies nor is already applied"
+    fi
+done
+(cd UniXNU && ./unixnu build kernel --skip-prelink)
+
+say "Prelink the kernel and extensions"
+(cd UniXNU && ./unixnu build prelink)
+python3 - "$UNIXNU_OUT_DIR/kernel/kernel.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as stream:
+    report = json.load(stream)
+needed = {'com.apple.iokit.IOStorageFamily', 'com.apple.filesystems.apfs',
+          'com.apple.iokit.IOSurface', 'com.apple.iokit.IOMobileGraphicsFamily'}
+if (not report.get('mapping_complete') or report.get('missing') or report.get('stubbed')
+        or not needed.issubset(report['closure'])):
+    raise SystemExit('Incomplete System/Data fileset prelink')
+PY
+
+say "Build UniXNU.efi and DarwinBoot.efi"
+(cd UniXNU && ./unixnu build package --target RELEASE)
+python3 UniXNU-surface-pro-12in-2nd/tools/patch-darwinboot-el2.py --driver-dir "$UNIXNU_OUT_DIR/tree/drivers/DarwinBoot"
+TARGET=RELEASE \
+UNIXNU_EDK2="$UNIXNU_OUT_DIR/tree/refer/edk2" \
+CONF_PATH="$UNIXNU_OUT_DIR/package/Build/Conf" \
+CLANG_BIN="$UNIXNU_OUT_DIR/toolchain/" \
+JOBS="$(sysctl -n hw.ncpu)" \
+bash "$UNIXNU_OUT_DIR/tree/scripts/build-darwinboot.sh"
+
+say "Seal and verify the USB root loader bundle"
+rm -rf stage1-out
+python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
+    --unixnu-root UniXNU \
+    --device-root UniXNU-surface-pro-12in-2nd \
+    --unixnu-efi "$UNIXNU_OUT_DIR/package/Build/Out/AARCH64-RELEASE/UniXNU.efi" \
+    --darwinboot-efi "$UNIXNU_OUT_DIR/tree/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" \
+    --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
+    --root-policies "$UNIXNU_OUT_DIR/tree/build/sheng-source-storage/root-policies.bin" \
+    --data-seed "$RUNNER_TEMP/yoga-data.dbr" \
+    --trust-cache "$RUNNER_TEMP/yoga-owner.trustcache" \
+    --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
+    --output-dir stage1-out
+
+target="$HOME/Downloads/$BUNDLE_NAME"
+[[ -f "$target" ]] && mv -f "$target" "$HOME/Downloads/${BUNDLE_NAME%.zip}-previous.zip"
+cp "stage1-out/$BUNDLE_NAME" "$target"
+say "Done"
+echo "device repository : $(git -C "$DEVICE" rev-parse HEAD)"
+echo "bundle            : $target"
+echo "sha256            : $(shasum -a 256 "$target" | cut -d' ' -f1)"
+echo "build log         : $LOG"
+echo
+echo "Next, with the T7 attached:"
+echo "  python3 $DEVICE/tools/make-surface-usb-disk.py --list"
+echo "  sudo python3 $DEVICE/tools/make-surface-usb-disk.py --disk diskN --update-loader --bundle $target"
