@@ -8,17 +8,18 @@
 
 timeout = 8
 
-# Round 24 (2026-12-21). The main entry is the configuration of boot 23 without gpu-fence-wake=0: six cores,
-# write-combined scanout, early GPU start, system-memory rendering.
+# Round 27 (2026-12-22). The main entry: six cores, write-combined scanout, system-memory rendering, the GPU started late
+# (2196x1464 surfaces, boot 26) and at its second operating point, 410 MHz with a 6.1 GB/s bus vote (new, not yet run).
 
-# The experiment of patches/adreno740/0002: no CPU cache maintenance over imported surfaces after the GPU wrote them.
+# The operating point of every boot up to 26: 310 MHz with a 2.1 GB/s bus vote. The entry to take if the first one shows
+# no picture or a corrupted one.
 [[variant]]
-id = "nomaint"
-title = "2  No cache maintenance over imported surfaces (experiment)"
-add = ["surface-import-maint=0"]
+id = "opp310"
+title = "2  GPU at 310 MHz (as before)"
+add = ["surface-gpu-opp=0"]
 
+# The GPU started early, as in boots 21 to 25: the picture comes 40 s sooner and WindowServer renders 4392x2928 surfaces.
 [[variant]]
-id = "onecore"
-title = "3  One core"
-remove = ["smp"]
-add = ["smp=0", "cpus=1"]
+id = "early"
+title = "3  GPU started early (4392x2928 surfaces)"
+remove = ["surface-gpu-live-at"]

@@ -110,7 +110,7 @@ gmu-sid = 5
 volume = "SURFPRO12"
 size_mib = 200
 loader = "payload"
-title = "1  macOS 27.3 on Surface Pro 12in 2nd (all new: six cores)"
+title = "1  macOS 27.3 on Surface Pro 12in 2nd (GPU 410 MHz, late start)"
 kernel_args = [
   # First Surface boot: no argument that makes the inherited X1E package touch
   # hardware (GPU, GPUCC/CX rail, USB device-mode console) is passed.
@@ -126,7 +126,7 @@ kernel_args = [
   "acm_fastsim=1",
   # Six cores. PSCI CPU_ON starts a secondary core at EL2 on this firmware; patches/armcpu/surface-el2-secondary.patch
   # makes it run a short EL2 entry first that returns to EL1 at the kernel's reset vector. Boots 1 to 20 ran with smp=0;
-  # the menu entries "onecore" and "boot20" (boot-menu.toml) still do, with cpus=1.
+  # A one-core entry (smp=0 cpus=1) was in boot-menu.toml until round 24.
   "smp=1",
   "armcpu-self-ipi=1",
   # Keep the cold-boot mapping within the native 4 KiB bootstrap table budget.
@@ -152,6 +152,14 @@ kernel_args = [
   # upper edge of a panel behind a stair-stepped, tile-sized edge; boot 23 with this switch showed a clean picture. The tile
   # geometry of patches/mesa-surface/x2-45.patch is inferred and stays to be corrected.
   "tu-debug=sysmem",
+  # The driver bring-up starts at sampler report 12, a minute in, as in boots 14 to 20 and 26. Started early (report 2,
+  # boots 21 to 25) WindowServer finds the accelerator at once and renders 4392x2928 surfaces that it scales down, four times
+  # the pixels at a third of the frame rate (1.0 against 2.8 a second); started late, its first instance ends without an
+  # accelerator and the second renders 2196x1464. The menu entry "early" leaves this out.
+  "surface-gpu-live-at=12",
+  # The framework's idle compressor stays off: with 5.77 GiB it starts 30 s in. Boot 25: 96 frames from 86 to 126 s against
+  # 36 to 45 with it; no difference later.
+  "vm_idle_compress_target_mb=0",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",

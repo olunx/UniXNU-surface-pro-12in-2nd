@@ -62,7 +62,7 @@ ADRENO_CPP = (
 adreno_dir = ROOT / 'drivers/Adreno740'
 # The patches touch different files, so each can be told applied or not on its own, in a fresh checkout and in one an
 # earlier run already patched.
-for adreno_patch in ('0001-gen8-backend.patch', '0002-import-maintenance-switch.patch'):
+for adreno_patch in ('0001-gen8-backend.patch', '0002-import-maintenance-switch.patch', '0003-submit-phase-timing.patch'):
     def _git_apply(*flags, patch=DEVICE / 'patches/adreno740' / adreno_patch):
         return subprocess.run(['git', 'apply', *flags, str(patch)], cwd=adreno_dir, capture_output=True, text=True)
     if _git_apply('--check').returncode == 0:

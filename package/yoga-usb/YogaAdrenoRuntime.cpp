@@ -83,6 +83,7 @@ extern "C" volatile uint64_t native_adreno_cache_stats[5];          // ticks, by
 extern "C" volatile uint64_t native_adreno_maint_phase[8][2];        // per phase: passes, KiB
 extern "C" volatile uint64_t native_adreno_retire_unlocked[4];
 extern "C" volatile uint64_t native_adreno_import_acquire_skip[3];  // patches/adreno740/0002: switch, passes left out, their KiB
+extern "C" volatile uint64_t native_adreno_submit_phase[6];  // patches/adreno740/0003: dependency waits n, us, longest; ring submits n, us, longest
 extern volatile uint32_t native_adreno_map_fail[7][2];
 extern volatile uint32_t native_adreno_window_overflow[4][3];
 extern volatile uint64_t native_adreno_import_fail_pa;
@@ -1221,6 +1222,11 @@ extern "C" void yoga_gpu_live_status_report(void) {
         }
         if (tpos > 0) IOLog("Yoga GPU time:%s\n", tbuf);
     }
+    // The two halves of a submit (patches/adreno740/0003): waiting for the fence the submit depends on, and the ring's own submit.
+    IOLog("Yoga GPU submit: dep n=%llu us=%llu longest_us=%llu | ring n=%llu us=%llu longest_us=%llu\n",
+          static_cast<unsigned long long>(native_adreno_submit_phase[0]), static_cast<unsigned long long>(native_adreno_submit_phase[1]),
+          static_cast<unsigned long long>(native_adreno_submit_phase[2]), static_cast<unsigned long long>(native_adreno_submit_phase[3]),
+          static_cast<unsigned long long>(native_adreno_submit_phase[4]), static_cast<unsigned long long>(native_adreno_submit_phase[5]));
     // CPU cache maintenance over memory the GPU reads or wrote: total and longest pass, bytes, passes; then passes and MiB by
     // phase (0 write, 1 allocate, 2 map, 3 submit, 4 complete, ...), and what surface-import-maint=0 left out.
     {
@@ -1679,6 +1685,13 @@ bool surfaceLiveBringup() {
     // Stage 2: GMU cold boot, HFI start and GX power-on, left running (SurfaceGpuGmu mode 4).
     surfaceStage(2u, "gmu");
     SurfaceGmuArena arena = {};
+    // surface-gpu-opp: the GPU's operating point. 0 = 310 MHz with a 2.1 GB/s bus vote (every boot up to 26), 1 = 410 MHz with
+    // 6.1 GB/s, the default from round 27: boots 25 and 26 spent a frame's whole time in the GPU at about 1 GB/s of surface
+    // traffic whatever the surface size.
+    unsigned wantOpp = 1u;
+    PE_parse_boot_argn("surface-gpu-opp", &wantOpp, sizeof(wantOpp));
+    if (wantOpp == 1u) { arena.gpuFreqKhz = 410000u; arena.gpuLevel = 64u; arena.gpuBwKbps = 6074219u; }
+    IOLog("Surface GPU live opp: asked=%u kHz=%u level=%u bw_kBps=%u\n", wantOpp, arena.gpuFreqKhz, arena.gpuLevel, arena.gpuBwKbps);
     arena.cb1TablesVa = gCb1Pt.va;
     arena.cb1TablesPa = gCb1Pt.pa;
     arena.cb1TablesBytes = gCb1Pt.bytes;
@@ -1745,6 +1758,8 @@ bool surfaceLiveBringup() {
     IOLog("Surface GPU live GMU: phase=%s step=%u faults=%u ver=%x init=%x/%u hfi=%x err=%d oob=%x pwr=%x gx=%u rbbm=%x slices=%x\n",
           rep.phase, rep.lastStep, rep.faultCount, rep.coreFwVer, rep.fwInitResult, rep.fwInitPolls, rep.hfiStepMask,
           rep.hfiLastErr, rep.oobG2h, rep.gxPwrStatus, unsigned(rep.gxOn), rep.rbbmStatus, rep.sliceMask);
+    IOLog("Surface GPU live votes: gx=%x/%x dep=%x cx=%x bw=%x/%x/%x\n", rep.gxVote[0], rep.gxVote[1], rep.depVote[1], rep.cxVote[1],
+          rep.bwVote[1][0], rep.bwVote[1][1], rep.bwVote[1][2]);
     for (unsigned i = 0; i < rep.faultCount && i < 6u; ++i) {
         IOLog("Surface GPU live GMU FAULT[%u]: step=%u region=%u off=0x%x %s esr=0x%llx\n", i, unsigned(rep.faults[i].step),
               unsigned(rep.faults[i].region), rep.faults[i].off, rep.faults[i].isWrite ? "WR" : "RD",

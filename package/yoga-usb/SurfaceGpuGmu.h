@@ -34,6 +34,10 @@ struct SurfaceGmuArena {
     uint8_t *gpuMemVa = nullptr;      // 256 KiB contiguous: SQE 128K, AQE 32K, ring 32K, memptrs 4K, pwrup 4K
     uint64_t gpuMemPa = 0;
     uint32_t gpuMemBytes = 0;
+    // The one operating point the GMU is given, from the GPU table of glymur.dtsi: 310 MHz at LOW_SVS_D1 (56) with 2136719 kB/s
+    // unless the caller sets another. Only that point and 410 MHz at LOW_SVS (64) with 6074219 kB/s run without the ACD table,
+    // which this port does not send.
+    uint32_t gpuFreqKhz = 310000u, gpuLevel = 56u, gpuBwKbps = 2136719u;
 };
 
 struct SurfaceGmuReport {
@@ -171,8 +175,7 @@ struct SurfaceGpuGmu {
     static constexpr uint32_t kCpRbRptr = 0x00806u, kCpRbWptr = 0x00807u, kCpRbRptrAddrBv = 0x00808u;
     static constexpr uint32_t kPipeNone = 0u, kPipeBr = 1u, kPipeBv = 2u, kPipeLpac = 3u, kPipeLast = 7u;
 
-    // Lowest operating point of glymur.dtsi: 310 MHz at LOW_SVS_D1 with 2136719 kB/s; GMU at LOW_SVS.
-    static constexpr uint32_t kGpuFreqKhz = 310000u, kGpuLevel = 56u, kGpuBwKbps = 2136719u;
+    // The GPU's operating point is the arena's (SurfaceGmuArena::gpuFreqKhz); the GMU runs at LOW_SVS.
     static constexpr uint32_t kGmuFreqKhz = 575000u, kGmuLevel = 64u;
     static constexpr uint32_t kAcvPerfMode = 1u << 2, kAcvPerfModeBw = 16500000u;
 
@@ -780,13 +783,13 @@ struct SurfaceGpuGmu {
         };
         bool votesOk = rep.faultCount == faultsBeforeTables && (rep.cmdDbFound & 0x1edu) == 0x1edu &&
                        gfx.count && sec.count && mx.count && cx.count;
-        votesOk = votesOk && arcVote(gfx, sec, 0u, rep.gxVote[0]) && arcVote(gfx, sec, kGpuLevel, rep.gxVote[1]) &&
+        votesOk = votesOk && arcVote(gfx, sec, 0u, rep.gxVote[0]) && arcVote(gfx, sec, arena.gpuLevel, rep.gxVote[1]) &&
                   arcVote(cx, mx, 0u, rep.cxVote[0]) && arcVote(cx, mx, kGmuLevel, rep.cxVote[1]);
         if (votesOk) {
             rep.depVote[0] = 0xffffffffu;
-            rep.depVote[1] = (0x3fffu << 14) | (uint32_t(mx.index(kGpuLevel, true)) << 8) | 0xffu;
+            rep.depVote[1] = (0x3fffu << 14) | (uint32_t(mx.index(arena.gpuLevel, true)) << 8) | 0xffu;
             if (gbx.count) {
-                const int bx = gbx.index(gfx.level[gfx.index(kGpuLevel, false)], true);
+                const int bx = gbx.index(gfx.level[gfx.index(arena.gpuLevel, false)], true);
                 rep.depVote[1] = (rep.depVote[1] & ~(0x3fu << 20)) | (uint32_t(bx) << 20);
             }
         }
@@ -810,10 +813,10 @@ struct SurfaceGpuGmu {
             rep.bwVote[0][i] = YogaGpuBringup::bcmCmd(commit, false, 0u, 0u);
             if (commit) rep.ddrWait |= 1u << i;
             if (i == 2u) {
-                rep.bwVote[1][i] = YogaGpuBringup::bcmCmd(commit, true, 0u, kGpuBwKbps >= kAcvPerfModeBw ? kAcvPerfMode : 0u);
+                rep.bwVote[1][i] = YogaGpuBringup::bcmCmd(commit, true, 0u, arena.gpuBwKbps >= kAcvPerfModeBw ? kAcvPerfMode : 0u);
                 continue;
             }
-            uint64_t peak = uint64_t(kGpuBwKbps) * (rep.bcmWidthVcd[i] & 0xffffu) / busWidth[i];
+            uint64_t peak = uint64_t(arena.gpuBwKbps) * (rep.bcmWidthVcd[i] & 0xffffu) / busWidth[i];
             peak = peak * 1000u / rep.bcmUnit[i];
             const uint32_t vote = peak < 1u ? 1u : (peak > 0x3fffu ? 0x3fffu : uint32_t(peak));
             rep.bwVote[1][i] = YogaGpuBringup::bcmCmd(commit, true, vote, vote);
@@ -904,7 +907,7 @@ struct SurfaceGpuGmu {
         // HFI_H2F_MSG_TABLE, type HFI_TABLE_GPU_PERF: {count, stride 3: vote, dependency vote, kHz} for the GPU,
         // then {count, stride 2: vote, kHz} for the GMU.
         const uint32_t perf[16] = {0u, 1u, 2u, 3u, rep.gxVote[0], rep.depVote[0], 0u, rep.gxVote[1], rep.depVote[1],
-                                   kGpuFreqKhz, 2u, 2u, rep.cxVote[0], 0u, rep.cxVote[1], kGmuFreqKhz};
+                                   arena.gpuFreqKhz, 2u, 2u, rep.cxVote[0], 0u, rep.cxVote[1], kGmuFreqKhz};
         // a6xx_hfi_msg_bw_table without its header: 5 counts and masks, 6 + 2*6 CNOC words, 8 + 16*8 DDR words.
         // Boot 11 sent 158 words and the GMU answered error 3 (invalid parameter).
         uint32_t bw[159] = {};
