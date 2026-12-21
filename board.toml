@@ -61,6 +61,14 @@ include_dirs = ["device:dts"]
 # X1E has no Apple CTRR. XNU requires the explicit 32-bit capability at TUNABLES.
 kernel-ctrr-to-be-enabled = 0
 
+[adt.product.string]
+# The macOS 27.3 profile describes Mac17,11's panel (gamut Rec2020). With that, WindowServer makes its display destination the
+# 10-bit two-plane 'b3a8' surface (RGB10A8_2P_XR10), which the Metal translator cannot hold as a texture over two planes
+# (boot 18). An sRGB panel is what this board's firmware framebuffer is, and with it WindowServer is reported to present
+# 8-bit BGRA (the OPPO Pad Mini port on the same OS build and GPU generation sets this property for that reason:
+# github.com/nansi00/OPPO-Pad-Mini-macOS-Release, board/opd2515/board.toml). Not yet run on this device.
+"artwork-display-gamut" = "sRGB"
+
 [adt.defaults.u32]
 # No core sleep registration on Yoga.
 sleep-disabled = 1
