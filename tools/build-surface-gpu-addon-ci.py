@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Build the macOS 27.3 Metal plugin for the Adreno X2-45 and pack it as the boot payload's GPU addon.
+
+The inherited build (tools/build-yoga-gpu-addon-ci.py) produces UniXNU/NativeMetal V2, whose command emitter is
+written for the A7xx register layout and cannot drive an A8xx core. This script builds the framework's other
+macOS path instead, the one scripts/build-boot-runtime.py build_plugin('macos27') takes: the Metal frontend of
+drivers/AdrenoMetal over the pinned metal2vulkan runtime and Mesa Turnip with the Darwin kernel backend. The
+pinned Mesa already has the A8xx generation; this repository adds one device entry for the two-slice X2-45
+(patches/mesa/surface-x2-45.patch), registered in the tree's patch list so the framework's own patch
+validation covers it.
+
+Output: the NGPUADD2 addon (bundle below GPUBundles/, publish marker) and the base trust cache extended by one
+module with the bundle's code-directory hashes. Nothing here runs on a GPU.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+HERE = Path(__file__).resolve().parent
+DEVICE = HERE.parent
+X2_PATCH = 'patches/mesa/surface-x2-45.patch'
+
+_spec = importlib.util.spec_from_file_location('yoga_gpu_addon', HERE / 'build-yoga-gpu-addon-ci.py')
+yoga = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(yoga)
+run, checkout = yoga.run, yoga.checkout
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tree', required=True, type=Path, help='Resolved UniXNU tree directory')
+    parser.add_argument('--base-trust', required=True, type=Path, help='Verified 3-module 26C5035r trustcache')
+    parser.add_argument('--gpu-addon', required=True, type=Path, help='Output NGPUADD2 gpuaddon path')
+    parser.add_argument('--out-trust', required=True, type=Path, help='Output 4-module extended trustcache path')
+    args = parser.parse_args()
+
+    tree = args.tree.resolve()
+    if hashlib.sha256(args.base_trust.read_bytes()).hexdigest() != yoga.BASE_TRUST_SHA256:
+        raise SystemExit('Base 26C5035r TrustCache digest mismatch')
+    sys.path.insert(0, str(tree / 'scripts'))
+    from mesa_patch_identity import validate_recorded_patches
+
+    def script(name, *arguments, **kwargs):
+        run(sys.executable, tree / 'scripts' / name, *arguments, **kwargs)
+
+    # 1. The pinned translator, and the bridge manifest (patched source, fixtures) the framework writes first.
+    translator = json.loads((tree / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']
+    checkout(tree / '.cache/gpu-reference/metal2vulkan', translator)
+    script('build-adreno-metal-bridge.py', '--target', 'macos27', '--manifest-only')
+
+    # 2. Pinned Mesa with the framework's recorded patches plus the X2-45 device entry of this repository.
+    pins_path = tree / 'scripts/data/adreno-compiler-inputs.json'
+    pins = json.loads(pins_path.read_text())
+    (tree / X2_PATCH).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(DEVICE / X2_PATCH, tree / X2_PATCH)
+    if X2_PATCH not in pins['patches']:
+        pins['patches'].append(X2_PATCH)
+        pins_path.write_text(json.dumps(pins, indent=2) + '\n')
+    mesa = tree / '.cache/mesa-work'
+    if checkout(mesa, pins['mesa']):
+        for patch in pins['patches']:
+            run('git', '-C', mesa, 'apply', tree / patch)
+    validate_recorded_patches(tree, mesa, pins)
+    devices = (mesa / 'src/freedreno/common/freedreno_devices.py').read_text()
+    if 'chip_id=0x44060020' not in devices:
+        raise SystemExit('The X2-45 device entry is missing from the Mesa checkout')
+    venv = tree / '.cache/mesa-venv'
+    if not (venv / 'bin/python').is_file():
+        run(sys.executable, '-m', 'venv', venv)
+    run(venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', tree / 'scripts/requirements-adreno-compiler.txt')
+
+    # 3. Turnip for arm64e macOS 27 with the Darwin kernel backend, then the plugin (which builds the Rust bridge).
+    script('build-turnip-darwin.py', '--target', 'macos27')
+    script('build-adreno-metal-plugin.py', '--target', 'macos27', '--no-replay', '--reuse-bridge')
+    plugin = tree / 'build/adreno-metal-plugin-macos27'
+    bundle = plugin / 'NativeAdrenoMetal.bundle'
+    turnip = [p for p in bundle.rglob('libvulkan_freedreno.dylib')]
+    if not (bundle / 'Contents/MacOS/NativeAdrenoMetal').is_file() or len(turnip) != 1:
+        raise SystemExit(f'Unexpected plugin layout below {bundle}: turnip={turnip}')
+    manifest = bundle / 'Contents/Resources/gpu-build.json'
+    print('gpu-build.json:', manifest.read_text() if manifest.is_file() else 'missing', flush=True)
+    for path in sorted(p for p in bundle.rglob('*') if p.is_file()):
+        print(f'  {path.relative_to(plugin)}  {path.stat().st_size}', flush=True)
+
+    # 4. Addon and trust cache, as the inherited build packs them (no shader-cache application, no launch daemon).
+    args.gpu_addon.parent.mkdir(parents=True, exist_ok=True)
+    args.gpu_addon.unlink(missing_ok=True)
+    script('make-gpu-addon.py', '--publish', '--no-daemon', '--allow-no-shader-cache', '--prefix', 'GPUBundles',
+           str(args.gpu_addon), env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)))
+    hashes = yoga.extract_addon_cdhashes(args.gpu_addon)
+    args.out_trust.parent.mkdir(parents=True, exist_ok=True)
+    script('trust-append-module.py', str(args.base_trust), str(args.out_trust), *hashes)
+    extended = args.out_trust.read_bytes()
+    yoga.verify_trust_bundle(extended, expected_modules=4)
+    print(f'Surface Turnip GPU addon ready: {args.gpu_addon.stat().st_size} bytes, extended trustcache: '
+          f'{len(extended)} bytes ({len(hashes)} owner CDHashes), SHA256={hashlib.sha256(extended).hexdigest()}',
+          flush=True)
+
+
+if __name__ == '__main__':
+    main()

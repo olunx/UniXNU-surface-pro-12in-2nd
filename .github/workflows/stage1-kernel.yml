@@ -125,6 +125,30 @@ jobs:
           echo "YOGA_ROOT_POLICIES=$RUNNER_TEMP/yoga-root-policies" >> "$GITHUB_ENV"
           python3 ../UniXNU-surface-pro-12in-2nd/tools/prepare-usb-root-ci.py "$OUT_DIR/tree" "$RUNNER_TEMP"
 
+      # Surface: the Metal plugin for the Adreno X2-45 (Metal frontend over metal2vulkan and Mesa Turnip with the
+      # Darwin kernel backend). It needs only the assembled tree and the base trust cache, so it runs before the
+      # kernel build and a failure here shows up early.
+      - name: Restore Rust Cargo, metal2vulkan & Mesa Turnip cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/m2v-target
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/mesa-tu-macos27
+          key: surface-turnip-macos27-${{ hashFiles('UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py', 'UniXNU-surface-pro-12in-2nd/patches/mesa/*.patch') }}
+          restore-keys: |
+            surface-turnip-macos27-
+
+      - name: Build the macOS 27.3 Metal plugin (metal2vulkan + Turnip) GPU addon and extended TrustCache
+        run: |
+          set -euo pipefail
+          python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
+            --tree "$UNIXNU_OUT_DIR/tree" \
+            --base-trust "$RUNNER_TEMP/yoga.trustcache" \
+            --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
+            --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
+
       - name: Restore XNU object and fakeroot cache
         uses: actions/cache@v4
         with:
@@ -186,27 +210,6 @@ jobs:
           bash "$UNIXNU_OUT_DIR/tree/scripts/build-darwinboot.sh"
           ls -lh "$UNIXNU_OUT_DIR/package/Build/Out/AARCH64-RELEASE/UniXNU.efi" \
                  "$UNIXNU_OUT_DIR/tree/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi"
-
-      - name: Restore Rust Cargo, NativeMetal V2 & Mesa IR3 cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/native-metal-v2/target
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/mesa-tu-macos27
-          key: yoga-nativemetal-v2-macos27-${{ hashFiles('UniXNU-surface-pro-12in-2nd/tools/build-yoga-gpu-addon-ci.py') }}
-          restore-keys: |
-            yoga-nativemetal-v2-macos27-
-
-      - name: Build macOS 27.3 UniXNU/NativeMetal (NativeAdrenoMetalV2) GPU addon and extended TrustCache
-        run: |
-          set -euo pipefail
-          python3 UniXNU-surface-pro-12in-2nd/tools/build-yoga-gpu-addon-ci.py \
-            --tree "$UNIXNU_OUT_DIR/tree" \
-            --base-trust "$RUNNER_TEMP/yoga.trustcache" \
-            --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
-            --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
       - name: Seal and verify the USB root ESP archive
         run: |

@@ -131,6 +131,9 @@ kernel_args = [
   # minute after boot, and undoes its changes. 1 stops at the HFI control handshake (boot 10: hfi-ready);
   # 2 goes on through the HFI start messages and one GX power-on, then lets the GMU slumber.
   "surface-gpu-live=1",
+  # The Metal accelerator service and the plugin addon (tools/build-surface-gpu-addon-ci.py).
+  "gpu-metal=1",
+  "gpu-addon=1",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",
