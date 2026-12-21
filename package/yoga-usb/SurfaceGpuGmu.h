@@ -200,6 +200,151 @@ struct SurfaceGpuGmu {
     // CX_MISC byte offsets from 0x03d9e000
     static constexpr uint32_t kCxMiscTcmRet = 0x0e4u, kCxMiscSliceFinal = 0x21cu, kCxMiscSwFuse = 0x1000u;
 
+    // The register writes of mainline a8xx_gpu.c hw_init for the X2 family, in its order, up to and including
+    // the CP interrupt masks: everything before the microcode and ring addresses. Returns the value
+    // RB_GC_GMEM_PROTECT must be given again once the core has left secure mode. Device result: boot 13.
+    template <typename Wr, typename Rd>
+    static uint32_t hwInitRegs(Wr &&writeGpu, Rd &&readGpu) {
+        auto wr64 = [&](uint32_t dw, uint64_t v) {
+            writeGpu(dw, uint32_t(v & 0xffffffffu));
+            writeGpu(dw + 1u, uint32_t(v >> 32));
+        };
+        auto aperture = [&](uint32_t pipe) { writeGpu(kApertureHost, pipe << 12); };
+        aperture(kPipeNone);
+        writeGpu(kGbifHalt, 0u);
+        (void)readGpu(kGbifHalt);
+        writeGpu(kRbbmGbifHalt, 0u);
+        (void)readGpu(kRbbmGbifHalt);
+        writeGpu(kSecvidTsbCntl, 0u);
+        wr64(kSecvidTsbBase, 0u);
+        writeGpu(kSecvidTsbSize, 0u);
+        writeGpu(kPerfctrGpuBusyMasked, 0xffffffffu);
+        wr64(kCcheGmemRangeMin, 0x04000000u);
+        wr64(kHlsqGmemRangeMin, 0x04000000u);
+        wr64(kUcheTrap, kUcheTrapBase);
+        wr64(kUcheWriteThru, kUcheTrapBase);
+        wr64(kCcheTrap, kUcheTrapBase);
+        wr64(kCcheWriteThru, kUcheTrapBase);
+        writeGpu(kPerfctrCntl, 1u);
+        writeGpu(kSlicePerfctrCntl, 1u);
+        writeGpu(kPowerCounterSelect1, 4u);
+        writeGpu(kCpPerfctrCpSel0, 1u);
+        // a8xx_set_ubwc_config with highest bank bit 16, UBWC 5, both swizzle levels on. These are the
+        // values of the Adreno 830 port; they are not read from this board and only matter for UBWC surfaces.
+        aperture(kPipeBv);
+        writeGpu(kGrasNcMode, 3u << 5);
+        aperture(kPipeBr);
+        writeGpu(kGrasNcMode, 3u << 5);
+        writeGpu(kRbCcuNcMode, 3u << 1);
+        writeGpu(kRbCmpNcMode, 0x00020006u);
+        aperture(kPipeNone);
+        writeGpu(kSpNcMode, (2u << 4) | (3u << 1));
+        writeGpu(kTpl1NcMode, 3u << 1);
+        static constexpr uint32_t kBicubic[20] = {
+            0x00000000u, 0x3fe05ff4u, 0x3fa0ebeeu, 0x3f5193edu, 0x3f0243f0u, 0x00000000u, 0x3fd093e8u,
+            0x3f4133dcu, 0x3ea1dfdbu, 0x3e0283e0u, 0x0000ac2bu, 0x0000f01du, 0x00114412u, 0x0021980au,
+            0x0051ec05u, 0x0000380eu, 0x3ff09001u, 0x3fc10bfau, 0x3f9193f7u, 0x3f7227f7u};
+        for (unsigned i = 0; i < 20u; ++i) writeGpu(kTpl1Bicubic + i, kBicubic[i]);
+        writeGpu(kUcheClientPf, (1u << 7) | 1u);
+        uint32_t gmemProtect = 0;
+        for (uint32_t pipe = kPipeNone; pipe <= kPipeLast; ++pipe) {
+            if (pipe == kPipeLpac) continue;
+            aperture(pipe);
+            for (const auto &r : kSurfaceGpuX2Nonctxt) {
+                if (!(r.pipes & (1u << pipe))) continue;
+                if (r.reg == kRbGmemProtect) gmemProtect = r.value;
+                writeGpu(r.reg, r.value);
+            }
+        }
+        aperture(kPipeNone);
+        writeGpu(kHangIntCntl, (1u << 30) | 0x00cfffffu);
+        writeGpu(kSliceHangIntCntl, 1u << 30);
+        writeGpu(kAoCxBusyMask, 0xff000000u);
+        writeGpu(kPowerCounterSelect0, (readGpu(kPowerCounterSelect0) & ~0xffu) | (1u << 5));
+        writeGpu(kPowerCounterEnable, 1u);
+        // a8xx_set_cp_protect
+        constexpr uint32_t protectCntl = 0xffff0000u | (1u << 3) | (1u << 1) | (1u << 0);
+        aperture(kPipeBr);
+        writeGpu(kCpProtectCntlPipe, protectCntl);
+        aperture(kPipeBv);
+        writeGpu(kCpProtectCntlPipe, protectCntl);
+        aperture(kPipeNone);
+        constexpr unsigned protectCount = sizeof(kSurfaceGpuX2Protect) / sizeof(kSurfaceGpuX2Protect[0]);
+        for (unsigned i = 0; i < protectCount; ++i) writeGpu(kCpProtectGlobal + i, kSurfaceGpuX2Protect[i]);
+        aperture(kPipeBr);
+        writeGpu(kCpProtectPipe + 15u, kSurfaceGpuX2Protect[protectCount - 1u]);
+        aperture(kPipeBv);
+        writeGpu(kCpProtectPipe + 15u, kSurfaceGpuX2Protect[protectCount - 1u]);
+        aperture(kPipeNone);
+        aperture(kPipeBr);
+        writeGpu(kRbGmemSaveRestore, 1u);
+        for (uint32_t pipe = kPipeBr; pipe <= kPipeLast; ++pipe) {
+            if (pipe == kPipeLpac) continue;
+            aperture(pipe);
+            writeGpu(kCpAprivCntlPipe, pipe == kPipeBr ? 0x6fu : 0x0fu);
+            writeGpu(kCpIntMaskPipe, 0x07e83f7fu);
+            writeGpu(kCpHwFaultMaskPipe, 0x0000077fu);
+        }
+        aperture(kPipeNone);
+        writeGpu(kCpIntMaskGlobal, 0x007f007fu);
+        return gmemProtect;
+    }
+
+    // a8xx_set_hwcg(gpu, true) for the x285 family (gmu_cgc_mode is 0 in its catalog entries). False when the
+    // P2S transfer did not report done within 10 ms; the global clock control is then left at 1 as Linux leaves it.
+    static constexpr uint32_t kRbbmCgc0Pc = 0x0010bu, kRbbmClockCntlGlobal = 0x0009au, kRbbmCgcLoadCmd = 0x0009bu;
+    static constexpr uint32_t kRbbmCgcP2sTrig = 0x0009cu, kRbbmCgcP2sStatus = 0x0009fu;
+    static constexpr uint32_t kAoCgcMode = 0x23b09u, kAoCgcDelay = 0x23b0au, kAoCgcHyst = 0x23b0bu;
+    template <typename Wr, typename Rd, typename DelayUs>
+    static bool enableHwcg(Wr &&writeGpu, Rd &&readGpu, DelayUs &&delayUs, uint32_t &statusOut) {
+        writeGpu(kRbbmCgc0Pc, 0x00000702u);
+        writeGpu(kAoCgcMode, 0u);
+        writeGpu(kAoCgcDelay, 0x00110111u);
+        writeGpu(kAoCgcHyst, 0x00055555u);
+        writeGpu(kRbbmClockCntlGlobal, 1u);
+        writeGpu(kRbbmCgcLoadCmd, 1u);
+        writeGpu(kRbbmCgcP2sTrig, 1u);
+        for (unsigned t = 0; t < 100u; ++t) {
+            statusOut = readGpu(kRbbmCgcP2sStatus);
+            if (statusOut & 1u) {
+                writeGpu(kRbbmClockCntlGlobal, 0u);
+                return true;
+            }
+            delayUs(100u);
+        }
+        return false;
+    }
+
+    // a8xx_patch_pwrup_reglist: the current values of the IFPC and power-up registers and, per pipe, of the
+    // dynamic ones. dynamic gets {pipe << 12, register, value} triplets; returns their count.
+    static constexpr unsigned kIfpcCount = sizeof(kSurfaceGpuX2Ifpc) / sizeof(kSurfaceGpuX2Ifpc[0]);
+    static constexpr unsigned kPwrupCount = sizeof(kSurfaceGpuX2Pwrup) / sizeof(kSurfaceGpuX2Pwrup[0]);
+    // Every row can name up to the seven pipes BR..DDE_BV (the CP mask rows name six of them).
+    static constexpr unsigned kDynMax = 7u * sizeof(kSurfaceGpuX2Dyn) / sizeof(kSurfaceGpuX2Dyn[0]);
+    template <typename Wr, typename Rd>
+    static unsigned readPwrupValues(Wr &&writeGpu, Rd &&readGpu, uint32_t *ifpc, uint32_t *pwrup, uint32_t *dynamic) {
+        writeGpu(kApertureHost, 0u);
+        for (unsigned i = 0; i < kIfpcCount; ++i) ifpc[i] = readGpu(kSurfaceGpuX2Ifpc[i]);
+        for (unsigned i = 0; i < kPwrupCount; ++i) pwrup[i] = readGpu(kSurfaceGpuX2Pwrup[i]);
+        unsigned count = 0;
+        for (uint32_t pipe = kPipeBr; pipe <= kPipeLast; ++pipe) {
+            bool selected = false;
+            for (const auto &r : kSurfaceGpuX2Dyn) {
+                if (!(r.pipes & (1u << pipe)) || count >= kDynMax) continue;
+                if (!selected) {
+                    writeGpu(kApertureHost, pipe << 12);
+                    selected = true;
+                }
+                dynamic[3u * count] = pipe << 12;
+                dynamic[3u * count + 1u] = r.reg;
+                dynamic[3u * count + 2u] = readGpu(r.reg);
+                ++count;
+            }
+        }
+        writeGpu(kApertureHost, 0u);
+        return count;
+    }
+
     template <typename RdCc, typename WrCc, typename RdGpu, typename WrGpu, typename RdSmmu, typename WrSmmu,
               typename RdGcc, typename WrGcc, typename RdCxMisc, typename RdCmdDb,
               typename IcachePagePa, typename CleanVa, typename DelayUs, typename Stage>
@@ -216,7 +361,7 @@ struct SurfaceGpuGmu {
             rep.phase = "bad-arena";
             return;
         }
-        if (mode >= 3u && (!arena.gpuTablesVa || arena.gpuTablesBytes < 0x8000u || !arena.gpuMemVa ||
+        if (mode == 3u && (!arena.gpuTablesVa || arena.gpuTablesBytes < 0x8000u || !arena.gpuMemVa ||
                            arena.gpuMemBytes < kGpuMemBytes || !sqe || sqeLen <= 4u || sqeLen - 4u > 0x20000u ||
                            !aqe || aqeLen <= 4u || aqeLen - 4u > 0x8000u)) {
             rep.phase = "bad-gpu-arena";
@@ -812,13 +957,20 @@ struct SurfaceGpuGmu {
         rep.gxOn = (rep.gxPwrStatus & 3u) == 0u;
         if (rep.gxOn) rep.rbbmStatus = readGpu(kRbbmStatus);
 
+        // Mode 4: the caller is a driver that keeps the core. GPU_SET stays requested, so the GMU keeps the GX
+        // domain on; the GMU, its SMMU context and the clock bits are left as they are.
+        if (mode == 4u && rep.gxOn && rep.faultCount == faultsBeforeTables) {
+            rep.phase = "gx-held";
+            return;
+        }
+
         // Steps 10-14 (mode 3): with the GX domain held on, give the GPU its own SMMU context, program the
         // registers of a8xx_gpu.c hw_init with the X2 tables, start the command processor on the public
         // gen80100 SQE and AQE microcode, send CP_ME_INIT, leave secure mode the way Linux does on a board
         // without a zap shader, and have the CP write one word to memory. Interrupts stay masked (nothing here
         // takes them) and hardware clock gating is left off; both differ from Linux and are noted in the record.
         bool gpuStarted = false;
-        if (mode >= 3u && rep.gxOn) {
+        if (mode == 3u && rep.gxOn) {
             setStep(10u);
             stage("gpu smmu");
             rep.gpuPhase = "gpu-smmu";
@@ -893,85 +1045,11 @@ struct SurfaceGpuGmu {
                 auto aperture = [&](uint32_t pipe) { writeGpu(kApertureHost, pipe << 12); };
                 rep.rbbmBefore = readGpu(kRbbmStatus);
                 rep.int0Before = readGpu(kRbbmInt0Status);
-                aperture(kPipeNone);
-                writeGpu(kGbifHalt, 0u);
-                (void)readGpu(kGbifHalt);
-                writeGpu(kRbbmGbifHalt, 0u);
-                (void)readGpu(kRbbmGbifHalt);
-                writeGpu(kSecvidTsbCntl, 0u);
-                wr64(kSecvidTsbBase, 0u);
-                writeGpu(kSecvidTsbSize, 0u);
-                writeGpu(kPerfctrGpuBusyMasked, 0xffffffffu);
-                wr64(kCcheGmemRangeMin, 0x04000000u);
-                wr64(kHlsqGmemRangeMin, 0x04000000u);
-                wr64(kUcheTrap, kUcheTrapBase);
-                wr64(kUcheWriteThru, kUcheTrapBase);
-                wr64(kCcheTrap, kUcheTrapBase);
-                wr64(kCcheWriteThru, kUcheTrapBase);
-                writeGpu(kPerfctrCntl, 1u);
-                writeGpu(kSlicePerfctrCntl, 1u);
-                writeGpu(kPowerCounterSelect1, 4u);
-                writeGpu(kCpPerfctrCpSel0, 1u);
-                // a8xx_set_ubwc_config with highest bank bit 16, UBWC 5, both swizzle levels on. These are the
-                // values of the Adreno 830 port; they are not read from this board and only matter for UBWC surfaces.
-                aperture(kPipeBv);
-                writeGpu(kGrasNcMode, 3u << 5);
+                const uint32_t gmemProtect = hwInitRegs(writeGpu, readGpu);
                 aperture(kPipeBr);
-                writeGpu(kGrasNcMode, 3u << 5);
-                writeGpu(kRbCcuNcMode, 3u << 1);
-                writeGpu(kRbCmpNcMode, 0x00020006u);
-                aperture(kPipeNone);
-                writeGpu(kSpNcMode, (2u << 4) | (3u << 1));
-                writeGpu(kTpl1NcMode, 3u << 1);
-                static constexpr uint32_t kBicubic[20] = {
-                    0x00000000u, 0x3fe05ff4u, 0x3fa0ebeeu, 0x3f5193edu, 0x3f0243f0u, 0x00000000u, 0x3fd093e8u,
-                    0x3f4133dcu, 0x3ea1dfdbu, 0x3e0283e0u, 0x0000ac2bu, 0x0000f01du, 0x00114412u, 0x0021980au,
-                    0x0051ec05u, 0x0000380eu, 0x3ff09001u, 0x3fc10bfau, 0x3f9193f7u, 0x3f7227f7u};
-                for (unsigned i = 0; i < 20u; ++i) writeGpu(kTpl1Bicubic + i, kBicubic[i]);
-                writeGpu(kUcheClientPf, (1u << 7) | 1u);
-                uint32_t gmemProtect = 0;
-                for (uint32_t pipe = kPipeNone; pipe <= kPipeLast; ++pipe) {
-                    if (pipe == kPipeLpac) continue;
-                    aperture(pipe);
-                    for (const auto &r : kSurfaceGpuX2Nonctxt) {
-                        if (!(r.pipes & (1u << pipe))) continue;
-                        if (r.reg == kRbGmemProtect) gmemProtect = r.value;
-                        writeGpu(r.reg, r.value);
-                    }
-                }
-                aperture(kPipeNone);
-                writeGpu(kHangIntCntl, (1u << 30) | 0x00cfffffu);
-                writeGpu(kSliceHangIntCntl, 1u << 30);
-                writeGpu(kAoCxBusyMask, 0xff000000u);
-                writeGpu(kPowerCounterSelect0, (readGpu(kPowerCounterSelect0) & ~0xffu) | (1u << 5));
-                writeGpu(kPowerCounterEnable, 1u);
-                // a8xx_set_cp_protect
-                constexpr uint32_t protectCntl = 0xffff0000u | (1u << 3) | (1u << 1) | (1u << 0);
-                aperture(kPipeBr);
-                writeGpu(kCpProtectCntlPipe, protectCntl);
-                aperture(kPipeBv);
-                writeGpu(kCpProtectCntlPipe, protectCntl);
-                aperture(kPipeNone);
-                constexpr unsigned protectCount = sizeof(kSurfaceGpuX2Protect) / sizeof(kSurfaceGpuX2Protect[0]);
-                for (unsigned i = 0; i < protectCount; ++i) writeGpu(kCpProtectGlobal + i, kSurfaceGpuX2Protect[i]);
-                aperture(kPipeBr);
-                writeGpu(kCpProtectPipe + 15u, kSurfaceGpuX2Protect[protectCount - 1u]);
                 rep.protectCntlRb = readGpu(kCpProtectCntlPipe);
-                aperture(kPipeBv);
-                writeGpu(kCpProtectPipe + 15u, kSurfaceGpuX2Protect[protectCount - 1u]);
                 aperture(kPipeNone);
                 rep.protect0Rb = readGpu(kCpProtectGlobal);
-                aperture(kPipeBr);
-                writeGpu(kRbGmemSaveRestore, 1u);
-                for (uint32_t pipe = kPipeBr; pipe <= kPipeLast; ++pipe) {
-                    if (pipe == kPipeLpac) continue;
-                    aperture(pipe);
-                    writeGpu(kCpAprivCntlPipe, pipe == kPipeBr ? 0x6fu : 0x0fu);
-                    writeGpu(kCpIntMaskPipe, 0x07e83f7fu);
-                    writeGpu(kCpHwFaultMaskPipe, 0x0000077fu);
-                }
-                aperture(kPipeNone);
-                writeGpu(kCpIntMaskGlobal, 0x007f007fu);
                 writeGpu(kRbbmInt0Mask, 0u);   // Linux writes A8XX_INT_MASK here; no handler is attached in this test
                 wr64(kCpSqeInstrBase, kGpuSqeVa);
                 wr64(kCpAqeInstrBase0, kGpuAqeVa);

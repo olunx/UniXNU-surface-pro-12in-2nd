@@ -47,6 +47,17 @@ extern "C" const uint8_t *yoga_gen70500_sqe_fw(uint32_t *len)
     if (len) *len = kYogaGen70500SqeFwLen;
     return kYogaGen70500SqeFw;
 }
+// Surface: the Adreno X2 images (0 GMU, 1 SQE, 2 AQE) for the driver glue, which is a separate object; the
+// arrays stay in this one so that the kernel carries one copy.
+extern "C" const uint8_t *surface_gen80100_fw(unsigned which, uint32_t *len);
+extern "C" const uint8_t *surface_gen80100_fw(unsigned which, uint32_t *len)
+{
+    const uint8_t *fw = which == 0u ? kSurfaceGen80100GmuFw : which == 1u ? kSurfaceGen80100SqeFw
+                      : which == 2u ? kSurfaceGen80100AqeFw : nullptr;
+    if (len) *len = which == 0u ? kSurfaceGen80100GmuFwLen : which == 1u ? kSurfaceGen80100SqeFwLen
+                  : which == 2u ? kSurfaceGen80100AqeFwLen : 0u;
+    return fw;
+}
 
 // Observe live GPU/Metal state when active, or passive CX rail status otherwise.
 extern "C" void yoga_gpu_power_report(void);

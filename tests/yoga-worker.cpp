@@ -14,6 +14,9 @@ static unsigned surfaceProbes;
 void surface_gpu_probe() { ++surfaceProbes; }
 static unsigned surfaceGmuBoots;
 void surface_gpu_gmu_boot() { ++surfaceGmuBoots; }
+static unsigned surfaceLiveBringups;
+bool surface_gpu_live_bringup() { ++surfaceLiveBringups; return false; }
+void surface_gpu_live_report() {}
 volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram_block_failures;
 volatile uint64_t ml_cpu_up_processors = 4095;
 volatile uint32_t armcpu_core_timer[12], armcpu_core_sgi[12], armcpu_cpu_init_completed;
@@ -85,7 +88,7 @@ int main(int argc, char **argv) {
     try { sampler(nullptr, 0); } catch (Finished &) {}
     assert(ticks == 241 && !collecting && maps == 0 && reads == 0);
     assert(displayReports == 34 && powerReports == 11 && pulses == 1);
-    assert(surfaceProbes == 1 && surfaceGmuBoots == 1);
+    assert(surfaceProbes == 1 && surfaceGmuBoots == 1 && surfaceLiveBringups == 1);
     assert(queued == 145 && tries == 0 && syncs == 290);
     assert(!yogaUsbLogLock(false) && tries == 1);
     assert(claimBus() && !yoga_bootlog_panic());

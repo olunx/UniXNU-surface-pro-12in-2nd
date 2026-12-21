@@ -37,6 +37,7 @@
 #include "NativeAdrenoUserClient.h"
 
 #include "YogaGpuBringup.h"
+#include "SurfaceGpuGmu.h"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -48,6 +49,11 @@ extern const uint8_t *yoga_gen70500_sqe_fw(uint32_t *len);
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern void ml_io_unmap(vm_offset_t addr, vm_size_t size);
 extern bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *outBytes);
+// Surface: the gen80100 images of the generated firmware header (0 GMU, 1 SQE, 2 AQE), kept in one object.
+extern const uint8_t *surface_gen80100_fw(unsigned which, uint32_t *len);
+extern IOReturn NativeAdrenoGpuContextBringupGen8(volatile uint8_t *smmu, size_t bytes, unsigned bank, unsigned asid,
+                                                  unsigned slot0, unsigned sid0, unsigned slot1, unsigned sid1,
+                                                  void (*progress)(uint32_t), NativeAdrenoGmuContextReport *report);
 
 // Defined here so NativeAdrenoService.cpp (SM8550-specific) is not needed.
 volatile uint64_t native_adreno_fence_phys = 0;
@@ -216,6 +222,8 @@ uint64_t readParEl1(const volatile void *va) {
 }
 
 // Persistent live GPU state (must outlive bringup for the lifetime of the kernel).
+// Set by the Surface bring-up: the shared helpers below then use the A8xx register addresses (a6xx.xml).
+bool gSurface = false;
 bool gAttempted = false;
 bool gLiveActive = false;
 bool gPublished = false;
@@ -330,13 +338,19 @@ uint32_t gGpuIrqAttachSt = 0xdead;
 uint32_t gGpuIrqReadback = 0;
 uint64_t gGpuIrqRouter = ~0ull;
 
+constexpr uint32_t kA8xxRbbmStatus = 0x0012u, kA8xxRbbmInt0Status = 0x006au, kA8xxRbbmIntClear = 0x0061u;
+constexpr uint32_t kA8xxRbbmInt0Mask = 0x0062u, kA8xxCpIntStatusGlobal = 0x08b5u;
+
+uint32_t regRbbmStatus() { return gSurface ? kA8xxRbbmStatus : uint32_t(A740_RBBM_STATUS); }
+uint32_t regInt0Status() { return gSurface ? kA8xxRbbmInt0Status : uint32_t(A740_RBBM_INT_0_STATUS); }
+
 void yogaGpuIrq(void *) {
-    const uint32_t status = gpuRd(A740_RBBM_INT_0_STATUS);
-    if (status) gpuWr(A740_RBBM_INT_CLEAR_CMD, status);
+    const uint32_t status = gpuRd(regInt0Status());
+    if (status) gpuWr(gSurface ? kA8xxRbbmIntClear : uint32_t(A740_RBBM_INT_CLEAR_CMD), status);
     gGpuIrqSeen = gGpuIrqSeen | status;
     gGpuIrqCount = gGpuIrqCount + 1u;
     gGpuIrqEmpty = status ? 0u : (gGpuIrqEmpty + 1u);
-    if (gGpuIrqEmpty > 100000u) gpuWr(A740_RBBM_INT_0_MASK, 0u);
+    if (gGpuIrqEmpty > 100000u) gpuWr(gSurface ? kA8xxRbbmInt0Mask : uint32_t(A740_RBBM_INT_0_MASK), 0u);
     native_adreno_gpu_interrupt(status);
     thread_wakeup(event_t(&gGpuIrqCount));
 }
@@ -1022,7 +1036,14 @@ void runPublishedSelfTest(IOService *svc) {
             got[0] = tw[0];
             got[1] = tw[1];
             got[2] = tw[2];
-            if (st) {
+            if (st && gSurface) {
+                uint32_t stall[NativeAdrenoRingStallWords] = {};
+                const IOReturn stallSt = gRing.stallState(stall);
+                IOLog("Surface GPU selftest stall: st=%x rbbm=%x/%x int0=%x br_hwf=%x br_pipe=%x r=%x w=%x ib1=%x:%x rem=%x sw=%u/%u/%u\n",
+                      unsigned(stallSt), stall[0], stall[1], stall[4], stall[5], stall[6], stall[8], stall[9],
+                      stall[11], stall[10], stall[12], native_adreno_table_switches[0],
+                      native_adreno_table_switches[1], native_adreno_table_switches[2]);
+            } else if (st) {
                 gpuWr(A740_CP_SQE_STAT_ADDR, 0u);
                 const uint32_t sqePc = gpuRd(A740_CP_SQE_STAT_DATA);
                 gpuWr(A740_CP_SQE_STAT_ADDR, 1u);
@@ -1148,12 +1169,12 @@ extern "C" void yoga_gpu_live_status_report(void) {
           unsigned(haveFences), submitted, retired,
           d.opens, opened, closed, d.name_reads, d.name_reader[0] ? d.name_reader : "-",
           d.marks_total, d.starter[0][0] ? d.starter[0] : "-",
-          gpuRd(A740_RBBM_STATUS), cb0Fsr(), gRestartCount);
+          gpuRd(regRbbmStatus()), cb0Fsr(), gRestartCount);
     if (d.report[0] || d.report2[0]) {
         IOLog("Yoga Metal diag: r1='%.63s' r2='%.63s'\n", d.report, d.report2);
     }
     IOLog("Yoga GPU irq: st=%x rb=%x cnt=%u seen=%x rbbm_int=%x\n",
-          gGpuIrqAttachSt, gGpuIrqReadback, gGpuIrqCount, gGpuIrqSeen, gpuRd(A740_RBBM_INT_0_STATUS));
+          gGpuIrqAttachSt, gGpuIrqReadback, gGpuIrqCount, gGpuIrqSeen, gpuRd(regInt0Status()));
     char mbuf[220];
     mbuf[0] = '\0';
     int mpos = 0;
@@ -1524,4 +1545,417 @@ extern "C" bool yoga_gpu_live_bringup(void) {
               gMetalStage, unsigned(gMetalKext), unsigned(gMetalStatus), gMetalRegistered);
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Surface Pro 12-inch 2nd Edition: Adreno X2-45 (A8xx generation 2) on the generation-8 backend of the driver
+// (patches/adreno740/0001-gen8-backend.patch). The GMU is started by SurfaceGpuGmu (mode 4, proven by boots
+// 10-12) and left running; the core is initialised with the register sequence boot 13 proved, then handed to
+// the driver's ring, CP init, interrupt, submit and publish objects in the order the X1E path above uses.
+// ---------------------------------------------------------------------------------------------------------
+namespace {
+
+constexpr uint32_t kSurfaceCcSize = 0x0000a000u;
+constexpr uint32_t kSurfaceGmuWindow = 0x00037000u;   // gmu@3d37000 in glymur.dtsi, relative to the GPU base
+
+LiveDmaBuf gSurfaceGmuDebug;
+IOMemoryMap *gSurfaceGccMap = nullptr;
+IOMemoryMap *gSurfaceCxMap = nullptr;
+SurfaceGmuReport gSurfaceGmuRep;
+uint32_t gSurfaceGmemProtect = 0;
+uint32_t gSurfaceStage = 0;        // last stage reached, for the periodic report
+uint32_t gSurfaceRestartAsks = 0;
+
+// Adreno X2-45: Linux a8xx_catalog.c entry 0x44060000 (three slices at most, 15.75 MiB GMEM) with the two
+// slices this unit has enabled (CX_MISC_SLICE_ENABLE_FINAL = 3): chip id bits 7:4 carry the slice count and
+// GMEM is two thirds, as a8xx_gpu_get_slice_info computes them. UBWC fields as programmed by hwInitRegs.
+NativeAdrenoAbiDeviceInfo gSurfaceDeviceInfo = {
+    0x44060020u,
+    0x00a80000u,
+    0x04000000ull,
+    0x1fffffffff000ull,
+    GpuClientVaStart,
+    0,
+    16u,
+    6u,
+    1u,
+    5u,
+    NativeAdrenoDeviceClientIova,
+    0u,
+};
+
+void surfaceStage(uint32_t n, const char *name) {
+    gSurfaceStage = n;
+    IOLog("Surface GPU live: stage %u %s\n", n, name);
+}
+
+int surfaceGmuTimerRead(void *, uint32_t reg, uint32_t *val) {
+    // NativeAdrenoTimer's A8xx GMU offsets are byte offsets from the GMU register window.
+    if (!gGpu || !val || (reg & 3u) || (kSurfaceGmuWindow + reg + 4u) > kGpuSize) return 1;
+    uint64_t esr = 0;
+    return yoga_safe_mmio_rd32(gGpu + (kSurfaceGmuWindow + reg) / 4u, val, &esr) ? 0 : 1;
+}
+
+// Recovery after a hang is not implemented for this board yet: refuse, so the driver stops instead of
+// resetting the core with the X1E sequence.
+IOReturn surfaceGpuRestart(void *, NativeAdrenoRing *, uint32_t) {
+    ++gSurfaceRestartAsks;
+    return kIOReturnUnsupported;
+}
+
+bool surfaceLiveBringup() {
+    native_adreno_vm_now_us = vmNowUs;
+
+    surfaceStage(1u, "map");
+    gCcMap = mapRange(kGpuccBase, kSurfaceCcSize, kIOMapInhibitCache, 0);
+    gSmmuMap = mapRange(kSmmuBase, kSmmuSize, kIOMapInhibitCache, 0);
+    gGpuMap = mapRange(kGpuBase, kGpuSize, kIOMapInhibitCache, 0);
+    gSurfaceGccMap = mapRange(0x00171000u, 0x1000u, kIOMapInhibitCache, 0);
+    gSurfaceCxMap = mapRange(0x03d9e000u, 0x2000u, kIOMapInhibitCache, kIOMapReadOnly);
+    auto *cmdDbMap = mapRange(kCmdDbBase, kCmdDbSize, kIOMapWriteCombineCache, kIOMapReadOnly);
+    const bool dmaOk = gCcMap && gSmmuMap && gGpuMap && gSurfaceGccMap && gSurfaceCxMap && cmdDbMap &&
+                       gCb1Pt.alloc(128u * 1024u, true) && gGmuMisc.alloc(64u * 1024u, true) &&
+                       gSurfaceGmuDebug.alloc(SurfaceGpuGmu::kDebugSize, true) &&
+                       gIcache.alloc(SurfaceGpuGmu::kIcacheSize, false);
+    if (!dmaOk) {
+        IOLog("Surface GPU live: alloc/map failed cc=%u smmu=%u gpu=%u gcc=%u cx=%u cmddb=%u\n",
+              unsigned(gCcMap != nullptr), unsigned(gSmmuMap != nullptr), unsigned(gGpuMap != nullptr),
+              unsigned(gSurfaceGccMap != nullptr), unsigned(gSurfaceCxMap != nullptr), unsigned(cmdDbMap != nullptr));
+        if (cmdDbMap) cmdDbMap->release();
+        return false;
+    }
+    gCc = reinterpret_cast<volatile uint32_t *>(gCcMap->getVirtualAddress());
+    gSmmu = reinterpret_cast<volatile uint32_t *>(gSmmuMap->getVirtualAddress());
+    gGpu = reinterpret_cast<volatile uint32_t *>(gGpuMap->getVirtualAddress());
+    auto *gcc = reinterpret_cast<volatile uint32_t *>(gSurfaceGccMap->getVirtualAddress());
+    auto *cx = reinterpret_cast<volatile const uint32_t *>(gSurfaceCxMap->getVirtualAddress());
+    auto *cmdDb = reinterpret_cast<volatile const uint32_t *>(cmdDbMap->getVirtualAddress());
+
+    // Stage 2: GMU cold boot, HFI start and GX power-on, left running (SurfaceGpuGmu mode 4).
+    surfaceStage(2u, "gmu");
+    SurfaceGmuArena arena = {};
+    arena.cb1TablesVa = gCb1Pt.va;
+    arena.cb1TablesPa = gCb1Pt.pa;
+    arena.cb1TablesBytes = gCb1Pt.bytes;
+    arena.miscVa = gGmuMisc.va;
+    arena.miscPa = gGmuMisc.pa;
+    arena.debugVa = gSurfaceGmuDebug.va;
+    arena.debugPa = gSurfaceGmuDebug.pa;
+    arena.icacheVa = gIcache.va;
+    arena.icacheBytes = gIcache.bytes;
+    uint32_t gmuLen = 0, sqeLen = 0, aqeLen = 0;
+    const uint8_t *gmuFw = surface_gen80100_fw(0u, &gmuLen);
+    const uint8_t *sqeFw = surface_gen80100_fw(1u, &sqeLen);
+    const uint8_t *aqeFw = surface_gen80100_fw(2u, &aqeLen);
+    SurfaceGmuReport &rep = gSurfaceGmuRep;
+    SurfaceGpuGmu::run(
+        4u, arena, gmuFw, gmuLen, sqeFw, sqeLen, aqeFw, aqeLen,
+        [](uint32_t off, uint32_t &v, uint64_t &esr) {
+            if (off >= kSurfaceCcSize) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(gCc + off / 4u, &v, &esr);
+        },
+        [](uint32_t off, uint32_t v, uint64_t &esr) {
+            if (off >= kSurfaceCcSize) { esr = 0; return false; }
+            return yoga_safe_mmio_wr32(gCc + off / 4u, v, &esr);
+        },
+        [](uint32_t dw, uint32_t &v, uint64_t &esr) {
+            if ((dw * 4u) >= kGpuSize) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(gGpu + dw, &v, &esr);
+        },
+        [](uint32_t dw, uint32_t v, uint64_t &esr) {
+            if ((dw * 4u) >= kGpuSize) { esr = 0; return false; }
+            return yoga_safe_mmio_wr32(gGpu + dw, v, &esr);
+        },
+        [](uint32_t off, uint32_t &v, uint64_t &esr) {
+            if (off >= kSmmuSize) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(gSmmu + off / 4u, &v, &esr);
+        },
+        [](uint32_t off, uint32_t v, uint64_t &esr) {
+            if (off >= kSmmuSize) { esr = 0; return false; }
+            return yoga_safe_mmio_wr32(gSmmu + off / 4u, v, &esr);
+        },
+        [gcc](uint32_t off, uint32_t &v, uint64_t &esr) {
+            if (off >= 0x1000u) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(gcc + off / 4u, &v, &esr);
+        },
+        [gcc](uint32_t off, uint32_t v, uint64_t &esr) {
+            if (off != 0x10u) { esr = 0; return false; }
+            return yoga_safe_mmio_wr32(gcc + off / 4u, v, &esr);
+        },
+        [cx](uint32_t off, uint32_t &v, uint64_t &esr) {
+            if (off >= 0x2000u) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(cx + off / 4u, &v, &esr);
+        },
+        [cmdDb](uint32_t off, uint32_t &v, uint64_t &esr) {
+            if (off >= kCmdDbSize) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(cmdDb + off / 4u, &v, &esr);
+        },
+        [](uint32_t off) { return gIcache.pagePa(off); },
+        [](const void *va, size_t len) { cleanVa(va, len); },
+        [](unsigned us) { IODelay(us); },
+        [](const char *) {},
+        rep);
+    cmdDbMap->release();
+    cmdDbMap = nullptr;
+    IOLog("Surface GPU live GMU: phase=%s step=%u faults=%u ver=%x init=%x/%u hfi=%x err=%d oob=%x pwr=%x gx=%u rbbm=%x slices=%x\n",
+          rep.phase, rep.lastStep, rep.faultCount, rep.coreFwVer, rep.fwInitResult, rep.fwInitPolls, rep.hfiStepMask,
+          rep.hfiLastErr, rep.oobG2h, rep.gxPwrStatus, unsigned(rep.gxOn), rep.rbbmStatus, rep.sliceMask);
+    for (unsigned i = 0; i < rep.faultCount && i < 6u; ++i) {
+        IOLog("Surface GPU live GMU FAULT[%u]: step=%u region=%u off=0x%x %s esr=0x%llx\n", i, unsigned(rep.faults[i].step),
+              unsigned(rep.faults[i].region), rep.faults[i].off, rep.faults[i].isWrite ? "WR" : "RD",
+              static_cast<unsigned long long>(rep.faults[i].esr));
+    }
+    if (strcmp(rep.phase, "gx-held") != 0 || rep.faultCount != 0u) return false;
+
+    // Stage 3: the driver's SMMU context 0 (bank 0, ASID 2, stream ids 0 and 1) and its six kernel buffers.
+    surfaceStage(3u, "smmu context");
+    unsigned wantOwnedCoherent = 1u;
+    PE_parse_boot_argn("gpu-owned-coherent", &wantOwnedCoherent, sizeof(wantOwnedCoherent));
+    native_adreno_owned_coherent = wantOwnedCoherent ? 1u : 0u;
+    native_adreno_io_coherent = 0u;
+    unsigned wantWc = 1u;
+    PE_parse_boot_argn("gpu-wc", &wantWc, sizeof(wantWc));
+    native_adreno_wc_enabled = wantWc ? 1u : 0u;
+    native_adreno_diag = 0u;
+    const IOReturn ctxSt = NativeAdrenoGpuContextBringupGen8(
+        reinterpret_cast<volatile uint8_t *>(gSmmuMap->getVirtualAddress()),
+        kSmmuSize, 0u, 2u, 0u, 0u, 1u, 1u, nullptr, &gCtxReport);
+    IOLog("Surface GPU live CB0: st=0x%x step=%u prog=%u/%u route=%u/%u spans=%u id1=%x id2=%x\n",
+          unsigned(ctxSt), gCtxReport.step, gCtxReport.program_status, gCtxReport.program_enabled,
+          gCtxReport.route_status, gCtxReport.routes_verified, gCtxReport.spans, gCtxReport.id1, gCtxReport.id2);
+    if (ctxSt) return false;
+    gpuSetActlr();
+    const IOReturn bufSt = NativeAdrenoGpuContextBuffers(gGpuBuffers);
+    if (bufSt) {
+        IOLog("Surface GPU live: context buffers failed=0x%x\n", unsigned(bufSt));
+        return false;
+    }
+    for (unsigned i = 0; i < GpuA830BufferCount; ++i) {
+        IOMemoryDescriptor *m = IOMemoryDescriptor::withPhysicalAddress(
+            static_cast<IOPhysicalAddress>(gGpuBuffers[i].physical), gGpuBuffers[i].bytes, kIODirectionInOut);
+        if (m) {
+            gGpuMaps[i] = m->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
+            m->release();
+        }
+        if (!gGpuMaps[i]) {
+            IOLog("Surface GPU live: map kernel BO %u failed\n", i);
+            return false;
+        }
+        gGpuCpu[i] = reinterpret_cast<volatile uint8_t *>(gGpuMaps[i]->getVirtualAddress());
+    }
+
+    // Stage 4: microcode (the files' first dword is a version word and is not loaded).
+    surfaceStage(4u, "microcode");
+    if (!sqeFw || !aqeFw || sqeLen < 8u || aqeLen < 8u || sqeLen - 4u > gGpuBuffers[0].bytes ||
+        aqeLen - 4u > gGpuBuffers[5].bytes) {
+        IOLog("Surface GPU live: microcode does not fit sqe=%u/%llu aqe=%u/%llu\n", sqeLen,
+              static_cast<unsigned long long>(gGpuBuffers[0].bytes), aqeLen,
+              static_cast<unsigned long long>(gGpuBuffers[5].bytes));
+        return false;
+    }
+    for (uint32_t i = 4u; i < sqeLen; ++i) gGpuCpu[0][i - 4u] = sqeFw[i];
+    for (uint32_t i = 4u; i < aqeLen; ++i) gGpuCpu[5][i - 4u] = aqeFw[i];
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    // Stage 5: hw_init registers, ring, microcode start, CP_ME_INIT.
+    surfaceStage(5u, "hw init");
+    auto wr = [](uint32_t dw, uint32_t v) { gpuWr(dw, v); };
+    auto rd = [](uint32_t dw) { return gpuRd(dw); };
+    gSurfaceGmemProtect = SurfaceGpuGmu::hwInitRegs(wr, rd);
+    gpuWr(kA8xxRbbmIntClear, 0xffffffffu);
+    gpuWr(kA8xxRbbmInt0Mask, 0u);
+    gpuWr64(SurfaceGpuGmu::kCpSqeInstrBase, gGpuBuffers[0].iova);
+    gpuWr64(SurfaceGpuGmu::kCpAqeInstrBase0, gGpuBuffers[5].iova);
+
+    static const NativeAdrenoRingIo rio{nullptr, ringWrite, ringRead, ringBarrier, nullptr, nullptr};
+    static const NativeAdrenoRingCache rcache{nullptr, ringPublish, ringAcquire};
+    native_adreno_fence_phys = gGpuBuffers[2].physical;
+    const IOReturn ringSt = gRing.attach(
+        &rio, &rcache,
+        const_cast<uint8_t *>(gGpuCpu[1]), gGpuBuffers[1].bytes, gGpuBuffers[1].iova,
+        const_cast<uint8_t *>(gGpuCpu[2]), gGpuBuffers[2].bytes, gGpuBuffers[2].iova, NativeAdrenoChipA830);
+    if (ringSt) {
+        IOLog("Surface GPU live: ring attach failed=0x%x\n", unsigned(ringSt));
+        return false;
+    }
+    gRing.setTimeline(false);
+    gpuWr64(SurfaceGpuGmu::kCpRbRptrAddrBv, gGpuBuffers[2].iova + 8u);
+    gpuWr(SurfaceGpuGmu::kCpSqeCntl, 1u);
+
+    surfaceStage(6u, "cp init");
+    const NativeAdrenoCpInitConfig cpCfg{gGpuBuffers[0].iova, gGpuBuffers[3].iova, 1u, gGpuBuffers[5].iova};
+    static const NativeAdrenoRingClock clock{nullptr, ringNow, ringIdle};
+    uint32_t fence = 0, obs = 0;
+    const IOReturn cpSt = gCpInit.run(&rio, &gRing, &cpCfg, &fence);
+    const NativeAdrenoRingFence cpWait = cpSt ? NativeAdrenoRingFenceArgument : gRing.wait(fence, &clock, 200000u, &obs);
+    if (cpSt || cpWait != NativeAdrenoRingFenceComplete) {
+        IOLog("Surface GPU live: CP init failed st=0x%x wait=%u obs=%u rbbm=%x int0=%x global=%x r=%x w=%x fsr=%x\n",
+              unsigned(cpSt), unsigned(cpWait), obs, gpuRd(kA8xxRbbmStatus), gpuRd(kA8xxRbbmInt0Status),
+              gpuRd(kA8xxCpIntStatusGlobal), gpuRd(SurfaceGpuGmu::kCpRbRptr), gpuRd(SurfaceGpuGmu::kCpRbWptr), cb0Fsr());
+        return false;
+    }
+
+    // Stage 7: leave secure mode by register (boot 13: reads back 0 on this firmware), GMEM protect, the
+    // power-up register list of a8xx_patch_pwrup_reglist, then one CP_MEM_WRITE through the driver's ring.
+    surfaceStage(7u, "secure exit");
+    gpuWr(SurfaceGpuGmu::kSecvidTrustCntl, 0u);
+    const uint32_t trust = gpuRd(SurfaceGpuGmu::kSecvidTrustCntl);
+    gpuWr(SurfaceGpuGmu::kApertureHost, SurfaceGpuGmu::kPipeBr << 12);
+    gpuWr(SurfaceGpuGmu::kRbGmemProtect, gSurfaceGmemProtect);
+    gpuWr(SurfaceGpuGmu::kApertureHost, 0u);
+    static uint32_t ifpcVals[SurfaceGpuGmu::kIfpcCount], pwrupVals[SurfaceGpuGmu::kPwrupCount];
+    static uint32_t dynTriplets[3u * SurfaceGpuGmu::kDynMax];
+    static uint32_t pwrupStage[GpuPageBytes / sizeof(uint32_t)];
+    const unsigned dynCount = SurfaceGpuGmu::readPwrupValues(wr, rd, ifpcVals, pwrupVals, dynTriplets);
+    const NativeAdrenoPwrupCounts counts = {SurfaceGpuGmu::kIfpcCount, SurfaceGpuGmu::kPwrupCount, dynCount};
+    size_t pwrupWritten = 0;
+    const IOReturn pwSt = NativeAdrenoPwrupList::pack(
+        counts, kSurfaceGpuX2Ifpc, ifpcVals, kSurfaceGpuX2Pwrup, pwrupVals, dynTriplets,
+        reinterpret_cast<uint8_t *>(pwrupStage), sizeof(pwrupStage), &pwrupWritten);
+    if (pwSt || pwrupWritten > gGpuBuffers[3].bytes) {
+        IOLog("Surface GPU live: pwrup list failed=0x%x written=%lu\n", unsigned(pwSt),
+              static_cast<unsigned long>(pwrupWritten));
+        return false;
+    }
+    auto *pwrupDst = reinterpret_cast<volatile uint32_t *>(gGpuCpu[3]);
+    for (size_t i = 0; i < (pwrupWritten + 3u) / 4u; ++i) pwrupDst[i] = pwrupStage[i];
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    auto *scratch = reinterpret_cast<volatile uint32_t *>(gGpuCpu[4]);
+    scratch[0] = 0u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint32_t words[4] = {};
+    if (AdrenoPM4Type7(0x3du, 3u, &words[0]) != AdrenoPM4Success) return false;
+    words[1] = static_cast<uint32_t>(gGpuBuffers[4].iova & 0xffffffffu);
+    words[2] = static_cast<uint32_t>(gGpuBuffers[4].iova >> 32);
+    words[3] = 0x58324735u;
+    const IOReturn wrSt = gRing.submit(words, 4u, &fence);
+    const NativeAdrenoRingFence wrWait = wrSt ? NativeAdrenoRingFenceArgument : gRing.wait(fence, &clock, 200000u, &obs);
+    __asm__ volatile("dsb sy" ::: "memory");
+    const uint32_t gotScratch = scratch[0];
+    IOLog("Surface GPU live CP: trust=%x pwrup=%luB dyn=%u scratch=%x wr=%x/%u rbbm=%x int0=%x global=%x fsr=%x\n",
+          trust, static_cast<unsigned long>(pwrupWritten), dynCount, gotScratch, unsigned(wrSt), unsigned(wrWait),
+          gpuRd(kA8xxRbbmStatus), gpuRd(kA8xxRbbmInt0Status), gpuRd(kA8xxCpIntStatusGlobal), cb0Fsr());
+    if (wrSt || wrWait != NativeAdrenoRingFenceComplete || gotScratch != 0x58324735u) return false;
+
+    // Stage 8: hardware clock gating as a8xx_set_hwcg, then a CP_NOP to show the core still answers.
+    // surface-gpu-hwcg=0 leaves it off (boot 13 ran without it).
+    surfaceStage(8u, "clock gating");
+    unsigned wantHwcg = 1u;
+    PE_parse_boot_argn("surface-gpu-hwcg", &wantHwcg, sizeof(wantHwcg));
+    uint32_t p2s = 0;
+    const bool hwcgOk = wantHwcg && SurfaceGpuGmu::enableHwcg(wr, rd, [](unsigned us) { IODelay(us); }, p2s);
+    uint32_t nop = 0u;
+    const bool nopOk = (AdrenoPM4Type7(0x10u, 0u, &nop) == AdrenoPM4Success) && cpFence(&nop, 1u);
+    IOLog("Surface GPU live hwcg: wanted=%u ok=%u p2s=%x nop=%u rbbm=%x\n", wantHwcg, unsigned(hwcgOk), p2s,
+          unsigned(nopOk), gpuRd(kA8xxRbbmStatus));
+    if (!nopOk) return false;
+
+    // Stage 9: interrupt. GIC_SPI 300 level-high in glymur.dtsi, INTID 332, as on the X1E.
+    surfaceStage(9u, "interrupt");
+    (void)gIrq.attach(&rio, NativeAdrenoChipA830);
+    unsigned wantIrq = 1u;
+    PE_parse_boot_argn("surface-gpu-irq", &wantIrq, sizeof(wantIrq));
+    if (wantIrq) {
+        // The first interrupt line this port attaches for the GPU. Console lines reach the on-disk log late
+        // (boot 10), so wait before the step that could stall the only running core.
+        IOSleep(5000);
+        uint32_t programmed = 0;
+        const IOReturn maskSt = gIrq.programMask(&programmed);
+        gGpuIrqAttachSt = static_cast<uint32_t>(
+            armcpu_spi_attach(332u, false, yogaGpuIrq, nullptr, &gGpuIrqReadback, &gGpuIrqRouter));
+        gGpuIrqAttached = (gGpuIrqAttachSt == 0u);
+        const uint32_t irqBefore = gGpuIrqCount;
+        const bool irqNop = cpFence(&nop, 1u);
+        IODelay(1000);
+        IOLog("Surface GPU live irq: mask=%x/%x st=%x rb=%x rtr=%llx cnt=%u->%u nop=%u seen=%x\n", unsigned(maskSt),
+              programmed, gGpuIrqAttachSt, gGpuIrqReadback, static_cast<unsigned long long>(gGpuIrqRouter), irqBefore,
+              gGpuIrqCount, unsigned(irqNop), gGpuIrqSeen);
+        if (!irqNop) return false;
+    }
+
+    // Stage 10: IO coherence of the SMMU mappings, timer, submit object.
+    surfaceStage(10u, "coherence");
+    NativeAdrenoVm *vm = NativeAdrenoGpuContextVm();
+    yogaCoherenceProbe(vm);
+
+    static const NativeAdrenoTimeIo cpTimerIo{nullptr, timerRead};
+    static const NativeAdrenoTimeIo gmuTimerIo{nullptr, surfaceGmuTimerRead};
+    IOReturn timerSt = gTimer.attach(&cpTimerIo, NativeAdrenoTimeCp, NativeAdrenoChipA830);
+    uint64_t t1 = 0, t2 = 0;
+    const char *timerSrc = "cp";
+    if (!timerSt) {
+        (void)gTimer.read(&t1);
+        IODelay(100);
+        (void)gTimer.read(&t2);
+        if (t1 == 0 || t2 < t1) {
+            (void)gTimer.detach();
+            timerSt = gTimer.attach(&gmuTimerIo, NativeAdrenoTimeGmu, NativeAdrenoChipA830);
+            timerSrc = "gmu";
+            t1 = t2 = 0;
+            if (!timerSt) {
+                (void)gTimer.read(&t1);
+                IODelay(100);
+                (void)gTimer.read(&t2);
+            }
+        }
+    }
+    const IOReturn subSt = vm ? gSubmit.attach(vm, &gRing) : kIOReturnNotReady;
+    if (subSt) {
+        IOLog("Surface GPU live: submit attach failed=0x%x\n", unsigned(subSt));
+        return false;
+    }
+    native_adreno_set_restart(surfaceGpuRestart, nullptr);
+
+    // Stage 11: publish the user-client service. The SMMU aperture call that lets the CP switch page tables
+    // itself is not made on this board yet, so the driver switches them from the CPU (table mode 1).
+    surfaceStage(11u, "publish");
+    const unsigned ias = NativeAdrenoGpuContextInputBits();
+    gSurfaceDeviceInfo.va_size = ias > 32u ? (1ull << ias) - GpuClientVaStart : 0ull;
+    const IOReturn pubSt = native_adreno_publish(vm, &gSubmit, &gRing, &clock, timerSt ? nullptr : &gTimer,
+                                                 &gSurfaceDeviceInfo, ias, 40u);
+    gPublished = (pubSt == kIOReturnSuccess);
+    IOLog("Surface GPU live publish: st=0x%x ias=%u tbl=%u timer=%s:%x ticks=%llu->%llu coh=%u/%u\n", unsigned(pubSt), ias,
+          gSubmit.tableMode(), timerSrc, unsigned(timerSt), static_cast<unsigned long long>(t1),
+          static_cast<unsigned long long>(t2), native_adreno_io_coherent, unsigned(NativeAdrenoUserClient::ownedCoherent()));
+    if (!gPublished) return false;
+    __atomic_store_n(&gLiveActive, true, __ATOMIC_RELEASE);
+
+    // Stage 12: the same end-to-end test the X1E path runs: a process address space, buffers, an indirect
+    // buffer with three CP_MEM_WRITEs, a submission and its fence, all through the published user client.
+    surfaceStage(12u, "selftest");
+    runPublishedSelfTest(native_adreno_published_service());
+
+    // Stage 13: the Metal accelerator service only on request (gpu-metal=1); the user-space plugin for this
+    // generation does not exist yet.
+    unsigned wantMetal = 0;
+    PE_parse_boot_argn("gpu-metal", &wantMetal, sizeof(wantMetal));
+    if (wantMetal == 1u) {
+        surfaceStage(13u, "metal");
+        publishMetalAccelerator();
+        IOLog("Surface Metal: stage=%u kext=0x%x status=0x%x reg=%u\n", gMetalStage, unsigned(gMetalKext),
+              unsigned(gMetalStatus), gMetalRegistered);
+    }
+    surfaceStage(14u, "done");
+    return true;
+}
+
+}  // namespace
+
+// The periodic state of the live GPU (fences, interrupt count, user-client opens); nothing when it is not up.
+extern "C" void surface_gpu_live_report(void);
+extern "C" void surface_gpu_live_report(void) {
+    if (gSurface && __atomic_load_n(&gLiveActive, __ATOMIC_ACQUIRE)) yoga_gpu_live_status_report();
+}
+
+extern "C" bool surface_gpu_live_bringup(void);
+extern "C" bool surface_gpu_live_bringup(void) {
+    unsigned live = 0;
+    if (!PE_parse_boot_argn("surface-gpu-live", &live, sizeof(live)) || live != 1u) return false;
+    if (gAttempted) return gLiveActive;
+    gAttempted = true;
+    gSurface = true;
+    const bool ok = surfaceLiveBringup();
+    IOLog("Surface GPU live: %s at stage %u, restart_asks=%u\n", ok ? "up" : "STOPPED", gSurfaceStage, gSurfaceRestartAsks);
+    return ok;
 }

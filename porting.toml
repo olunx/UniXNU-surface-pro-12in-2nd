@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "board.toml: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GPU core start, surface-gpu-gmu=3 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the HFI start sequence and GX power-on test (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
@@ -128,6 +129,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "board.toml: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GPU core start, surface-gpu-gmu=3 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the HFI start sequence and GX power-on test (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
@@ -217,6 +219,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceGpuGmu.h: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/SurfaceGpuGmu.h: changed for the bounded GPU core start, surface-gpu-gmu=3 (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/SurfaceGpuGmu.h: bus table length fixed after boot 11 (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/SurfaceGpuGmu.h: changed for the HFI start sequence and GX power-on test (see gpu). Nothing specific to this area changed.",
@@ -253,7 +256,7 @@ evidence = [
 id = "gpu"
 status = "planned"
 components = ["Adreno740", "AdrenoMetal", "ArmSmmu4K", "AdrenoPM4", "AdrenoFirmware", "Sm8550Platform"]
-paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/SurfaceGpuGmu.h", "package/yoga-usb/SurfaceGpuX2Tables.h", "tools/gen-surface-gpu-x2-tables.py", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*"]
+paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/SurfaceGpuGmu.h", "package/yoga-usb/SurfaceGpuX2Tables.h", "patches/adreno740/0001-gen8-backend.patch", "tools/gen-surface-gpu-x2-tables.py", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*"]
 inputs = [
   "Adreno X2-45 (ACPI QCOM0FF5).",
 ]
@@ -264,6 +267,9 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Kernel driver path (surface-gpu-live=1, surface_gpu_live_bringup in YogaAdrenoRuntime.cpp): SurfaceGpuGmu mode 4 starts the GMU and powers GX as modes 1-2 do and leaves everything up with GPU_SET held; then, in the order the X1E path of the same file uses, the driver's SMMU context 0 (NativeAdrenoGpuContextBringupGen8: bank 0, ASID 2, stream ids 0 and 1, six kernel buffers), SQE and AQE microcode into buffers 0 and 5, SurfaceGpuGmu::hwInitRegs (the register sequence boot 13 proved, factored out of mode 3), NativeAdrenoRing and NativeAdrenoCpInit in their generation-8 form, register exit from secure mode and RB_GC_GMEM_PROTECT, the power-up register list of a8xx_patch_pwrup_reglist (84 IFPC, 48 power-up, 62 per-pipe entries, 1816 bytes), one CP_MEM_WRITE through the driver's ring, a8xx_set_hwcg (surface-gpu-hwcg=0 skips it), the GPU interrupt (GIC_SPI 300, INTID 332; surface-gpu-irq=0 skips it), the IO-coherence probe, timer, NativeAdrenoSubmit, native_adreno_publish and the user-client self-test of the X1E path (a process address space, two buffers, an indirect buffer with three CP_MEM_WRITEs, submit and fence). The Metal accelerator service is published only with gpu-metal=1; no user-space plugin exists for this generation.",
+  "patches/adreno740/0001-gen8-backend.patch, applied by scripts/build-yoga-adreno.py to drivers/Adreno740 at the revision CI pins (fabdf173f4de125f4e5d09c961539658694e95f6): the generation-8 backend of IssacL04/Adreno740 branch a830-sm8750 (commit 1baf6d3, verified by its author on an Adreno 830) for the ring, CP init, interrupt, timer and GPU context classes, replayed on the pinned revision; plus, for this board: SQE and AQE buffers of 0x20000 and 0x8000 bytes (gen80100_sqe.fw is 119824 bytes, larger than the 830's), a NativeAdrenoGpuContextBringupGen8 entry point, NativeAdrenoGpuContextBuffers for a six-buffer context, and A8xx addresses in NativeAdrenoRing::idle (RBBM_STATUS 0x12; the 830 branch still reads the A7xx address there), progressState and busHalt. The driver selects its generation-8 paths by the chip id 0x44050001; the glue passes that value as the selector and reports 0x44060020 to user space. A830HwInit and its tables are in the patch but not compiled.",
+  "Not done on the driver path: hang recovery (surfaceGpuRestart refuses, the X1E reset sequence is not used), preemption (single ring, as the 830 backend), the SCM call that opens the SMMU aperture for CP page-table switching (the driver falls back to switching TTBR0 from the CPU, table mode 1), GPU frequency scaling and IFPC (GPU_SET is never released, the core stays at the lowest operating point).",
   "Boot 13: the X2-45 core starts on the public gen80100 SQE and AQE microcode with the x285 register lists. CP_ME_INIT is consumed within 2 polls (rptr 10 = wptr 10), RBBM_SECVID_TRUST_CNTL reads back 0 after the register write (no zap shader needed from EL1 on this firmware, as on the Glymur reference board under Linux), RB_GC_GMEM_PROTECT reads back 0x15000000, and the CP_MEM_WRITE self-test lands (0x58324735 after 2 polls, rptr and its shadow both 16). No MMIO fault; RBBM_INT_0_STATUS, CP_INTERRUPT_STATUS_GLOBAL and the BR pipe fault/status registers are 0 throughout; RBBM_STATUS stays 1; SMMU context 0 FSR is 0x400 (the format field, as on context 1), GFSR 0. CP_PROTECT_CNTL_PIPE reads 0xffff000b and CP_PROTECT_GLOBAL[0] 0x0e6c0008. With GX held on, the gpucc branches gx_gmu, gx_ahb_ff and gx_acd_ahb_ff read 0x88000000 (off) and gx_rcg_ahb_ff 0x08000000 (on): the core is clocked by the GMU-owned GX clock block, not through these branches, and it runs while the GMU clock source is still the 19.2 MHz crystal. The GBIF halt is acknowledged on the first poll (ack 3) and the GMU slumbers and powers GX down as in boot 12.",
   "SurfaceGpuGmu.h mode 3 (surface-gpu-gmu=3) adds a bounded first start of the GPU core between the GX power-on and the slumber of mode 2. With GPU_SET held: SMMU context 0 for stream ids 0 and 1 (glymur.dtsi gpu iommus) with its own page table (SQE 0x100000, AQE 0x180000 read-only; ring 0x200000, rptr page 0x300000, register-list page 0x301000 privileged read/write); the register writes of mainline a8xx_gpu.c hw_init in its order (aperture, GBIF halt clear, SECVID TSB, GMEM range 64 MiB, UCHE trap bases, perf counters, UBWC mode, bicubic weights, the x285 non-context list per pipe, hang detection, GMU busy and power counters, a8xx_set_cp_protect with the x285 list, per-pipe APRIV and CP fault masks, CP global mask, SQE/AQE/ring/rptr addresses); CP_SQE_CNTL = 1; a8xx_cp_init (CP_THREAD_CONTROL, CP_ME_INIT with mask 0x14b and the zeroed register-list page); RBBM_SECVID_TRUST_CNTL = 0 as Linux does on a platform without a zap shader node, then RB_GC_GMEM_PROTECT; one CP_MEM_WRITE to the rptr page as the self-test. Before the slumber the GBIF is halted and released as a8xx_bus_clear_pending_transactions(gx_off = false) does. Context 0 and its two stream entries are removed before the function returns. Result line 'Surface GPU: phase=...': cp-fence-ok, cp-fence-timeout, secure-exit-fault, cp-init-timeout, hw-init-fault, gpu-smmu-fault.",
   "Deliberate differences from Linux in mode 3, to be closed before a driver is published: RBBM_INT_0_MASK stays 0 (no interrupt handler is attached; status registers are polled and printed), hardware clock gating (a8xx_set_hwcg) is not enabled, the power-up register list is left empty (a8xx_patch_pwrup_reglist not done), no preemption setup, and the UBWC mode words use highest bank bit 16 / UBWC 5 as the Adreno 830 port does instead of a value read for this SoC.",
@@ -291,6 +297,7 @@ completion = [
 limits = [
   "No GPU support exists for this SoC in the inherited code.",
   "Mode 3 is a one-shot test with polling: no interrupt handler, no hardware clock gating, empty power-up register list, no preemption, no rendering. Nothing is published to IOKit, so WindowServer still has no accelerator. The frequency the core actually runs at was not measured.",
+  "The driver path (surface-gpu-live=1) has been compiled but not run on the device. On the host only its parts are tested: the patched driver classes with the driver's own tests and the 830 branch's tests, and SurfaceGpuGmu mode 4 and its helpers against the register model. The glue function itself cannot be built outside the kernel tree.",
 ]
 next_action = [
   "Identify the chip id and register layout from the board ACPI tables once the kernel boots.",
@@ -326,6 +333,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GPU core start, surface-gpu-gmu=3 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the HFI start sequence and GX power-on test (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
@@ -482,6 +490,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the read-only Adreno X2 probe and the loader-only disk update (see gpu and storage). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the Stage 2 USB transport (see storage): Surface controller addresses, sampler hardware reads off, Adreno platform not published.",
@@ -514,6 +523,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tests/yoga-worker.cpp: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "tests/yoga-worker.cpp: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "The on-disk boot log works on this board: snapshot 218 of boot 8 decoded with tools/read-yoga-boot-log.py (446657 bytes, nothing omitted). surface_gpu_probe prints each register block before it reads it and waits 2.5 s, so a read that stalls the bus leaves its announcement in the last committed snapshot.",
   "tools/pack-stage1-esp.py now patches the panic screen into the USB-root kernel as well; the baseline left it out because its on-disk log covers that stage. tests/yoga-worker.cpp expects no status maps and no sensor reads, and mocks the guarded read. make-surface-usb-disk.py --dump-log copies the log partition for tools/read-yoga-boot-log.py.",
@@ -552,6 +562,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "scripts/build-yoga-adreno.py now applies patches/adreno740/0001-gen8-backend.patch to drivers/Adreno740 in the assembled tree before it compiles the driver (git apply --check first; an already applied patch is accepted; anything else stops the build with the message that the pinned Adreno740 revision changed). The framework pins Adreno740 at fabdf173 in ccmd16/UniXNU 6f346bb, which is what the patch is cut against; UniXNU/UniXNU main pins a later revision (0bd6c5e4), where two hunks of the GPU context differ. The archive must now also define _surface_gpu_live_bringup and _NativeAdrenoGpuContextBringupGen8.",
   "The generated firmware header now holds three gen80100 images (GMU 117596, SQE 119828, AQE 31940 bytes) as non-const arrays in section __DATA,__data. Reason: the native kernel's __TEXT must fit a hole of the original __PRELINK_TEXT (XnuPrelink fileset_layout.py; run 50642845467 failed there), while native __DATA is placed in a hole of the root __DATA or, when none fits, in a separate segment (place_data). Checked on a Linux host with clang -target arm64-apple-macos: a translation unit that uses the arrays gets 0x41c34 bytes of __data and no __const; one that does not use them gets neither. Run 50710386327 (ec4bf5d) passed the prelink step with this layout.",
   "Run 50642845467 (62d6e4c) compiled SurfaceGpuGmu.h and failed in the prelink step: 'No room for 0x1f55b0 bytes in __PRELINK_TEXT: the largest free run is 0x1db750 bytes'. The 117596-byte gen80100 image on top of the two gen70500 images (158644 bytes) no longer fits. tools/fetch-yoga-gpu-fw.py now emits the X1-85 symbols with length 0 and embeds only the Adreno X2 image; the inherited X1E bring-up reads its images through pointer and length, rejects a short image, and is not reachable on this board.",
   "tools/fetch-yoga-gpu-fw.py: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
