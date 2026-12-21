@@ -1208,7 +1208,8 @@ extern "C" void yoga_gpu_live_status_report(void) {
           static_cast<unsigned long long>(native_adreno_fence_wake[4]), static_cast<unsigned long long>(native_adreno_fence_wake[5]),
           static_cast<unsigned long long>(native_adreno_fence_wake[6]), static_cast<unsigned long long>(native_adreno_wait_outer[0]),
           static_cast<unsigned long long>(native_adreno_wait_outer[1]), static_cast<unsigned long long>(native_adreno_wait_outer[3]));
-    // Where the driver's own time went. Per method: calls and the microseconds spent inside it (6 WaitFence, 7 Submit).
+    // Where the driver's own time went. Per method of NativeAdrenoABI.h: calls and the microseconds spent inside it. 5 Submit,
+    // 6 WaitFence (the poll only; the sleep is counted in 'Yoga GPU wake'), 7 GetTimestamp, 19 SubmitManifest: the frame submit.
     {
         char tbuf[320];
         int tpos = 0;
