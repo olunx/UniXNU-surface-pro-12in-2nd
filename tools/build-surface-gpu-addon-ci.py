@@ -57,8 +57,13 @@ def main():
     # 2. Pinned Mesa with the framework's recorded patches plus the X2-45 device entry of this repository.
     pins_path = tree / 'scripts/data/adreno-compiler-inputs.json'
     pins = json.loads(pins_path.read_text())
+    # The assembled tree may already expose this repository's patches (linked in); copy only when it does not.
     (tree / X2_PATCH).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(DEVICE / X2_PATCH, tree / X2_PATCH)
+    if not ((tree / X2_PATCH).exists() and (tree / X2_PATCH).samefile(DEVICE / X2_PATCH)):
+        shutil.copyfile(DEVICE / X2_PATCH, tree / X2_PATCH)
+    missing = [patch for patch in pins['patches'] if not (tree / patch).is_file()]
+    if missing:
+        raise SystemExit(f'Recorded Mesa patches missing from the tree: {missing}')
     if X2_PATCH not in pins['patches']:
         pins['patches'].append(X2_PATCH)
         pins_path.write_text(json.dumps(pins, indent=2) + '\n')
