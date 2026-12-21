@@ -7,7 +7,7 @@ written for the A7xx register layout and cannot drive an A8xx core. This script 
 macOS path instead, the one scripts/build-boot-runtime.py build_plugin('macos27') takes: the Metal frontend of
 drivers/AdrenoMetal over the pinned metal2vulkan runtime and Mesa Turnip with the Darwin kernel backend. The
 pinned Mesa already has the A8xx generation; this repository adds one device entry for the two-slice X2-45
-(patches/mesa/surface-x2-45.patch), registered in the tree's patch list so the framework's own patch
+(patches/mesa-surface/x2-45.patch), registered in the tree's patch list so the framework's own patch
 validation covers it.
 
 Output: the NGPUADD2 addon (bundle below GPUBundles/, publish marker) and the base trust cache extended by one
@@ -24,6 +24,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 DEVICE = HERE.parent
+X2_SOURCE = 'patches/mesa-surface/x2-45.patch'
 X2_PATCH = 'patches/mesa/surface-x2-45.patch'
 
 _spec = importlib.util.spec_from_file_location('yoga_gpu_addon', HERE / 'build-yoga-gpu-addon-ci.py')
@@ -57,10 +58,9 @@ def main():
     # 2. Pinned Mesa with the framework's recorded patches plus the X2-45 device entry of this repository.
     pins_path = tree / 'scripts/data/adreno-compiler-inputs.json'
     pins = json.loads(pins_path.read_text())
-    # The assembled tree may already expose this repository's patches (linked in); copy only when it does not.
-    (tree / X2_PATCH).parent.mkdir(parents=True, exist_ok=True)
-    if not ((tree / X2_PATCH).exists() and (tree / X2_PATCH).samefile(DEVICE / X2_PATCH)):
-        shutil.copyfile(DEVICE / X2_PATCH, tree / X2_PATCH)
+    # A device directory named patches/mesa would replace the framework's whole Mesa patch directory in the
+    # assembled tree, so the entry lives under another name here and is added to the tree's directory by file.
+    shutil.copyfile(DEVICE / X2_SOURCE, tree / X2_PATCH)
     missing = [patch for patch in pins['patches'] if not (tree / patch).is_file()]
     if missing:
         raise SystemExit(f'Recorded Mesa patches missing from the tree: {missing}')

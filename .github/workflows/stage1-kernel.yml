@@ -136,7 +136,7 @@ jobs:
             ~/.cargo/git
             UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/m2v-target
             UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/mesa-tu-macos27
-          key: surface-turnip-macos27-${{ hashFiles('UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py', 'UniXNU-surface-pro-12in-2nd/patches/mesa/*.patch') }}
+          key: surface-turnip-macos27-${{ hashFiles('UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py', 'UniXNU-surface-pro-12in-2nd/patches/mesa-surface/*.patch') }}
           restore-keys: |
             surface-turnip-macos27-
 
