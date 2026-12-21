@@ -77,6 +77,8 @@ extern volatile uint32_t native_adreno_table_switches[8];
 extern volatile uint32_t native_adreno_cp_aperture[4];
 extern volatile uint32_t native_adreno_method_stats[20][4];
 extern volatile uint64_t native_adreno_import_diag[10];
+extern "C" volatile uint64_t native_adreno_fence_wake[8];
+extern "C" volatile uint64_t native_adreno_wait_outer[5];
 extern volatile uint32_t native_adreno_map_fail[7][2];
 extern volatile uint32_t native_adreno_window_overflow[4][3];
 extern volatile uint64_t native_adreno_import_fail_pa;
@@ -1193,6 +1195,15 @@ extern "C" void yoga_gpu_live_status_report(void) {
         }
     }
     if (mpos > 0) IOLog("Yoga GPU methods:%s\n", mbuf);
+    // How fence waiters were woken (the driver's own counters, NativeAdrenoPublish.cpp): interrupts delivered, those with the
+    // CP's fence bit, completion passes, waiters a pass woke, waits that slept, sleeps that ran to the caller's deadline, and
+    // waiters that only the 500 ms periodic pass woke. Then the waits as callers saw them: count, total and longest in us.
+    IOLog("Yoga GPU wake: irq=%llu fence=%llu pass=%llu woke=%llu slept=%llu deadline=%llu periodic=%llu | waits=%llu us=%llu longest_us=%llu\n",
+          static_cast<unsigned long long>(native_adreno_fence_wake[0]), static_cast<unsigned long long>(native_adreno_fence_wake[1]),
+          static_cast<unsigned long long>(native_adreno_fence_wake[2]), static_cast<unsigned long long>(native_adreno_fence_wake[3]),
+          static_cast<unsigned long long>(native_adreno_fence_wake[4]), static_cast<unsigned long long>(native_adreno_fence_wake[5]),
+          static_cast<unsigned long long>(native_adreno_fence_wake[6]), static_cast<unsigned long long>(native_adreno_wait_outer[0]),
+          static_cast<unsigned long long>(native_adreno_wait_outer[1]), static_cast<unsigned long long>(native_adreno_wait_outer[3]));
     if (native_adreno_import_diag[0] || native_adreno_import_diag[1]) {
         IOLog("Yoga GPU import: calls=%llu ref=%llu last=%x@%llu(%lluB@%llx) first=%x@%llu(%lluB) fail_pa=%llx+%llx\n",
               static_cast<unsigned long long>(native_adreno_import_diag[0]),

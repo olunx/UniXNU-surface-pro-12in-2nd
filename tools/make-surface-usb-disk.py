@@ -556,8 +556,11 @@ def install_esp(bundle, files, config, line, storage_args, mount, report):
             continue
         shutil.copyfile(bundle / name, target)
     menu = config
+    extra = report.pop('extra_args', '')
     for item in line:
-        menu = menu.replace(item + '\n', item[:-1] + ' ' + storage_args + '"\n')
+        menu = menu.replace(item + '\n', item[:-1] + ' ' + storage_args + (' ' + extra if extra else '') + '"\n')
+    if extra:
+        report['extra_args'] = extra
     entry = report.pop('default_entry', None)
     if entry is not None:
         identifiers = re.findall(r'^id = "([^"]+)"$', menu, re.M)
@@ -594,6 +597,9 @@ def main():
     parser.add_argument('--work', type=Path, help='directory for the extracted images (default: beside the IPSW)')
     parser.add_argument('--images-only', action='store_true', help='extract and verify the images, touch no disk')
     parser.add_argument('--yes', action='store_true', help='skip the typed confirmation')
+    parser.add_argument('--args', metavar='ARGS', default='',
+                        help='with --update-loader: further boot arguments for every kernel entry of the menu, for example '
+                             '"gpu-fence-wake=0"; a switch can then be tried without building again')
     parser.add_argument('--entry', metavar='ID', help='with --update-loader: the menu entry that starts when no key is pressed '
                                                       '(default: the bundle\'s own, "xnu")')
     parser.add_argument('--update-loader', action='store_true',
@@ -653,6 +659,15 @@ def main():
                 }
                 if args.entry:
                     report['default_entry'] = args.entry
+                extra = args.args.split()
+                for item in extra:
+                    # Plain name or name=value only; the three names are the ones the kernel's seal does not allow for.
+                    if not re.fullmatch(r'-?[A-Za-z0-9_.-]+(=[A-Za-z0-9_.,:/+-]*)?', item):
+                        raise Refused(f'--args: {item!r} is not a plain boot argument')
+                    if item.lstrip('-').split('=', 1)[0] in ('validation_disables', 'serverperfmode', 'lcks'):
+                        raise Refused(f'--args: {item} is not allowed with this kernel')
+                if extra:
+                    report['extra_args'] = ' '.join(extra)
                 say(f'Replacing the loader, kernel and boot menu on {name}s1')
                 mount = mount_esp(name)
                 if (mount / 'EFI').is_dir():
@@ -666,6 +681,8 @@ def main():
             if len(entries) > 1:
                 say('Menu entries (number keys in the menu): ' + ', '.join(f'{n + 1} = {name}' for n, name in enumerate(entries))
                     + f'; starts by itself: {args.entry or "xnu"}')
+            if args.args.split():
+                say('Added to every entry: ' + ' '.join(args.args.split()))
             say('The disk is ejected and can be moved to the Surface.')
             return
         if not args.ipsw or not args.ipsw.is_file():
