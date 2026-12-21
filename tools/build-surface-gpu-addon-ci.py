@@ -87,28 +87,21 @@ def describe_rejected_branch(image, output):
 
 
 def build_plugin(tree, plugin):
-    """build-adreno-metal-plugin.py for macOS 27; one retry with the Rust machine outliner off.
+    """build-adreno-metal-plugin.py for macOS 27, with the Rust machine outliner off.
 
     The framework's rust-pac-rewrite.py refuses any indirect branch it cannot prove to be a jump table or an
-    inter-procedural call (it fails closed). With the outliner on, a branch can end up in a three-instruction
-    outlined fragment whose origin the rewriter cannot see. The retry changes only code generation: the same
-    branch then sits in its own function and the unchanged rewriter classifies it or refuses it there."""
+    inter-procedural call (it fails closed). With the outliner on, an indirect call of the standard library's
+    panic path ends up in a shared three-instruction fragment whose origin the rewriter cannot see (CI run
+    50729346638). With the outliner off the same call sits in its own function and the unchanged rewriter
+    classifies every branch. Only code generation changes."""
     command = [sys.executable, tree / 'scripts/build-adreno-metal-plugin.py', '--target', 'macos27', '--no-replay']
     image = plugin / 'NativeAdrenoMetal.bundle/Contents/MacOS/NativeAdrenoMetal'
-    status, output = run_logged(command + ['--reuse-bridge'])
-    if status == 0:
-        print('Plugin built with the default Rust code generation', flush=True)
-        return
-    if 'FAIL-CLOSED' not in output:
-        raise SystemExit(f'build-adreno-metal-plugin.py failed ({status})')
-    describe_rejected_branch(image, output)
     flags = (os.environ.get('RUSTFLAGS', '') + ' ' + OUTLINER_OFF).strip()
-    print(f'Retrying with RUSTFLAGS={flags}', flush=True)
     status, output = run_logged(command, env=dict(os.environ, RUSTFLAGS=flags))
     if status:
         if 'FAIL-CLOSED' in output:
             describe_rejected_branch(image, output)
-        raise SystemExit(f'build-adreno-metal-plugin.py failed with the outliner off ({status})')
+        raise SystemExit(f'build-adreno-metal-plugin.py failed ({status})')
     print(f'Plugin built with {OUTLINER_OFF}', flush=True)
 
 

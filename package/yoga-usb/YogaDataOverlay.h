@@ -3,6 +3,10 @@
 
 // Serialized by NativeRamBlock::gate. Three 9-bit indices cover up to 512 GiB.
 // All pages, including page tables, count against the wired memory budget.
+// Called under the block device's gate for every whole page a write has just filled, with the page as it now reads.
+// YogaUsbTransport.cpp looks for the first pages of a crash report there (see yogaCrashReport); host tests stub it.
+void yogaDataPageWritten(uint64_t index, const uint8_t *page);
+
 struct YogaDataOverlay {
     static constexpr uint64_t pageSize = 4096;
     // Back the 4 GiB persistent Data journal on Yoga (6+ GiB RAM in XNU).
@@ -56,6 +60,7 @@ struct YogaDataOverlay {
             const uint64_t got = write ? buffer->readBytes(done, page + skip, n)
                                        : buffer->writeBytes(done, (base ? base : zero) + skip, n);
             if (got > n) break;
+            if (write && !skip && got == pageSize) yogaDataPageWritten(index, page);
             done += got;
             if (got != n) break;
         }

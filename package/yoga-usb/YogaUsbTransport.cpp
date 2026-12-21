@@ -420,6 +420,90 @@ extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *out
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSData.h>
 
+// Surface: why the render server ends. The system's own crash reporter writes a text report (.ips) to the Data volume, which lives
+// in memory on this port and is gone at power-off. The first pages of a report for WindowServer are copied as they are written
+// (yogaDataPageWritten, under the block device's gate) and the sampler prints the parts that say what failed: the exception, the
+// termination reason, the application's own message and the frames of the thread that raised it. Identifiers in the report's
+// header (incident and reporter keys) are not printed. At most three reports.
+namespace {
+constexpr unsigned kCrashPages = 12, kCrashPage = 4096;
+uint8_t gCrashText[kCrashPages * kCrashPage + 1];
+uint64_t gCrashNext;
+unsigned gCrashGot, gCrashDone, gCrashAge;
+bool gCrashOpen;
+uint32_t gCrashReady;
+
+const char *crashFind(const char *text, size_t size, const char *key) {
+    const size_t length = strlen(key);
+    for (size_t at = 0; at + length <= size; ++at)
+        if (text[at] == key[0] && !memcmp(text + at, key, length)) return text + at;
+    return nullptr;
+}
+
+void crashEmit(const char *label, const char *from, const char *end, size_t most) {
+    if (!from) return;
+    size_t left = static_cast<size_t>(end - from);
+    if (left > most) left = most;
+    for (unsigned part = 0; left; ++part) {
+        const int n = left > 110 ? 110 : static_cast<int>(left);
+        bool blank = true;
+        for (int at = 0; at < n && blank; ++at) blank = from[at] == ' ';
+        if (blank) break;   // the report ended inside the window
+        printf("Surface crash %u %s %u: %.*s\n", gCrashDone + 1, label, part, n, from);
+        from += n;
+        left -= static_cast<size_t>(n);
+    }
+}
+
+void yogaCrashReport() {
+    if (!__atomic_load_n(&gCrashReady, __ATOMIC_ACQUIRE)) {
+        // A report shorter than the window, or one whose pages were not written in order: close it two samples after it began.
+        if (gCrashOpen && ++gCrashAge >= 2) __atomic_store_n(&gCrashReady, 1u, __ATOMIC_RELEASE);
+        return;
+    }
+    const size_t size = static_cast<size_t>(gCrashGot) * kCrashPage;
+    char *text = reinterpret_cast<char *>(gCrashText);
+    for (size_t at = 0; at < size; ++at)
+        if (text[at] < 0x20 || text[at] > 0x7e) text[at] = ' ';
+    text[size] = 0;
+    const char *end = text + size;
+    printf("Surface crash %u: %u pages of a WindowServer report\n", gCrashDone + 1, gCrashGot);
+    crashEmit("exception", crashFind(text, size, "\"exception\""), end, 220);
+    crashEmit("termination", crashFind(text, size, "\"termination\""), end, 330);
+    crashEmit("asi", crashFind(text, size, "\"asi\""), end, 550);
+    crashEmit("last", crashFind(text, size, "\"lastExceptionBacktrace\""), end, 1100);
+    crashEmit("faulting", crashFind(text, size, "\"faultingThread\""), end, 24);
+    const char *thread = crashFind(text, size, "\"triggered\":true");
+    if (!thread) thread = crashFind(text, size, "\"triggered\" : true");
+    const char *frames = thread ? crashFind(thread, static_cast<size_t>(end - thread), "\"frames\"") : nullptr;
+    if (!frames) frames = crashFind(text, size, "\"frames\"");
+    crashEmit(thread ? "frames" : "first-frames", frames, end, 3300);
+    ++gCrashDone;
+    gCrashGot = 0;
+    gCrashAge = 0;
+    gCrashOpen = false;
+    __atomic_store_n(&gCrashReady, 0u, __ATOMIC_RELEASE);
+}
+}  // namespace
+
+void yogaDataPageWritten(uint64_t index, const uint8_t *page) {
+    if (!page || gCrashDone >= 3u || __atomic_load_n(&gCrashReady, __ATOMIC_ACQUIRE)) return;
+    if (gCrashOpen && index == gCrashNext && gCrashGot < kCrashPages) {
+        memcpy(gCrashText + gCrashGot * kCrashPage, page, kCrashPage);
+        ++gCrashNext;
+        if (++gCrashGot == kCrashPages) __atomic_store_n(&gCrashReady, 1u, __ATOMIC_RELEASE);
+        return;
+    }
+    if (gCrashOpen || page[0] != '{' || page[1] != '"') return;
+    const char *text = reinterpret_cast<const char *>(page);
+    if (!crashFind(text, 1024, "\"bug_type\"") || !crashFind(text, 1024, ":\"WindowServer\"")) return;
+    memcpy(gCrashText, page, kCrashPage);
+    gCrashGot = 1;
+    gCrashAge = 0;
+    gCrashNext = index + 1;
+    gCrashOpen = true;
+}
+
 static void yogaProbeGraphics()
 {
     auto *node = IORegistryEntry::fromPath("/chosen/yoga-gpu", gIODTPlane);
@@ -538,6 +622,7 @@ void yogaSampleReport()
     if (current == 12) (void)surface_gpu_live_bringup();
     if (current >= 20 && current % 10 == 0) surface_gpu_live_report();
     if (current >= 20 && current % 4 == 0) surface_gpu_rows_report();
+    yogaCrashReport();
     yogaSampleProgress(current, 2);
     if ((reports >= 30 || reports % 10 == 0) && yoga_display_report)
         yoga_display_report();

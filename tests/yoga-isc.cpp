@@ -8,6 +8,9 @@ static void *IOMallocZero(size_t n) { return calloc(1, n); }
 static void IOFree(void *p, size_t) { free(p); }
 #include "YogaIsc.h"
 
+// The crash-report capture hook of YogaDataOverlay.h; the kernel defines it in YogaUsbTransport.cpp.
+void yogaDataPageWritten(uint64_t, const uint8_t *) {}
+
 struct Buffer {
     uint8_t data[512] = {};
     size_t readBytes(size_t at, void *p, size_t n) { memcpy(p, data + at, n); return n; }

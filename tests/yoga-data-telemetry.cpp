@@ -47,6 +47,9 @@ static void SHA256_Update(SHA256_CTX *c, const void *p, size_t n) {
 }
 static void SHA256_Final(uint8_t *p, SHA256_CTX *c) { memset(p, 0, 32); memcpy(p, c, 4); }
 #include "YogaDataJournal.h"
+
+// The crash-report capture hook of YogaDataOverlay.h; the kernel defines it in YogaUsbTransport.cpp.
+void yogaDataPageWritten(uint64_t, const uint8_t *) {}
 static uint8_t disk[32][4096];
 static int fail = -1;
 bool yogaJournalOpen(bool &enabled) { enabled = true; return true; }
