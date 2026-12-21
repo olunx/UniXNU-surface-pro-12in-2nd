@@ -110,7 +110,7 @@ gmu-sid = 5
 volume = "SURFPRO12"
 size_mib = 200
 loader = "payload"
-title = "UniXNU macOS 27.3 (Surface Pro 12in 2nd)"
+title = "1  macOS 27.3 on Surface Pro 12in 2nd (all new: six cores)"
 kernel_args = [
   # First Surface boot: no argument that makes the inherited X1E package touch
   # hardware (GPU, GPUCC/CX rail, USB device-mode console) is passed.
@@ -124,9 +124,10 @@ kernel_args = [
   "sched_preemption_disable_debug_mode=0",
   "interrupt-masked-debug-mode=0",
   "acm_fastsim=1",
-  # Secondary cores stay off: PSCI CPU_ON would start them at EL2 on this firmware, and nothing drops
-  # them to EL1 for XNU yet. The baseline uses smp=1.
-  "smp=0",
+  # Six cores. PSCI CPU_ON starts a secondary core at EL2 on this firmware; patches/armcpu/surface-el2-secondary.patch
+  # makes it run a short EL2 entry first that returns to EL1 at the kernel's reset vector. Boots 1 to 20 ran with smp=0;
+  # the menu entries "onecore" and "boot20" (boot-menu.toml) still do, with cpus=1.
+  "smp=1",
   "armcpu-self-ipi=1",
   # Keep the cold-boot mapping within the native 4 KiB bootstrap table budget.
   "window-auto=0",
@@ -139,6 +140,9 @@ kernel_args = [
   # minute after boot, and undoes its changes. 1 stops at the HFI control handshake (boot 10: hfi-ready);
   # 2 goes on through the HFI start messages and one GX power-on, then lets the GMU slumber.
   "surface-gpu-live=1",
+  # The scanout mapped write-combined instead of as device memory (scripts/build-yoga-display.py). Boot 20: about four
+  # frames in ten took over 128 ms from commit to completion on one core, the copy into the scanout being the suspect.
+  "surface-fb-wc=1",
   # The Metal accelerator service and the plugin addon (tools/build-surface-gpu-addon-ci.py).
   "gpu-metal=1",
   "gpu-addon=1",

@@ -539,9 +539,12 @@ def check_bundle(bundle):
         if sha256_file(bundle / name) != digest:
             raise Refused(f'{name} does not match the bundle manifest')
     config = (bundle / 'esp/EFI/UniXNU/unixnu.toml').read_text()
-    line = 'args = ' + json.dumps(manifest['boot_args'])
-    if config.count(line) != 1:
-        raise Refused('The boot menu of the bundle does not carry the manifest boot arguments exactly once.')
+    # One line per menu entry that starts the kernel: the main entry and the bundle's variants of it.
+    line = ['args = ' + json.dumps(value)
+            for value in [manifest['boot_args'], *manifest.get('boot_args_variants', {}).values()]]
+    for item in line:
+        if config.count(item + '\n') != 1:
+            raise Refused('The boot menu of the bundle does not carry each set of manifest boot arguments exactly once.')
     return manifest, files, config, line
 
 
@@ -552,7 +555,17 @@ def install_esp(bundle, files, config, line, storage_args, mount, report):
         if name.endswith('/unixnu.toml'):
             continue
         shutil.copyfile(bundle / name, target)
-    menu = config.replace(line, line[:-1] + ' ' + storage_args + '"')
+    menu = config
+    for item in line:
+        menu = menu.replace(item + '\n', item[:-1] + ' ' + storage_args + '"\n')
+    entry = report.pop('default_entry', None)
+    if entry is not None:
+        identifiers = re.findall(r'^id = "([^"]+)"$', menu, re.M)
+        default = re.search(r'^default = "([^"]+)"$', menu, re.M)
+        if entry not in identifiers or entry == 'reset' or default is None:
+            raise Refused(f'--entry {entry}: the boot menu has ' + ', '.join(i for i in identifiers if i != 'reset'))
+        menu = menu.replace(default.group(0), f'default = "{entry}"', 1)
+        report['default_entry'] = entry
     (mount / 'EFI/UniXNU/unixnu.toml').write_text(menu)
     (mount / 'EFI/UniXNU/surface-disk.json').write_text(json.dumps(report, indent=2) + '\n')
     run('sync')
@@ -581,6 +594,8 @@ def main():
     parser.add_argument('--work', type=Path, help='directory for the extracted images (default: beside the IPSW)')
     parser.add_argument('--images-only', action='store_true', help='extract and verify the images, touch no disk')
     parser.add_argument('--yes', action='store_true', help='skip the typed confirmation')
+    parser.add_argument('--entry', metavar='ID', help='with --update-loader: the menu entry that starts when no key is pressed '
+                                                      '(default: the bundle\'s own, "xnu")')
     parser.add_argument('--update-loader', action='store_true',
                         help='replace only the loader bundle on a disk this tool made; needs --bundle')
     parser.add_argument('--dump-log', type=Path, metavar='FILE',
@@ -636,6 +651,8 @@ def main():
                     'root': {'bytes': total}, 'log': {'blocks': LOG_BLOCKS, 'id': log_id},
                     'boot_args_added': storage_args, 'loader_updated': True,
                 }
+                if args.entry:
+                    report['default_entry'] = args.entry
                 say(f'Replacing the loader, kernel and boot menu on {name}s1')
                 mount = mount_esp(name)
                 if (mount / 'EFI').is_dir():
@@ -645,6 +662,10 @@ def main():
                 run('diskutil', 'eject', f'/dev/{name}', check=False, capture=True)
             say('')
             say(f'Done. Boot arguments: {storage_args}')
+            entries = ['xnu', *manifest.get('boot_args_variants', {})]
+            if len(entries) > 1:
+                say('Menu entries (number keys in the menu): ' + ', '.join(f'{n + 1} = {name}' for n, name in enumerate(entries))
+                    + f'; starts by itself: {args.entry or "xnu"}')
             say('The disk is ejected and can be moved to the Surface.')
             return
         if not args.ipsw or not args.ipsw.is_file():

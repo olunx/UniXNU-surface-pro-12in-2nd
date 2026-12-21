@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  ".github/workflows/stage1-kernel.yml: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",
   "AGENTS.md: branch convention agreed with the owner on 2026-12-21. Attempts go to the dev branch, which the owner builds from; dev is merged into main without squashing only after a step is verified on the device, so main is always the last state that ran on hardware and evidence revisions stay reachable.",
   ".github/workflows/stage1-kernel.yml: the push trigger is removed and only workflow_dispatch remains, at the owner's request of 2026-12-21: online builds are paused and his local build (tools/build-local.sh) is the default until he asks for an online build again. runs-on is back to macos-26; the macos-15 trial (run 50817672990) never got a runner either, so nothing is known about building on that image, and its Xcode selection step is removed.",
   ".github/workflows/stage1-kernel.yml: runs-on is macos-15 as a trial. GitHub cancelled six runs on macos-26 on 2026-12-21 (50783713496, 50799765089, 50803579040, 50806180714, 50809929757, 50812722802) with 'The job was not acquired by Runner of type hosted'. On macos-15 the first step selects the newest /Applications/Xcode_26*.app. Whether the build works on that image is not known until the run finishes; macos-26 with Xcode 26.6 (17F113) remains the reference.",
@@ -81,6 +82,7 @@ procedure = [
   "Build DarwinBoot.efi with tools/patch-darwinboot-el2.py and boot the plain Stage 1 ESP with Secure Boot off.",
 ]
 findings = [
+  "dts/surface_pro_12in_2nd.dts: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",
   "tools/pack-stage1-esp.py: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "tools/patch-darwinboot-el2.py: APSS watchdog base changed from 0x17410000 (Hamoa) to 0x17600000, the watchdog node of mainline glymur.dtsi. The watchdog is armed only at EL2 and only with yoga-early-reset=1 or yoga-watchdog-check=1.",
   "stage1-kernel.yml packs a second, plain Stage 1 ESP without USB root inputs. The USB root ESP adds yoga-usb-root=1 and must not be booted on this board.",
@@ -138,6 +140,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "Round 21 (2026-12-21), built but not yet run: smp=1 with six cpu nodes. patches/armcpu/surface-el2-secondary.patch (on top of the two earlier ArmCpu patches, pinned ArmCpu 7620b65) gives PSCI CPU_ON the physical address of a 74-instruction array instead of the reset vector, with the reset vector as context id; the array (source patches/armcpu/surface-el2-entry.S, words checked by tools/gen-surface-el2-entry.py --check) repeats the boot core's EL2 setup from tools/patch-darwinboot-el2.py (HCR_EL2 RW/API/APK/ATA, timers, CPTR, MDCR, VPIDR/VMPIDR, ICC_SRE_EL2, Group 1 off), adds what a freshly powered core needs and the boot core got from the firmware (fine-grained trap registers when FEAT_FGT is present, ICH_HCR_EL2, a known SCTLR_EL1 or SCTLR_EL12 under E2H) and returns to EL1 at the reset vector; a core already at EL1 jumps there directly. armcpu-el2-entry=0 passes the reset vector as before. The same patch makes ArmCpu::probe hold a cpu node it will not run (smp=0, or left out by cpus=N) instead of declining it, so the six-node tree also boots with cpus=1 smp=0 (the fifth boot's AppleARMCPU panic came from declining). Not known: whether the firmware enters secondaries at EL2 with x0 = context id as the PSCI specification says, and whether six cores in one cluster (Aff2 = 1 for all) pass the scheduler's set-up. Expected log lines: 'ArmCpu: secondary entry ... EL2 entry used', then 'Yoga SMP: up=0x3f'.",
   "board.toml: board.toml gained the display gamut property (see configuration and gpu). Nothing specific to this area changed.",
   "board.toml: changed after boot 18 (see gpu and configuration). Nothing specific to this area changed.",
   "board.toml: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
@@ -195,6 +198,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "Round 21, built but not yet run. Boot 20 (sRGB gamut, first log that covers the graphical session): WindowServer's display surface is RGBA16Float ('RGhA', 2196x1464, row 17664), not 8-bit BGRA as hoped and not the 10-bit two-plane surface of boot 19; the baseline's half-float path converts it on the CPU. 1064 command buffers in about 200 s; commit-to-completion under 16 ms for 664 of them, over 128 ms for 384 and over 256 ms for 214 (max 927 ms), on one core, with the plugin's own threads using under 5% of a core. The copy into the scanout was not timed (the hook was an empty stub). scripts/build-yoga-display.py now maps the scanout write-combined when surface-fb-wc=1 (kIOMapWriteCombineCache; the baseline maps it kIOMapInhibitCache and its own comment gives 143-285 ms per frame for the copy on X1E), falls back to the device mapping if that mapping is refused, and prints which one it got ('Yoga FB: scanout mapping ...'); YogaDisplay.cpp now records every copy's duration and prints 'Yoga FB: copy window n= mean_us= max_us= | boot n= mean_us='. The console keeps a device mapping of the same memory; two mappings of one page with different attributes is the known risk of this change.",
   "Boot 8 log: sheng-fb default surface 2196x1464 stride 8832, Yoga FB registered, NativeLegacyDisplay attached with a 256-byte EDID; WindowServer opens it (clients up to 66, hz=60) and never offers a surface (offers=0) before it aborts.",
   "tools/pack-stage1-esp.py: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: reduced to the boot core for smp=0 (see cpu). Nothing specific to this area changed.",
@@ -232,6 +236,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Boot 20: 62579 root reads, 1.17 GB, 69.2 s inside reads (about 17 MB/s) and 235 s of threads waiting on reads over a 302 s boot, on one core with the polled transport. Before the controller reset the T7's controller showed a device on its USB 2 root port (PORTSC 0x20206e1) and nothing on the USB 3 port (0x20002a0); the log does not say at which speed the transport then enumerated the disk. The second controller (URS1 at 0x0a800000) is powered and clocked by the firmware (GDSC 0xfa22f800, clocks on) and shows the dock on its USB 2 root port the same way. Nothing in this round changes storage.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the boot 20 diagnostics (see diagnostics and input). Nothing specific to this area changed.",
   "package/yoga-usb/YogaAdrenoRuntime.cpp: changed after boot 18 (see gpu and configuration). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed after boot 17 (see gpu): the crash-report capture keeps one page per report. Nothing else in this area changed.",
@@ -286,6 +291,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 21, built but not yet run: the driver bring-up starts at sampler report 2 (about 10 s) instead of 12 (boot 20: started at 61 s, published at 66 s, first frame at 96 s, the first WindowServer instance having aborted without an accelerator); surface-gpu-live-at=N chooses the report, and the read-only probe of report 8 is skipped once the bring-up has taken the GPU. Boot 20 also showed the plugin and Turnip built with Xcode 27.3 behave as the Xcode 26.6 build did (1311 frames presented, no refusals), and that the GPU still runs at the lowest operating point (310 MHz of up to 1550); raising it is not part of this round.",
   "Boot 19 video (owner, 7 s): the panel shows the macOS Setup Assistant 'hello' page with the wallpaper and the animated greeting; colours look plausible. Seen: a notch drawn at the top centre (the Mac17,11 identity), a jagged strip along the top edge in some frames, and very slow frame updates (one CPU core, GPU at its lowest clock, CPU copy with per-pixel 10-bit to 8-bit conversion for every frame).",
   "Boot 19 (formats 550/551 made BGR10A2Unorm over plane 0, text fixup removed, gamut still the profile's Rec2020): WindowServer no longer aborts. The instance that starts before the GPU is up ends as before (pid 106, 54.4 s); the next one (pid 246) is still running when the log ends at 234 s, loginwindow and the Setup Assistant language chooser start, and the owner reports a graphical desktop on the panel. So the nil display-destination texture was the last cause of the abort loop, the frontend mapping together with the inherited 'b3a8' scanout conversion carries the picture, and the four-byte text fixup is not needed for it. Not known from this boot: which format WindowServer asked for and the swap counters, because kernel log capture nearly stops once WindowServer owns the display (about 80 s: only the log writer's own ticks are recorded afterwards, no GPU, display or plugin lines). Colours through this path are not verified (extended range and the 8-bit alpha plane are dropped). Input was not tested.",
   "Reference found on 2026-12-21: github.com/nansi00/OPPO-Pad-Mini-macOS-Release (BSD-2-Clause-Patent) runs macOS 27.3 26C5035r on an Adreno 829 (chip id 0x44030a20, a8xx gen2, two slices: the device entry this port's X2-45 Mesa entry borrowed its geometry from) with the same user-space route, the framework's build-turnip-darwin.py and build-adreno-metal-plugin.py for macos27 (its scripts/prepare_runtime_inputs.py). It avoids the two-plane XR10 display destination by the device-tree property artwork-display-gamut = sRGB, which board.toml now sets too; the frontend's 550/551 mapping stays as the fallback and the 'ST ok' / 'SR!' lines will show which format WindowServer asks for. That port also keeps the four-byte text fixup this port removed, and adds others; they are not taken. Its GPU clock bring-up (GPUCC PLL0, GMU at 475 MHz, ACD) in Opd2515GpuProbe.cpp is a reference for this port's later clock work.",
@@ -379,6 +385,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",
   "board.toml: board.toml gained the display gamut property (see configuration and gpu). Nothing specific to this area changed.",
   "board.toml: changed after boot 18 (see gpu and configuration). Nothing specific to this area changed.",
   "board.toml: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
@@ -541,6 +548,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the boot 20 diagnostics (see diagnostics and input). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed after boot 17 (see gpu): the crash-report capture keeps one page per report. Nothing else in this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the crash-report capture of boot 17 (see gpu): whole pages written to the in-memory Data volume are offered to yogaDataPageWritten, which copies the first pages of a WindowServer crash report for the sampler to print. No block is changed and nothing is written to the disk.",
@@ -579,6 +587,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tools/pack-stage1-esp.py: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",
   "Boot 19 showed the on-disk boot log stops recording kernel output about 25 s after WindowServer stays up: the capture point is in _cnputc, and console_write returns before it once the graphical interface sets disableConsoleOutput. patches/xnu/surface-log-after-console-off.patch feeds the characters to yoga_bootlog_putc on that early-return path (console_write and console_write_unbuffered), so GPU, display and plugin lines keep reaching the log. CI only; Hardware: NOT RUN.",
   "tests/yoga-worker.cpp: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   "tests/yoga-worker.cpp: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
@@ -609,7 +618,7 @@ evidence = []
 id = "packaging"
 status = "planned"
 components = ["XnuPrelink"]
-paths = ["tests/yoga-launch-policy.py", "scripts/build-yoga-usb-storage.py", "tools/pack-yoga-isc.py", "scripts/package.sh", ".github/workflows/package.yml", ".github/workflows/stage1-kernel.yml", "tools/**", "patches/armcpu/**", "patches/unixnu/**"]
+paths = ["tests/yoga-launch-policy.py", "scripts/build-yoga-usb-storage.py", "tools/pack-yoga-isc.py", "scripts/package.sh", ".github/workflows/package.yml", ".github/workflows/stage1-kernel.yml", "tools/**", "patches/armcpu/**", "patches/unixnu/**", "boot-menu.toml"]
 inputs = [
   "GitHub Actions macos-26 runner, the macOS 27.3 IPSW members named by the OS profile.",
 ]
@@ -620,6 +629,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "Round 21: boot-menu.toml lists further menu entries that start the same kernel with other boot arguments (tools/pack-stage1-esp.py writes them into unixnu.toml and the manifest's boot_args_variants; timeout 8 s). The main entry carries the new switches (smp=1, surface-fb-wc=1, early GPU start); 'onecore' is the same on one core (smp=0 cpus=1); 'boot20' is boot 20's configuration (one core, device-mapped scanout, GPU start at report 12). tools/make-surface-usb-disk.py appends the storage arguments to every such entry and takes --entry ID with --update-loader to change which entry starts by itself. tools/build-local.sh restores the ArmCpu checkout to its pinned files before applying the three patches (the third changes lines of the first, so the earlier per-patch already-applied check would fail on a second run). Variant logic and menu rewriting tested on Linux against this repository's board.toml; the menu itself (UniXNU.efi: number keys, up/down, Enter) has not been used with more than one kernel entry on this device.",
   "tools/make-surface-usb-disk.py: --update-loader and --dump-log no longer need --disk (owner's request of 2026-12-21, his T7 is always disk4). Rather than assume a number, find_disk() takes the one attached external USB disk that passes check_disk and inspect_disk (partition geometry, SHNGROOT header and hash, YOGALOG1 header) and stops when there is none or more than one; --dump-log now asks for root up front. Making a disk still needs --disk and the typed confirmation. tools/build-local.sh prints the single command without a disk number. Selection logic tested on Linux with mocked disks (one, one among others, none, two); not yet run on the Mac.",
   "tools/build-local.sh: first full local run (owner's Mac, Xcode 27.3 build 27C47, device repository at f3b4abd, log build-20261221-222620) used the local restore image, built Turnip (18457800 bytes) and the Metal plugin and GPU addon, and stopped at the kernel step with 'unixnu: cmake not found on PATH'. GitHub's image carries cmake; the script's tool list now has cmake and, when Xcode does not provide it, unifdef (the kernel step requires git, make, clang, cmake, ninja, unifdef).",
   "tools/build-local.sh: at the owner's request the bundle is no longer copied to ~/Downloads; it stays in <work>/bundles with the previous one beside it, and the build ends by printing the make-surface-usb-disk.py --update-loader command for it. Syntax-checked only.",

@@ -1,0 +1,104 @@
+diff --git a/ArmCpu.cpp b/ArmCpu.cpp
+index 88379d4..48926dc 100644
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -17,6 +17,22 @@ extern "C" void rtclock_intr (unsigned int);
+ // Kernel-internal entries used for secondary CPU startup (Darwin 23 osfmk).
+ extern "C" vm_offset_t ml_static_vtop (vm_offset_t);
+ extern "C" char LowResetVectorBase[], LowResetVectorEnd[], ResetHandlerData[], const_boot_args[];
++
++// Surface Pro 12-inch 2nd Edition: the instructions a secondary core runs first when PSCI CPU_ON starts it at EL2.
++// Source: patches/armcpu/surface-el2-entry.S of the device repository; tools/gen-surface-el2-entry.py assembles it and
++// checks these words. Run with the MMU off from the array's physical address; x0 holds the address to enter EL1 at.
++static const uint32_t kSurfaceEl2Entry[] __attribute__ ((aligned (64))) = {
++  0xd5034fdf, 0xd5384244, 0xf100209f, 0x540008c1, 0xd2b00004, 0xf2c06004, 0xf2e02004, 0xd51c1104,
++  0xd5033fdf, 0xd51c117f, 0xd51ce07f, 0xd51c211f, 0xd53c1105, 0xb71000e5, 0xd53ce104, 0xb2400484,
++  0xd51ce104, 0xd2867fe4, 0xd51c1144, 0x14000006, 0xd53ce104, 0xb2760484, 0xd51ce104, 0xd2a00604,
++  0xd51c1144, 0xd5380504, 0xd3482c84, 0xb40000c4, 0xf1003c9f, 0x54000080, 0xd53b9c04, 0xd34b3c84,
++  0x14000002, 0xd2800004, 0xd51c1124, 0xd5033fdf, 0xd5380004, 0xd51c0004, 0xd53800a4, 0xd51c00a4,
++  0xd5380704, 0xd378ec84, 0xb40000e4, 0xd2fffe84, 0xd51c1184, 0xd51c11a4, 0xd51c11df, 0xd51c319f,
++  0xd51c31bf, 0xd5380404, 0xd3586c84, 0xb4000104, 0xd53cc9a4, 0xb2400c84, 0xd51cc9a4, 0xd5033fdf,
++  0xd51ccb1f, 0xd518ccff, 0xd5033fdf, 0xd51ce23f, 0xd51be23f, 0xd51be33f, 0xd2810004, 0xf2a61a04,
++  0xb7100065, 0xd5181004, 0x14000002, 0xd51d1004, 0xd5033fdf, 0xd51c4020, 0xd28078a4, 0xd51c4004,
++  0xd69f03e0, 0xd61f0000
++};
+ extern "C" kern_return_t processor_start (processor_t);
+ extern "C" kern_return_t kernel_thread_start (void (*) (void *, wait_result_t), void *, thread_t *);
+ extern "C" void thread_deallocate (thread_t);
+@@ -129,6 +145,7 @@ class ArmCpu : public IOCPU {
+   bool skipGic = false;
+   bool diagnosePower = false;
+   bool secondary = false;
++  bool inert = false;           // a cpu node this driver holds without running the core (see probe)
+   bool bootInitialized = false;
+   uint32_t logicalId = 0;
+   bool mapGic (void);
+@@ -404,13 +421,14 @@ IOService *ArmCpu::probe (IOService *provider, SInt32 *score)
+   }
+   memcpy (&id, reg->getBytesNoCopy (), sizeof (id));
+   const int cpu = ml_get_cpu_number (id);
+-  if (cpu < 0 || static_cast<unsigned> (cpu) >= kArmCpuSlots) { return nullptr; }
+-  if (cpu != ml_get_boot_cpu_number ()) {
+-    unsigned smp = 0;
+-    PE_parse_boot_argn ("smp", &smp, sizeof (smp));
+-    if (smp == 0) {
+-      return nullptr; // Secondary startup is opt-in (smp=1).
+-    }
++  unsigned smp = 0;
++  PE_parse_boot_argn ("smp", &smp, sizeof (smp));
++  // Surface: a cpu node that will not run (left out of the topology by cpus=N, or smp=0) is held by this driver without
++  // starting the core. Declining it hands the node to the prelinked AppleARMCPU, which panics with "CPU configuration in
++  // device tree is invalid" (fifth Surface boot). One device tree with every core then serves both smp=1 and cpus=1 smp=0.
++  if (cpu < 0 || static_cast<unsigned> (cpu) >= kArmCpuSlots || (cpu != ml_get_boot_cpu_number () && smp == 0)) {
++    inert = true;
++    return this;
+   }
+   return IOCPU::probe (provider, score);
+ }
+@@ -591,6 +609,14 @@ void ArmCpu::enableGic (void)
+ 
+ bool ArmCpu::start (IOService *provider)
+ {
++  if (inert) {
++    // IOService::start, not IOCPU::start: the core is not registered with the kernel and is never asked to start.
++    OSData *reg = OSDynamicCast (OSData, provider->getProperty ("reg"));
++    uint32_t physical = 0;
++    if (reg != nullptr && reg->getLength () >= sizeof (physical)) { memcpy (&physical, reg->getBytesNoCopy (), sizeof (physical)); }
++    printf ("ArmCpu: cpu node 0x%x held, core not started\n", physical);
++    return IOService::start (provider);
++  }
+   unsigned skip = 0;
+   PE_parse_boot_argn ("armcpu-skip-gic", &skip, sizeof (skip));
+   skipGic = skip != 0;
+@@ -1328,11 +1354,30 @@ kern_return_t ArmCpu::startCPU (vm_offset_t, vm_offset_t)
+   // PSCI 0.2 CPU_ON (SMC64 function id); the entry point is the kernel's physical reset vector page, whose reset
+   // code selects this core's cpu_data entry by MPIDR affinity. The context id is unused by that code.
+   uint64_t entry = static_cast<uint64_t> (ml_static_vtop (reinterpret_cast<vm_offset_t> (LowResetVectorBase)));
++  // Surface: the firmware starts the new core at EL2. It then runs kSurfaceEl2Entry first, from that array's physical
++  // address, with the reset vector as the context id (x0); the array gives EL2 the boot core's state and returns to EL1
++  // at the reset vector. armcpu-el2-entry=0 gives the reset vector to the firmware directly, as the baseline does.
++  uint64_t first = entry, context = 0;
++  unsigned el2Entry = 1;
++  PE_parse_boot_argn ("armcpu-el2-entry", &el2Entry, sizeof (el2Entry));
++  if (el2Entry != 0) {
++    const uint64_t stub = static_cast<uint64_t> (ml_static_vtop (reinterpret_cast<vm_offset_t> (&kSurfaceEl2Entry[0])));
++    if (stub != 0 && (stub & 3) == 0) {
++      cleanToMemory (kSurfaceEl2Entry, sizeof (kSurfaceEl2Entry));
++      first = stub;
++      context = entry;
++    }
++  }
++  static volatile uint32_t told = 0;
++  if (__atomic_exchange_n (&told, 1U, __ATOMIC_ACQ_REL) == 0) {
++    printf ("ArmCpu: secondary entry 0x%llx, reset vector 0x%llx, EL2 entry %s\n", static_cast<unsigned long long> (first),
++            static_cast<unsigned long long> (entry), first != entry ? "used" : "not used");
++  }
+   cleanToMemory (LowResetVectorBase, 0x10000);   // reset vector, start_cpu and the code up to the MMU enable
+   cleanToMemory (ResetHandlerData, 0x1000);
+   cleanToMemory (const_boot_args, 0x1000);
+   armcpu_smp_step[logicalId] = 4;
+-  int64_t result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);
++  int64_t result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, first, context);
+   armcpu_smp_psci_rc[logicalId] = static_cast<int32_t> (result);
+   return result == 0 ? KERN_SUCCESS : KERN_FAILURE;
+ }

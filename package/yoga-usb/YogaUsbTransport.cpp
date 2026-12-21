@@ -628,6 +628,8 @@ extern "C" void yoga_clock_sample(void)
 
 void yogaSampleReport()
 {
+    // Set once the driver bring-up has taken the GPU: the read-only probe written for a GPU at rest is skipped after that.
+    static bool surfaceLiveStarted;
     static uint64_t reports;
     const uint64_t current = reports + 1;
     yogaSampleProgress(current, 1);
@@ -655,12 +657,17 @@ void yogaSampleReport()
     }
     // Surface: one read-only look at the Adreno X2 power state (surface-gpu-probe=1), about half a minute in,
     // when storage and the log writer are settled. It sleeps between register blocks; the sampler waits.
-    if (current == 8) surface_gpu_probe();
+    if (current == 8 && !surfaceLiveStarted) surface_gpu_probe();
     // Surface: bounded GMU cold boot (surface-gpu-gmu=1), after the probe has printed the state it starts from.
     if (current == 12) surface_gpu_gmu_boot();
     // Surface: the driver bring-up that keeps the GPU (surface-gpu-live=1). It and the bounded test above
     // are alternatives: each returns at once unless its own boot argument is set.
-    if (current == 12) (void)surface_gpu_live_bringup();
+    // surface-gpu-live-at=N picks the report (about 5 s apart) at which the bring-up starts. Boots 14 to 20 started it at
+    // report 12, a minute in: WindowServer's first instance aborted without an accelerator and the first picture came at 96 s.
+    // The default is now report 2, about 10 s in, before WindowServer asks for an accelerator (24 s in boot 20).
+    static unsigned liveAt;
+    if (!liveAt && (!PE_parse_boot_argn("surface-gpu-live-at", &liveAt, sizeof(liveAt)) || liveAt < 2 || liveAt > 60)) liveAt = 2;
+    if (current == liveAt) surfaceLiveStarted = surface_gpu_live_bringup();
     if (current >= 20 && current % 10 == 0) surface_gpu_live_report();
     if (current >= 20 && current % 4 == 0) surface_gpu_rows_report();
     yogaCrashReport();

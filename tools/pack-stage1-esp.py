@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -227,6 +228,29 @@ def main():
         if args.gpu_addon is not None:
             shutil.copy2(args.gpu_addon, payloads_dir / 'kernel.macho.gpuaddon')
             print(f'GPU addon: {args.gpu_addon.stat().st_size} bytes, GpuAddon ADT slot checked')
+    # Further menu entries that start the same kernel with other arguments (boot-menu.toml of the device repository:
+    # timeout, and [[variant]] with id, title, remove = argument names to drop, add = arguments to append). One bundle
+    # then carries the new switches and the way back, and trying another combination is a restart, not a rebuild. Only
+    # the USB root bundle has them.
+    menu_path = device_root / 'boot-menu.toml'
+    menu_cfg = tomllib.loads(menu_path.read_text()) if usb_root and menu_path.is_file() else {}
+    menu_variants = []
+    for variant in menu_cfg.get('variant', []):
+        identifier, drop = str(variant['id']), {str(name) for name in variant.get('remove', [])}
+        if identifier in ('xnu', 'reset') or identifier in {item[0] for item in menu_variants} or not identifier.isidentifier():
+            raise SystemExit(f'boot-menu.toml: id {identifier!r} is taken or not a plain name')
+        kept = [item for item in kernel_args.split() if item.lstrip('-').split('=', 1)[0] not in drop]
+        missing = drop - {item.lstrip('-').split('=', 1)[0] for item in kernel_args.split()}
+        if missing:
+            raise SystemExit(f'boot-menu.toml {identifier}: remove names arguments that are not passed: {sorted(missing)}')
+        added = [str(item) for item in variant.get('add', [])]
+        for item in added:
+            # The kernel is sealed once, for the main arguments; these three flip code the seal does not model.
+            if item.lstrip('-').split('=', 1)[0] in ('validation_disables', 'serverperfmode', 'lcks'):
+                raise SystemExit(f'boot-menu.toml {identifier}: {item} is not allowed with one sealed kernel')
+        menu_variants.append((identifier, str(variant['title']), ' '.join(kept + added)))
+    if len({kernel_args, *(item[2] for item in menu_variants)}) != 1 + len(menu_variants):
+        raise SystemExit('boot-menu.toml: two menu entries would start with the same arguments')
     early_reset_args = f'yoga-early-reset=1 {kernel_args}'
     early_reset_kernel = 'kernel.early-reset.macho'
     reset_after = '_PE_init_platform'
@@ -269,7 +293,7 @@ def main():
     unixnu_toml = (
         'version = 1\n'
         '[boot]\n'
-        'timeout = 3\n'
+        f'timeout = {int(menu_cfg.get("timeout", 3))}\n'
         'default = "xnu"\n'
         '[kits]\n'
         'autoload = false\n'
@@ -282,6 +306,15 @@ def main():
         'path = "Payloads/kernel.macho"\n'
         + ('initrd = "Payloads/scratch-data.img"\n' if usb_root else '') +
         f'args = {json.dumps(kernel_args)}\n'
+        + ''.join(
+            '[[entry]]\n'
+            f'id = {json.dumps(identifier)}\n'
+            f'title = {json.dumps(entry_title)}\n'
+            'type = "xnu"\n'
+            'path = "Payloads/kernel.macho"\n'
+            'initrd = "Payloads/scratch-data.img"\n'
+            f'args = {json.dumps(entry_args)}\n'
+            for identifier, entry_title, entry_args in menu_variants) +
         '[[entry]]\n'
         'id = "reset"\n'
         'title = "Restart"\n'
@@ -304,6 +337,7 @@ def main():
             hashes[path.relative_to(out_dir).as_posix()] = hashlib.file_digest(stream, 'sha256').hexdigest()
     manifest = {
         'boot_args': kernel_args,
+        'boot_args_variants': {identifier: entry_args for identifier, _, entry_args in menu_variants},
         'usb_root_extent_required': usb_root,
         'unique_chip_id': args.unique_chip_id,
         'files': {p.relative_to(out_dir).as_posix(): p.stat().st_size for p in files},

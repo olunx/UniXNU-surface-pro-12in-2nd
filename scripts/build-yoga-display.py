@@ -145,6 +145,20 @@ body = once(body,
         }
         if(half) {
             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}""")
+# Surface: the scanout is plain memory that the display controller reads, but the baseline maps it as device memory
+# (kIOMapInhibitCache), where each 4-byte store is its own bus write; the baseline measured 143-285 ms for one frame.
+# surface-fb-wc=1 maps it write-combined (normal, non-cacheable) instead, so stores leave in whole lines. The copy
+# code and the bytes stored are unchanged. The console keeps its own device mapping of the same memory.
+body = once(body,
+            '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);\n'
+            '        if(!mapping)return false;\n'
+            '        bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&',
+            '        unsigned surfaceWc=0;PE_parse_boot_argn("surface-fb-wc",&surfaceWc,sizeof(surfaceWc));\n'
+            '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,surfaceWc==1?kIOMapWriteCombineCache:kIOMapInhibitCache);\n'
+            '        if(!mapping && surfaceWc==1) {surfaceWc=2;mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);}\n'
+            '        IOLog("Yoga FB: scanout mapping %s\\n",!mapping?"failed":surfaceWc==1?"write-combined":surfaceWc==2?"device (write-combined refused)":"device");\n'
+            '        if(!mapping)return false;\n'
+            '        bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&')
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
               f'sys.path.insert(0, {str(driver.parent)!r})\nfrom kernel_target import')

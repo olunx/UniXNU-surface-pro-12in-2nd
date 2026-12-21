@@ -183,7 +183,16 @@ void native_legacy_surface_rejected(uint64_t w, uint64_t h, uint32_t fmt, uint32
         IOLog("Yoga FB: rejected surface %llux%llu fmt=%x planes=%u stride=%llu allocation=%llu bytes=%llu\n",
               w, h, fmt, planes, stride, allocation, bytes);
 }
-void native_legacy_copy_timing_observed(uint64_t,uint64_t) {}
+// How long each frame's copy into the scanout took (counter ticks from the driver), for the report below.
+static uint64_t copyTicksTotal, copyTicksWindow, copyTicksMax, copyCountWindow, copyCountTotal;
+void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t) {
+    __atomic_add_fetch(&copyTicksTotal, ticks, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&copyTicksWindow, ticks, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&copyCountWindow, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&copyCountTotal, 1, __ATOMIC_RELAXED);
+    uint64_t seen = __atomic_load_n(&copyTicksMax, __ATOMIC_RELAXED);
+    while (ticks > seen && !__atomic_compare_exchange_n(&copyTicksMax, &seen, ticks, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
 void native_legacy_retirement_observed(IOService *) { count(retired); }
 void native_legacy_gpu_fallback_observed(int) { count(faults); }
 void native_legacy_vsync_observed(unsigned event,unsigned hz) {
@@ -206,5 +215,16 @@ void yoga_display_report(void) {
           sample(clients),sample(offered),sample(copied),sample(retired),sample(rejected),sample(faults),sample(stage),sample(lastHz));
     IOLog("Yoga FB: requests=%u power=%u vsync=%u late=%u validated=%u invalidSurfaces=%u\n",
           sample(opens),sample(lastPower),sample(vsyncs),sample(missed),sample(validated),sample(invalidSurfaces));
+    // Copy cost since the previous report and over the whole boot; the window's maximum is cleared with it.
+    uint64_t hz;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    const uint64_t n = __atomic_exchange_n(&copyCountWindow, 0, __ATOMIC_RELAXED);
+    const uint64_t ticks = __atomic_exchange_n(&copyTicksWindow, 0, __ATOMIC_RELAXED);
+    const uint64_t worst = __atomic_exchange_n(&copyTicksMax, 0, __ATOMIC_RELAXED);
+    const uint64_t all = __atomic_load_n(&copyCountTotal, __ATOMIC_RELAXED);
+    if (hz && all)
+        IOLog("Yoga FB: copy window n=%llu mean_us=%llu max_us=%llu | boot n=%llu mean_us=%llu\n",
+              (unsigned long long)n, n ? ticks * 1000000ull / hz / n : 0ull, worst * 1000000ull / hz, (unsigned long long)all,
+              __atomic_load_n(&copyTicksTotal, __ATOMIC_RELAXED) * 1000000ull / hz / all);
 }
 }

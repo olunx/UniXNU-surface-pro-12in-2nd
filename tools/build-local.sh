@@ -261,13 +261,14 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"
-for patch in hamoa-12-cpu.patch surface-gicv4.patch; do
-    # A second run finds the tree already patched: apply only what is not there yet.
-    if git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply --check "$DEVICE/patches/armcpu/$patch" 2>/dev/null; then
-        git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$DEVICE/patches/armcpu/$patch"
-    elif ! git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply --reverse --check "$DEVICE/patches/armcpu/$patch" 2>/dev/null; then
-        fail "patches/armcpu/$patch neither applies nor is already applied"
-    fi
+# The CPU driver's patches build on each other (the third changes lines of the first), so an already patched checkout from
+# an earlier run cannot be checked patch by patch: put its files back as the pinned revision has them, then apply all three.
+armcpu="$UNIXNU_OUT_DIR/tree/drivers/ArmCpu"
+git -C "$armcpu" rev-parse --is-inside-work-tree >/dev/null || fail "$armcpu is not a git checkout"
+[[ "$(git -C "$armcpu" rev-parse --show-toplevel)" == "$(cd "$armcpu" && pwd -P)" ]] || fail "$armcpu is not its own checkout"
+git -C "$armcpu" checkout --quiet -- .
+for patch in hamoa-12-cpu.patch surface-gicv4.patch surface-el2-secondary.patch; do
+    git -C "$armcpu" apply "$DEVICE/patches/armcpu/$patch"
 done
 (cd UniXNU && ./unixnu build kernel --skip-prelink)
 

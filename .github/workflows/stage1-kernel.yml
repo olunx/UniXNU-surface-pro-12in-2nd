@@ -168,6 +168,7 @@ jobs:
           set -euo pipefail
           git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/patches/armcpu/hamoa-12-cpu.patch"
           git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/patches/armcpu/surface-gicv4.patch"
+          git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/patches/armcpu/surface-el2-secondary.patch"
           ./unixnu build kernel --skip-prelink
 
       - name: Prelink the macOS kernel and extensions
