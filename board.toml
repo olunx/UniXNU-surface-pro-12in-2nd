@@ -162,6 +162,10 @@ kernel_args = [
   # The framework's idle compressor stays off: with 5.77 GiB it starts 30 s in. Boot 25: 96 frames from 86 to 126 s against
   # 36 to 45 with it; no difference later.
   "vm_idle_compress_target_mb=0",
+  # The compressor's pool, in pages: 1 GiB. On this kernel's small address layout (48 GiB) the pool is otherwise the size of
+  # memory, and its range (pool + 5 GiB for the swap files) left the three kmem ranges 429 MiB each with the 14 GiB window
+  # (boot 29: no picture). With this, boot 30: compressor 6 GiB, the ranges 2883 MiB each, picture as in boot 27.
+  "vm_compression_limit=262144",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",
