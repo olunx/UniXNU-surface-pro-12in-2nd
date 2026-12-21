@@ -251,6 +251,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "package/yoga-usb/SurfaceUsbInput.cpp: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaAdrenoRuntime.cpp: changed for round 28 (automatic memory window with the 34-page bootstrap pool, GPU operating points 2 and 3, menu entries mem6g, opp572, opp760; see memory and gpu). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceGpuGmu.h: changed for round 27 (GPU operating point switch, submit phase timing, late GPU start and menu entries; see gpu). Nothing else specific to this area changed.",
@@ -313,6 +314,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "Round 32, not yet built (2026-12-22). The status report prints what the core does with its time: 'Yoga GPU units' are differences of A8XX performance counters (SP busy, ALU, waits for TP/UCHE/RB, idle, fragment, texture and compute instructions; TP busy, waits, pixels; RB busy, waits, 2D; CCU busy; UCHE busy and memory latency), selected through the BR aperture after clock gating (events and registers of Linux's a8xx_perfcntrs and a6xx.xml, flush as a8xx_perfcntr_flush), with the clock measured from CP counter 0; 'Yoga GPU jobs' and 'slow job' print the driver's own per-job durations with the sending process. surface-gpu-units=0 leaves the counters alone. Reason: a frame of about 13 million pixels takes 250 ms at 410 MHz, some eight core cycles a pixel for the whole GPU. The menu entry 'tiles' drops tu-debug=sysmem.",
   "CORRECTION of the boot 31 entry below (2026-12-22): 'does not hold without ACD' is not established. That boot also used the 14 GiB window, which has since failed in the same way at 410 MHz (see memory). The GPU hang at fence 101 is a fact; whether the operating point or the window caused it is open until opp572 has run with the 6 GiB window.",
   "Boot 31 (2026-12-22, dev at 16888fe, entry opp572 with vm_compression_limit=262144 through --args; log of 314 s; the owner saw the pointer and no picture). 572 MHz does not hold without ACD on this machine. The bring-up passed as before ('Surface GPU live opp: asked=2 kHz=572000 level=128 bw_kBps=12449219', votes gx=0/800403 dep=fffc3ff bw=6a3ce8f3/6a7569d5/60000000, GMU gx-held with no fault, self-test st=0, up at stage 14 at 66.5 s). 37 frames reached the panel; at 79.5 s the driver reported '[adreno recovery] hang #1 fence=101 reason=0', no SMMU fault (fsr=0), restart refused (e00002c7, this port has no restart) and 'hangcheck failed'; after that no frame, and WindowServer restarted every 30 s without an accelerator. 760 MHz (opp760) was not tried and is not worth trying. Going above 410 MHz therefore needs ACD as Linux sets it up: the HFI feature control (HFI_FEATURE_ACD) and table (HFI_H2F_MSG_ACD, the qcom,opp-acd-level values) and the QMP message '{class: gpu, res: acd, val: 1}' to the AOSS, for which this port has no channel yet.",
@@ -595,6 +597,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed after boot 24 for the memory report line (see memory and gpu). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",
@@ -636,6 +639,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tests/yoga-worker.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "patches/xnu/series: changed for round 28 (automatic memory window with the 34-page bootstrap pool, GPU operating points 2 and 3, menu entries mem6g, opp572, opp760; see memory and gpu). Nothing else specific to this area changed.",
   "tests/yoga-worker.cpp: changed after boot 24 for the memory report line (see memory and gpu). Nothing else specific to this area changed.",
   "tools/pack-stage1-esp.py: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",

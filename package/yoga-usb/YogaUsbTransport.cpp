@@ -17,7 +17,7 @@ extern "C" void surface_gpu_probe(void);
 extern "C" void surface_gpu_gmu_boot(void);
 extern "C" bool surface_gpu_live_bringup(void);
 extern "C" void surface_vm_report(void);
-extern "C" void surface_usb_input_report(void) __attribute__((weak));
+extern "C" void surface_usb_input_report(void);
 extern "C" void surface_gpu_live_report(void);
 extern "C" void surface_gpu_rows_report(void);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
@@ -694,7 +694,7 @@ void yogaSampleReport()
     if (current >= 20 && current % 10 == 0) surface_gpu_live_report();
     if (current >= 20 && current % 4 == 0) surface_gpu_rows_report();
     surface_vm_report();
-    if (surface_usb_input_report && (current < 20 || current % 4 == 0)) surface_usb_input_report();
+    if (current < 20 || current % 4 == 0) surface_usb_input_report();
     yogaCrashReport();
     yogaSampleProgress(current, 2);
     if ((reports >= 30 || reports % 10 == 0) && yoga_display_report)
