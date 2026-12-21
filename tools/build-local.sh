@@ -19,7 +19,7 @@
 #
 # The pinned revisions of the other repositories are read from the workflow file, so the two cannot drift apart.
 #
-# The macOS system image: if the restore image named in board.toml [ipsw] is already on this Mac (in the output folder,
+# The macOS system image: if the restore image that the OS profile names is already on this Mac (in the output folder,
 # ~/Downloads/surface, ~/Downloads or the work directory), it is read from there; otherwise the three system images in it
 # (about 17 GB unpacked) are downloaded from Apple, with progress shown. UNIXNU_IPSW=<file> names the file directly. The
 # framework checks its version and build, and this repository checks the SHA-256 of each image taken from it.
@@ -175,10 +175,23 @@ while read -r repository revision directory; do
 done <<<"$checkouts"
 
 if [[ -z "${UNIXNU_IPSW:-}" ]]; then
-    image_name="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["ipsw"]["url"].rsplit("/", 1)[-1])' "$DEVICE/board.toml")"
-    for directory in "$OUT_DIR" "$HOME/Downloads/surface" "$HOME/Downloads" "$WORK"; do
+    # The restore image's name: the last part of the [ipsw] url in the framework's OS profile that board.toml selects.
+    image_name="$(python3 - "$DEVICE/board.toml" "$WORK/UniXNU/profiles/os" <<'PY' || true
+import sys, tomllib
+board = tomllib.load(open(sys.argv[1], 'rb'))
+def url(table):
+    return (table.get('ipsw') or {}).get('url', '')
+found = url(board)
+if not found:
+    name = board.get('os_profile') or next(t['os_profile'] for t in board.values() if isinstance(t, dict) and 'os_profile' in t)
+    profile = tomllib.load(open(f"{sys.argv[2]}/{name}/profile.toml", 'rb'))
+    found = url(profile) or url(profile.get('board', {}))
+print(found.rsplit('/', 1)[-1])
+PY
+)"
+    [[ -n "$image_name" ]] && for directory in "$OUT_DIR" "$HOME/Downloads/surface" "$HOME/Downloads" "$WORK"; do
         [[ -d "$directory" ]] || continue
-        found="$(find "$directory" -maxdepth 2 -type f -name "$image_name" 2>/dev/null | head -n 1)"
+        found="$(find "$directory" -maxdepth 2 -type f -name "$image_name" 2>/dev/null | head -n 1 || true)"
         if [[ -n "$found" ]]; then export UNIXNU_IPSW="$found"; break; fi
     done
 fi
