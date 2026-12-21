@@ -1,8 +1,8 @@
 name: Surface Pro 12in 2nd (macOS 27.3 Stage 1 ESP)
 
+# Started by hand only. Since 2026-12-21 the owner builds on his own Mac with tools/build-local.sh and has asked for online
+# builds to stay paused until he asks for one; a push no longer starts this workflow.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,9 +15,7 @@ env:
 
 jobs:
   build-stage1-esp:
-    # macos-26 is the image this build was developed on. On 2026-12-21 GitHub gave it no runner six times, so this
-    # is a trial of macos-15 (another arm64 pool); the first step selects the newest Xcode 26 that image carries.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 240
     steps:
       - name: Check out device repository
@@ -55,11 +53,6 @@ jobs:
       - name: Install host tools
         run: |
           set -euo pipefail
-          if [[ "${ImageOS:-}" == macos15 ]]; then
-            newest="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-            ls -d /Applications/Xcode*.app
-            if [[ -n "$newest" ]]; then sudo xcode-select -s "$newest"; fi
-          fi
           brew install llvm lld mtools dtc openssl@3 glslang shaderc spirv-tools bison pkgconf ninja rustup blacktop/tap/ipsw
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
