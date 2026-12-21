@@ -13,6 +13,12 @@ void yogaUsbLogUnlock(bool panic);
 bool yogaUsbLogRead(uint32_t block, uint8_t *bytes, uint32_t count);
 bool yogaUsbLogWrite(uint32_t block, const uint8_t *bytes, uint32_t count);
 bool yogaUsbLogSync();
+// The Data partition (surface-data=): the persistent store's window, in 4096-byte blocks from its start.
+bool yogaUsbDataConfigured();
+bool yogaUsbDataOpen(uint64_t blocks, const char **why);
+bool yogaUsbDataFresh();
+bool yogaUsbDataIO(bool write, uint64_t block, uint8_t *data, uint64_t count);
+bool yogaUsbDataSync();
 void yogaSampleReport();
 uint64_t yogaWriterProgress();
 bool yogaCriticalPending();

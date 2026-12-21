@@ -36,3 +36,10 @@ add = ["vm_compression_limit=262144"]
 id = "nousb"
 title = "5  No USB input"
 remove = ["surface-usb-input"]
+
+# Data in memory only, as before round 34, should the Data partition keep the system from starting. Nothing is kept, and the
+# partition is not touched.
+[[variant]]
+id = "ramdata"
+title = "6  Data in memory only (nothing is saved)"
+add = ["surface-data-off=1"]

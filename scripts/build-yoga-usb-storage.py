@@ -159,7 +159,7 @@ def adapt_transport():
     native = (upstream / 'NativeUfs.cpp').read_text()
     native = '#include "YogaUsbTransport.h"\n' + native
     native = body(native, 'static bool hostBringUp (', '  return yogaUsbStart (why);')
-    native = body(native, 'static unsigned storeMode (', '  return 0;')
+    native = adapt_store(native)
     native = body(native, 'bool NativeUfs::start (', '''  unsigned enabled = 0;
   if (!PE_parse_boot_argn ("yoga-usb-root", &enabled, sizeof (enabled)) || enabled != 1 ||
       !OSDynamicCast (IOPlatformExpertDevice, provider)) return false;
@@ -187,6 +187,30 @@ def adapt_transport():
     (OUTPUT / 'RootLayout.h').write_text(layout)
 
 
+def adapt_store(native):
+    """The persistent store's window on the USB disk's Data partition (yogaUsbData* in YogaUsbTransport.cpp) instead of on UFS."""
+    native = body(native, 'static unsigned storeMode (', '  return yogaUsbDataConfigured () ? 2 : 0;')
+    native = body(native, 'extern "C" int native_ufs_store_open (', '''  const char *reason = "";
+  const bool ok = yogaUsbDataOpen (blocks, &reason);
+  if (ok) {
+    gStoreRegionFirst = 0;
+    gStoreRegionBlocks = blocks;
+    if (firstLba) *firstLba = 0;
+  }
+  if (why) *why = reason;
+  return ok;''')
+    native = replace(native, 'if (hostRead4k (0, gStoreRegionFirst + rel, chunk, dst) != kIOReturnSuccess) { ok = 0; break; }',
+                     'if (!yogaUsbDataIO (false, rel, static_cast<uint8_t *> (dst), chunk)) { ok = 0; break; }')
+    native = replace(native, 'if (hostWrite4k (0, gStoreRegionFirst + rel, chunk, src, fua) != kIOReturnSuccess) { ok = 0; break; }',
+                     'if (!yogaUsbDataIO (true, rel, static_cast<uint8_t *> (const_cast<void *> (src)), chunk) ||\n'
+                     '        (fua && !yogaUsbDataSync ())) { ok = 0; break; }')
+    native = replace(native, '  const int ok = hostSyncCache () == kIOReturnSuccess;\n'
+                             '  storeAccount (&native_ufs_store_sync_ops', '  const int ok = yogaUsbDataSync ();\n'
+                             '  storeAccount (&native_ufs_store_sync_ops')
+    # The partition table of the tablet's UFS, which the store must not have damaged: there is none to compare here.
+    return body(native, 'extern "C" unsigned native_ufs_store_gpt_check (', '  return 0;')
+
+
 def adapt_ram_block(native):
     native = replace(native, '#include "SparseDisk.h"',
                      '#include "SparseDisk.h"\n#include "YogaDataOverlay.h"\n#include "YogaDataJournal.h"')
@@ -198,6 +222,10 @@ def adapt_ram_block(native):
   }
   if (isBig) printf("Yoga Data: journal enabled=%u next=%u\\n", (unsigned)journal.enabled, journal.cursor);
   memcpy(native_ram_block_seed_sha256,seedHash,32);''')
+    # The store is started over only when the disk tool has marked the partition new (--new-data), not by a boot argument.
+    native = replace(native, 'static bool discardRequested() { uint32_t v = 0; return PE_parse_boot_argn("data-reset", &v, sizeof v) && (v == 1 || v == 2); }',
+                     'static bool discardRequested() { return yogaUsbDataFresh(); }')
+    native = replace(native, '#include "YogaDataJournal.h"', '#include "YogaDataJournal.h"\n#include "YogaUsbTransport.h"')
     start = native.index('  if(isBig && !direct) {')
     end = native.index('  if(sparse.pages||isBig){', start)
     if 'return kIOReturnNotReady;' not in native[start:end]:
@@ -205,6 +233,8 @@ def adapt_ram_block(native):
     native = native[:start] + '''  bool firstWrite = false;
   if (isBig && !direct) {
     const bool write = buffer->getDirection() == kIODirectionOut;
+    // Until the store is attached, just before Data is mounted, a write would be lost with the memory that took it.
+    if (write && !storeAttached && yogaUsbDataConfigured()) { IOLockUnlock(gate); return kIOReturnNotReady; }
     actual = journal.transfer(big, yogaData, seedHash, buffer, write, block * 512, bytes, noMemory);
     firstWrite = write && actual == bytes && !yogaData.reported;
     if (firstWrite) yogaData.reported = true;

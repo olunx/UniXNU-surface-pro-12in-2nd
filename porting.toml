@@ -240,7 +240,7 @@ evidence = [
 id = "storage"
 status = "device-verified"
 components = ["ShengUfs", "RamBlock", "VerifiedRoot", "VirtioMmioBlock"]
-paths = ["patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch", "tests/account-bundle.py"]
+paths = ["patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch", "tests/account-bundle.py", "tests/data-partition.cpp", "tests/data-partition.py"]
 inputs = [
   "Internal Samsung KLUFG8RHKF 512 GB UFS (ACPI UFS0, QCOM24A5, at 0x1d84000) holding the Windows ESP, MSR, a BitLocker-protected system volume and a recovery partition. External USB stick for the ESP.",
 ]
@@ -251,6 +251,9 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "The T7 runs at USB 2 speed (boot 33: 1168861 blocks of 4 KiB in 144 s of payload time, about 33 MB/s; reads waited 1164 s in all). That, not the CPU, is most of the time to the desktop. SuperSpeed needs the combo PHY's lanes, which this port does not set up.",
+  "Round 34, not yet built (2026-12-22): the Data volume on the system disk. The packed seed stays the base and RamBlock's own persistent store (PersistOverlay.h, DirectDisk.h, unchanged, in its direct write-back mode as on sheng) keeps every changed page in partition 5; the store functions of NativeUfs.cpp go to yogaUsbData* in YogaUsbTransport.cpp instead of UFS. The kernel opens the partition only if it lies clear of the root windows and the log and begins with the disk tool's mark or the store's header; it starts a store over only on that mark. A refused command is repeated after REQUEST SENSE; a command may now take 20 s, because giving up on a slow cache flush would leave the transport out of step. The disk tool adds the partition to the free space (backup table first, other entries unchanged) after the owner types NEW DATA, and refuses a bundle whose seed is not the one the saved Data belongs to. The in-memory fallback is limited to 1 GiB. tests/data-partition.py: the tool's partition, the kernel's channel and RamBlock's store on one disk image, 11 power losses with a volatile write cache, 48 refused commands, nothing written outside the partition, tool and kernel agree on the seed identity. The saved Data is not encrypted.",
+  "Boot 33 (2026-12-22, owner's photo and log): the account volume works. macOS starts without Setup Assistant, logs in by itself (Finder and Dock at 149 s) and shows the desktop in Chinese. At about 266 s, on opening System Settings, the kernel panicked: zone map exhausted, 447956 elements of 4096 bytes in kalloc.type.var5.4096, 1749 MiB. Those are the pages of the in-memory Data disk (YogaDataOverlay allocates each page a write touches and never gives one back, limit 2 GiB). 68211 writes had reached it; swap was on and its files are on that same disk, so memory pressure itself filled memory. Wired memory grew from 0.9 to 3.8 GiB.",
   "Setup Assistant stops at 'Manually reformatted disk detected' (Shut down / Erase and restore) after the language page, boot 32 (owner's photo). This port has no recoveryOS or local policy for it to repair, so the choice leads nowhere; the owner was told not to choose Erase. tools/add-macos-account.py follows the framework's documented way instead: a first-install Data volume with a local administrator, Setup Assistant marked done and automatic login, made on the owner's Mac and put into the existing bundle without a build. Not yet booted. Host check: tests/account-bundle.py. That volume and the bundle hold the account's password and stay on that Mac. Data is still a RAM disk ('Yoga Data: journal enabled=0'): what is changed in macOS is lost at power-off. The reserved 4 GiB partition 4 is for making it persistent.",
   "package/yoga-usb/YogaUsbTransport.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "package/yoga-usb/SurfaceUsbInput.cpp: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
@@ -315,6 +318,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",
   "Boot 32 (6 GiB window, 410 MHz, system-memory rendering): no GPU fault, 5697 of 5697 fences. The slow frames belong to one page: Language Chooser (pid 357) sends frames of 6684 bytes of commands that take 154 to 170 ms each, 39 above 100 ms; none after it. In the 40 s after the language was chosen 1821 frames were shown, about 45 a second, with the longest job 22 ms, later 41 ms. Counters up to 98.5 s: SP busy half of the core's cycles, ALU working a third, about 20 fragment instructions for each texture instruction, so that page is mostly shader arithmetic and not memory. The counters go back to zero with the core's power, which the report took for a huge difference, and its second line was longer than one log line; both corrected.",
   "package/yoga-usb/YogaUsbTransport.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "Round 32, not yet built (2026-12-22). The status report prints what the core does with its time: 'Yoga GPU units' are differences of A8XX performance counters (SP busy, ALU, waits for TP/UCHE/RB, idle, fragment, texture and compute instructions; TP busy, waits, pixels; RB busy, waits, 2D; CCU busy; UCHE busy and memory latency), selected through the BR aperture after clock gating (events and registers of Linux's a8xx_perfcntrs and a6xx.xml, flush as a8xx_perfcntr_flush), with the clock measured from CP counter 0; 'Yoga GPU jobs' and 'slow job' print the driver's own per-job durations with the sending process. surface-gpu-units=0 leaves the counters alone. Reason: a frame of about 13 million pixels takes 250 ms at 410 MHz, some eight core cycles a pixel for the whole GPU. The menu entry 'tiles' drops tu-debug=sysmem.",
@@ -600,6 +604,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed after boot 24 for the memory report line (see memory and gpu). Nothing else specific to this area changed.",
@@ -642,6 +647,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tests/yoga-worker.cpp: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",
   "tests/yoga-worker.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "patches/xnu/series: changed for round 28 (automatic memory window with the 34-page bootstrap pool, GPU operating points 2 and 3, menu entries mem6g, opp572, opp760; see memory and gpu). Nothing else specific to this area changed.",
   "tests/yoga-worker.cpp: changed after boot 24 for the memory report line (see memory and gpu). Nothing else specific to this area changed.",
@@ -687,6 +693,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",
   "tools/add-macos-account.py: changed after boot 32 (counter report after a power cycle; local builds use the Data volume of tools/add-macos-account.py if it exists). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for round 28 (automatic memory window with the 34-page bootstrap pool, GPU operating points 2 and 3, menu entries mem6g, opp572, opp760; see memory and gpu). Nothing else specific to this area changed.",

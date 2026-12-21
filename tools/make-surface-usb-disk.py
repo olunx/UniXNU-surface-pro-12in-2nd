@@ -5,10 +5,16 @@
     sudo python3 make-surface-usb-disk.py --ipsw UniversalMac_27.3_26C5035r_Restore.ipsw \
         --bundle surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
     sudo python3 make-surface-usb-disk.py --update-loader --bundle surface-pro-12in-2nd-usb-root-esp.zip
+    sudo python3 make-surface-usb-disk.py --update-loader --new-data --bundle surface-pro-12in-2nd-usb-root-esp.zip
     sudo python3 make-surface-usb-disk.py --dump-log kernel-boot-log.bin
 
 --update-loader replaces only the loader, kernel and boot menu on partition 1 of a disk this tool made;
 the system images and the partition table stay as they are, and the boot log is emptied.
+--new-data, with --update-loader, gives macOS on the Surface a Data partition (partition 5, in the free space behind the others;
+nothing else on the disk moves), or marks the one that is there to be started over, which drops everything saved in it. The
+kernel then keeps the Data volume there instead of in memory, and later --update-loader runs leave it alone. The saved Data belongs
+to the first-install volume inside the bundle, so a bundle with another one (another run of add-macos-account.py) is refused
+unless --new-data is given.
 --update-loader and --dump-log need no --disk: they use the one attached external USB disk that carries
 this tool's layout (partition geometry, root window header and boot log header all checked), and stop
 if there is none or more than one. Making a disk (--ipsw) always needs --disk and the typed confirmation.
@@ -19,6 +25,7 @@ The disk is ERASED. It gets a GPT with four partitions, all on 1 MiB boundaries:
     2  root windows, raw             SHNGROOT header and the OS, SystemOS and App images of the IPSW
     3  boot log, raw                 YOGALOG1 header; the kernel writes its console log here
     4  data journal, raw             reserved, left unused
+    5  Data, raw                     only after --new-data: the changed pages of the macOS Data volume, not encrypted
 
 The kernel reads partitions 2 and 3 by absolute sector numbers that this tool appends to the boot
 arguments in the menu, so no file system and no file extents are involved. The X1E baseline kept the
@@ -73,6 +80,9 @@ ESP_SECTORS = 2 * 1024 * MIB // SECTOR
 LOG_BLOCKS = 1027                   # 4096-byte blocks, as YogaBootLog expects
 LOG_SECTORS = 8 * MIB // SECTOR
 JOURNAL_SECTORS = 4 * 1024 * MIB // SECTOR
+DATA_SECTORS = 256 * 1024 * MIB // SECTOR        # at most; a smaller disk gives what it has
+DATA_NEW = b'SURFNEW1'                      # first block of a Data partition the kernel is to start over
+DATA_STORE = b'SHNGDATA'                    # the store's own header (UniXNU RamBlock, PersistOverlay.h)
 
 
 class Refused(Exception):
@@ -453,8 +463,9 @@ def write_gpt(fd, root_sectors):
 def inspect_disk(fd):
     """Check that the disk carries this tool's layout; return (partitions, root bytes, log id)."""
     parts = read_gpt(fd)
-    if (len(parts) != 4 or parts.get(1) != (ESP_START, ESP_SECTORS) or parts[3][1] != LOG_SECTORS or
-            parts[2][0] != ESP_START + ESP_SECTORS or parts[3][0] != parts[2][0] + parts[2][1]):
+    if (not {1, 2, 3, 4} <= set(parts) <= {1, 2, 3, 4, 5} or parts.get(1) != (ESP_START, ESP_SECTORS) or parts[3][1] != LOG_SECTORS or
+            parts[2][0] != ESP_START + ESP_SECTORS or parts[3][0] != parts[2][0] + parts[2][1] or
+            (5 in parts and parts[5][0] < parts[4][0] + parts[4][1])):
         raise Refused('This disk does not carry the layout of this tool; make it with --ipsw first.')
     header = read_at(fd, parts[2][0] * SECTOR, HEADER_SIZE)
     magic, version, count, total = struct.unpack_from('<8sIIQ', header, 0)
@@ -465,6 +476,114 @@ def inspect_disk(fd):
     if log[:8] != b'YOGALOG1' or struct.unpack_from('<I', log, 24)[0] != LOG_BLOCKS:
         raise Refused('The boot log header on partition 3 is missing; make the disk again with --ipsw.')
     return parts, total, log[8:24].hex()
+
+
+def seed_identity(path):
+    """(bytes of the disk, SHA-256 identity) of a packed first-install Data volume, as RamBlock's SeedDisk.h computes it."""
+    blob = path.read_bytes()
+    if len(blob) < 32 or blob[:8] != b'DBRDISK1':
+        raise Refused(f'{path.name} is not a packed Data volume')
+    _, page, logical, count = struct.unpack_from('<IIQQ', blob, 8)
+    if page != 4096 or logical <= 1 << 31:
+        raise Refused(f'{path.name}: unexpected Data volume format')
+    digest = hashlib.sha256(b'SHNGSEED2' + struct.pack('<Q', logical))
+    cursor = 32 + 16 * count
+    for index in range(count):
+        offset, length = struct.unpack_from('<QQ', blob, 32 + 16 * index)
+        for at in range(0, length, 4096):
+            data = blob[cursor + at:cursor + at + 4096]
+            if any(data):
+                digest.update(struct.pack('<Q', (offset + at) // 4096) + data)
+        cursor += length
+    if cursor != len(blob):
+        raise Refused(f'{path.name} is damaged')
+    return logical, digest.digest()
+
+
+def store_sectors(logical):
+    """Room the persistent store needs for a disk of LOGICAL bytes: a header block, the bitmap and every page."""
+    pages = logical // 4096
+    return (1 + (pages + 32767) // 32768 + pages) * 4096 // SECTOR
+
+
+def data_state(fd, parts, seed):
+    """Of partition 5: 'none', 'new' (to be started over), 'ours' (Data of this seed), 'other' (of another one), 'unknown'."""
+    if 5 not in parts:
+        return 'none'
+    head = read_at(fd, parts[5][0] * SECTOR, 4096)
+    if head[:8] == DATA_NEW:
+        return 'new'
+    if head[:8] != DATA_STORE or struct.unpack_from('<I', head, 60)[0] != binascii.crc32(head[:60]) & 0xffffffff:
+        return 'unknown'
+    return 'ours' if (struct.unpack_from('<Q', head, 16)[0] * 4096, head[24:56]) == seed else 'other'
+
+
+def plan_data(fd, parts, logical):
+    """Where partition 5 is, or would go: from the end of partition 4 to the end of the disk, at most DATA_SECTORS."""
+    if 5 in parts:
+        first, count = parts[5]
+    else:
+        first = (parts[4][0] + parts[4][1] + 2047) // 2048 * 2048
+        # READ(10), which the kernel driver uses, reaches the first 2 TiB.
+        end = min(media_sectors(fd) - 2 - GPT_TABLE_SECTORS, 0xffffffff)
+        count = min(DATA_SECTORS, max(0, end - first) // 2048 * 2048)
+    need = store_sectors(logical)
+    if count < need:
+        raise Refused(f'the Data partition needs {need * SECTOR / 1e9:.0f} GB, there is room for {count * SECTOR / 1e9:.0f} GB')
+    return first, count
+
+
+def add_data_partition(fd, first, count):
+    """Add entry 5 to both copies of the partition table. The other entries, and everything outside the tables, stay as they are."""
+    sectors = media_sectors(fd)
+    copies = []
+    for own in (1, sectors - 1):
+        header = read_at(fd, own * SECTOR, SECTOR)
+        size = struct.unpack_from('<I', header, 12)[0]
+        checked = bytearray(header[:size])
+        struct.pack_into('<I', checked, 16, 0)
+        if (header[:8] != b'EFI PART' or size != 92 or struct.unpack_from('<I', header, 16)[0] != binascii.crc32(bytes(checked)) & 0xffffffff
+                or struct.unpack_from('<Q', header, 24)[0] != own or struct.unpack_from('<II', header, 80) != (GPT_ENTRIES, 128)):
+            raise Refused('a copy of the partition table is not as this tool wrote it; nothing was changed')
+        lba = struct.unpack_from('<Q', header, 72)[0]
+        table = read_at(fd, lba * SECTOR, GPT_ENTRIES * 128)
+        if struct.unpack_from('<I', header, 88)[0] != binascii.crc32(table) & 0xffffffff:
+            raise Refused('a copy of the partition table is damaged; nothing was changed')
+        copies.append((own, lba, header, table))
+    if copies[0][3] != copies[1][3] or any(copies[0][3][4 * 128:5 * 128]):
+        raise Refused('the two copies of the partition table differ, or entry 5 is taken; nothing was changed')
+    table = bytearray(copies[0][3])
+    struct.pack_into('<16s16sQQQ72s', table, 4 * 128, uuid.UUID(TYPE_RAW).bytes_le, uuid.uuid4().bytes_le, first, first + count - 1, 0,
+                     'surface-data'.encode('utf-16-le'))
+    crc = binascii.crc32(bytes(table)) & 0xffffffff
+    guid = uuid.UUID(bytes_le=copies[0][2][56:72])
+    # The backup first: whatever happens in between, one good copy remains.
+    for own, lba, _, _ in reversed(copies):
+        header = gpt_header(own, sectors - own, lba, sectors, guid, crc)
+        write_at(fd, lba * SECTOR, bytes(table))
+        write_at(fd, own * SECTOR, header)
+        os.fsync(fd)
+        if read_at(fd, lba * SECTOR, len(table)) != bytes(table) or read_at(fd, own * SECTOR, SECTOR) != header:
+            raise Refused('partition table readback mismatch')
+
+
+def mark_data_new(fd, first):
+    head = DATA_NEW + uuid.uuid4().bytes + bytes(4096 - 24)
+    write_at(fd, first * SECTOR, head)
+    os.fsync(fd)
+    if read_at(fd, first * SECTOR, 4096) != head:
+        raise Refused('Data partition readback mismatch')
+
+
+def confirm_data(name, state, count, assume_yes):
+    say('')
+    if state == 'none':
+        say(f'{name}: a new {count * SECTOR / 1e9:.0f} GB partition for the macOS Data volume goes into the free space of the disk. '
+            'The other partitions stay.')
+    else:
+        say(f'{name}: EVERYTHING SAVED IN macOS ON THE SURFACE WILL BE DROPPED (accounts, settings, files). The system stays.')
+    if not assume_yes and input('Type "NEW DATA" to continue: ').strip() != 'NEW DATA':
+        raise Refused('Confirmation text did not match; nothing was changed.')
 
 
 def read_gpt(fd):
@@ -589,7 +708,8 @@ def install_esp(bundle, files, config, line, storage_args, mount, report):
 
 def storage_arguments(starts, total_bytes, log_id):
     return (f'yoga-usb-root-lba={starts[2][0]} yoga-usb-root-sectors={total_bytes // SECTOR} '
-            f'yoga-usb-log-lba={starts[3][0]} yoga-usb-log-id={log_id}')
+            f'yoga-usb-log-lba={starts[3][0]} yoga-usb-log-id={log_id}'
+            + (f' surface-data={starts[5][0]},{starts[5][1]}' if 5 in starts else ''))
 
 
 def main():
@@ -608,12 +728,16 @@ def main():
                                                       '(default: the bundle\'s own, "xnu")')
     parser.add_argument('--update-loader', action='store_true',
                         help='replace only the loader bundle on a disk this tool made; needs --bundle')
+    parser.add_argument('--new-data', action='store_true',
+                        help='with --update-loader: make the partition that keeps the macOS Data volume, or start it over')
     parser.add_argument('--dump-log', type=Path, metavar='FILE',
                         help='read-only: copy the boot log partition of the disk to FILE for tools/read-yoga-boot-log.py')
     args = parser.parse_args()
     try:
         if sys.platform != 'darwin':
             raise Refused('This tool runs on macOS.')
+        if args.new_data and not args.update_loader:
+            raise Refused('--new-data goes with --update-loader and --bundle.')
         if args.list:
             list_disks()
             return
@@ -644,14 +768,36 @@ def main():
                 bundle = open_bundle(args.bundle, Path(scratch))
                 manifest, files, config, line = check_bundle(bundle)
                 name, info = check_disk(args.disk or find_disk())
+                seed = seed_identity(bundle / 'esp/EFI/UniXNU/Payloads/scratch-data.img')
+                fd = open_disk(name, write=False)
+                try:
+                    parts = inspect_disk(fd)[0]
+                    state = data_state(fd, parts, seed)
+                    place = plan_data(fd, parts, seed[0]) if args.new_data else None
+                finally:
+                    os.close(fd)
+                if args.new_data:
+                    confirm_data(name, state, place[1], args.yes)
+                elif state == 'other':
+                    raise Refused('The Data saved on this disk belongs to another first-install volume than the one in this bundle '
+                                  '(add-macos-account.py was run again, or this bundle has no account). Nothing was changed. Use the bundle '
+                                  'it was made with, or add --new-data to drop the saved Data and start over.')
+                elif state == 'unknown':
+                    raise Refused('Partition 5 holds no Data this port knows. Nothing was changed; --new-data starts it over.')
                 run('diskutil', 'unmountDisk', 'force', f'/dev/{name}', check=False, capture=True)
                 fd = open_disk(name, write=True)
                 try:
+                    if args.new_data:
+                        if state == 'none':
+                            add_data_partition(fd, *place)
+                        mark_data_new(fd, place[0])
                     starts, total, _ = inspect_disk(fd)
                     # A fresh, empty log: the next --dump-log then holds this boot only.
                     log_id = write_log(fd, starts[3][0] * SECTOR)
                 finally:
                     os.close(fd)
+                if args.new_data:
+                    time.sleep(3)        # macOS reads the partition table again when the writable node is closed
                 wait_for(name, f'/dev/r{name}s1')
                 storage_args = storage_arguments(starts, total, log_id)
                 report = {
@@ -681,6 +827,9 @@ def main():
                 run('diskutil', 'eject', f'/dev/{name}', check=False, capture=True)
             say('')
             say(f'Done. Boot arguments: {storage_args}')
+            say({True: 'Data: starts new on partition 5 at the next boot; from then on it is kept.',
+                 False: 'Data: kept on partition 5.' if 5 in starts else
+                        'Data: in memory only, lost at power-off (--new-data makes a partition for it).'}[args.new_data])
             entries = ['xnu', *manifest.get('boot_args_variants', {})]
             if len(entries) > 1:
                 say('Menu entries (number keys in the menu): ' + ', '.join(f'{n + 1} = {name}' for n, name in enumerate(entries))

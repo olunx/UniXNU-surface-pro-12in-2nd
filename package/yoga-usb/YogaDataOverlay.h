@@ -9,8 +9,9 @@ void yogaDataPageWritten(uint64_t index, const uint8_t *page);
 
 struct YogaDataOverlay {
     static constexpr uint64_t pageSize = 4096;
-    // Back the 4 GiB persistent Data journal on Yoga (6+ GiB RAM in XNU).
-    uint64_t limit = 2048ULL * 1024 * 1024;
+    // Data held in memory only (no Data partition in use). Boot 33 panicked with 1.75 GiB of these pages: the kernel's zone map was
+    // full. A refused write is an I/O error for the file system instead.
+    uint64_t limit = 1024ULL * 1024 * 1024;
     struct Leaf { uint8_t *page[512]; };
     struct Branch { Leaf *leaf[512]; };
     Branch *root[512] = {};

@@ -444,6 +444,161 @@ bool yogaJournalIO(bool write, uint32_t block, uint8_t *data, uint32_t count)
     return ok;
 }
 
+// The Data partition of the system disk (tools/make-surface-usb-disk.py --new-data): the window of RamBlock's persistent store
+// (PersistOverlay.h), which holds every page of the Data volume that differs from the seed in the loader bundle. The boot
+// argument surface-data=<first sector>,<sectors> names it; without it Data stays in memory, as before.
+namespace {
+uint64_t dataSector, dataSectors, dataWindow;     // the partition; dataWindow: 4096-byte blocks opened for the store
+bool dataFresh;                                   // the partition carries the tool's "start over" mark
+volatile uint64_t dataWritten, dataWriteUs, dataSyncs, dataSyncUs, dataLongestUs, dataRetries, dataErrors;
+
+bool dataArgument()
+{
+    static int state = -1;
+    if (state >= 0) return state;
+    char text[40] = {};
+    unsigned off = 0;
+    uint64_t value[2] = {};
+    unsigned field = 0, digits = 0;
+    state = 0;
+    if ((PE_parse_boot_argn("surface-data-off", &off, sizeof(off)) && off) ||
+        !PE_parse_boot_arg_str("surface-data", text, sizeof(text))) return false;
+    for (const char *p = text; *p; ++p) {
+        if (*p == ',' && !field && digits) { field = 1; digits = 0; continue; }
+        if (*p < '0' || *p > '9' || ++digits > 12) return false;
+        value[field] = value[field] * 10 + static_cast<uint64_t>(*p - '0');
+    }
+    if (field != 1 || !digits) return false;
+    dataSector = value[0];
+    dataSectors = value[1];
+    state = 1;
+    return true;
+}
+
+// One command of at most YOGA_USB_READ_BYTES through the shared buffer. A refused command (a unit attention, say) is asked for its
+// reason, which clears it, and sent again; a write of the same bytes to the same place may be repeated.
+bool dataCommand(bool write, uint32_t lba, uint8_t *data, uint32_t blocks)
+{
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        if (attempt) {
+            __atomic_fetch_add(&dataRetries, 1, __ATOMIC_RELAXED);
+            yoga_usb_msc_clear(&storage);
+        }
+        if (write) {
+            memcpy(storage.buffer, data, blocks * 4096ULL);
+            if (!yoga_usb_msc_write(&storage, lba, blocks * kSectorsPerBlock)) return true;
+        } else if (!yoga_usb_msc_read(&storage, lba, blocks * kSectorsPerBlock)) {
+            memcpy(data, storage.buffer, blocks * 4096ULL);
+            return true;
+        }
+    }
+    __atomic_fetch_add(&dataErrors, 1, __ATOMIC_RELAXED);
+    return false;
+}
+
+void dataLongest(uint64_t us)
+{
+    if (us > __atomic_load_n(&dataLongestUs, __ATOMIC_RELAXED)) __atomic_store_n(&dataLongestUs, us, __ATOMIC_RELAXED);
+}
+}
+
+bool yogaUsbDataConfigured()
+{
+    return dataArgument();
+}
+
+bool yogaUsbDataFresh()
+{
+    return dataFresh;
+}
+
+bool yogaUsbDataIO(bool write, uint64_t block, uint8_t *data, uint64_t count)
+{
+    if (!dataWindow || !data || !count || block >= dataWindow || count > dataWindow - block) return false;
+    while (count) {
+        const uint32_t n = count > YOGA_USB_READ_BYTES / 4096 ? YOGA_USB_READ_BYTES / 4096 : static_cast<uint32_t>(count);
+        // The lock is given back between commands, so a long write does not hold up the system volumes.
+        IOLockLock(ioLock);
+        if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+        const uint64_t start = xhci_now_us();
+        const bool ok = dataCommand(write, static_cast<uint32_t>(dataSector + block * kSectorsPerBlock), data, n);
+        const uint64_t spent = xhci_now_us() - start;
+        releaseBus();
+        IOLockUnlock(ioLock);
+        dataLongest(spent);
+        if (write) {
+            __atomic_fetch_add(&dataWritten, n * 4096ULL, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&dataWriteUs, spent, __ATOMIC_RELAXED);
+        }
+        if (!ok) {
+            printf("Surface Data: %s of block %llu failed\n", write ? "write" : "read", (unsigned long long)block);
+            return false;
+        }
+        block += n;
+        data += n * 4096ULL;
+        count -= n;
+    }
+    return true;
+}
+
+bool yogaUsbDataSync()
+{
+    if (!dataWindow) return false;
+    IOLockLock(ioLock);
+    if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+    const uint64_t start = xhci_now_us();
+    bool ok = false;
+    for (unsigned attempt = 0; attempt < 3 && !ok; ++attempt) {
+        if (attempt) {
+            __atomic_fetch_add(&dataRetries, 1, __ATOMIC_RELAXED);
+            yoga_usb_msc_clear(&storage);
+        }
+        ok = yoga_usb_msc_sync(&storage) == 0;
+    }
+    const uint64_t spent = xhci_now_us() - start;
+    releaseBus();
+    IOLockUnlock(ioLock);
+    dataLongest(spent);
+    __atomic_fetch_add(&dataSyncs, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&dataSyncUs, spent, __ATOMIC_RELAXED);
+    if (!ok) {
+        __atomic_fetch_add(&dataErrors, 1, __ATOMIC_RELAXED);
+        printf("Surface Data: cache flush failed\n");
+    }
+    return ok;
+}
+
+// The window is refused unless the partition holds it, lies on the disk clear of the root windows and the log, and its first block
+// is one that only this port writes there: the tool's mark, or the store's own header.
+bool yogaUsbDataOpen(uint64_t blocks, const char **why)
+{
+    *why = "";
+    if (!dataArgument()) *why = "no surface-data argument";
+    else if (dataWindow) *why = "already open";
+    else if (!storageReady || !logBlocks) *why = "the system disk is not ready";
+    else if (!blocks || blocks > dataSectors / kSectorsPerBlock) *why = "the Data partition is too small for this seed";
+    else if (!dataSector || dataSector % kSectorsPerBlock || dataSector >= storage.sectors ||
+             dataSectors > storage.sectors - dataSector) *why = "the Data partition is not on this disk";
+    else if ((dataSector < endSector && firstSector < dataSector + dataSectors) ||
+             (dataSector < logSector + logBlocks * uint64_t(kSectorsPerBlock) && logSector < dataSector + dataSectors))
+        *why = "the Data partition overlaps the system or the log";
+    if (**why) return false;
+    uint8_t *head = static_cast<uint8_t *>(IOMallocZero(4096));
+    dataWindow = blocks;
+    bool ok = head && yogaUsbDataIO(false, 0, head, 1);
+    if (!ok) *why = "its first block cannot be read";
+    else if (!memcmp(head, "SURFNEW1", 8)) dataFresh = true;
+    else if (memcmp(head, "SHNGDATA", 8)) {
+        *why = "its first block is not one of this port";
+        ok = false;
+    }
+    if (head) IOFree(head, 4096);
+    if (!ok) dataWindow = 0;
+    printf("Surface Data: partition at sector %llu, %llu MiB: %s\n", (unsigned long long)dataSector,
+           (unsigned long long)(dataSectors >> 11), !ok ? *why : dataFresh ? "marked new" : "in use");
+    return ok;
+}
+
 extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *outBytes)
 {
     if (outBytes) *outBytes = 0;
@@ -602,6 +757,8 @@ extern "C" {
 extern volatile uint64_t ml_cpu_up_processors;
 extern volatile uint32_t armcpu_core_timer[12], armcpu_core_sgi[12], armcpu_cpu_init_completed;
 extern volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram_block_failures;
+extern volatile uint64_t native_ram_block_resident_bytes, native_data_persist_present, native_data_flushes;
+extern volatile uint32_t native_data_persist_state;
 }
 
 namespace {
@@ -761,6 +918,12 @@ void yogaSampleReport()
            YOGA_COUNT(readCount), YOGA_COUNT(readBytes), YOGA_COUNT(readTime), YOGA_COUNT(readWait),
            YOGA_COUNT(readErrors), YOGA_COUNT(native_data_io_reads), YOGA_COUNT(native_data_io_writes),
            YOGA_COUNT(native_ram_block_failures));
+    // state: 0 in memory, 2 resumed from the disk, 3 started over, 4 refused, 5 failed, 7 kept (made for another seed, not used)
+    printf("Surface Data: state=%u memory_MiB=%llu on_disk_MiB=%llu written_MiB=%llu write_us=%llu flushes=%llu syncs=%llu sync_us=%llu "
+           "longest_us=%llu retries=%llu errors=%llu\n", native_data_persist_state, YOGA_COUNT(native_ram_block_resident_bytes) >> 20,
+           YOGA_COUNT(native_data_persist_present) >> 8, YOGA_COUNT(dataWritten) >> 20, YOGA_COUNT(dataWriteUs),
+           YOGA_COUNT(native_data_flushes), YOGA_COUNT(dataSyncs), YOGA_COUNT(dataSyncUs), YOGA_COUNT(dataLongestUs),
+           YOGA_COUNT(dataRetries), YOGA_COUNT(dataErrors));
     printf("Yoga BOT: reads=%llu blocks=%llu ahead=%llu hits=%llu single=%llu full=%llu\n",
            YOGA_COUNT(readCache.commands), YOGA_COUNT(readCache.fetched),
            YOGA_COUNT(readCache.speculative), YOGA_COUNT(readCache.hits),

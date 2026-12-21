@@ -21,6 +21,8 @@ void surface_gpu_rows_report() {}
 void surface_vm_report() {}
 void surface_usb_input_report() {}
 volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram_block_failures;
+volatile uint64_t native_ram_block_resident_bytes, native_data_persist_present, native_data_flushes;
+volatile uint32_t native_data_persist_state;
 volatile uint64_t ml_cpu_up_processors = 4095;
 volatile uint32_t armcpu_core_timer[12], armcpu_core_sgi[12], armcpu_cpu_init_completed;
 // Surface: yogaUsbStart probes the two controllers through the guarded read; this test never starts USB.
@@ -43,6 +45,7 @@ int yoga_usb_msc_write(yoga_usb_msc *, uint32_t lba, uint32_t sectors) {
     return 0;
 }
 int yoga_usb_msc_sync(yoga_usb_msc *) { ++syncs; return 0; }
+void yoga_usb_msc_clear(yoga_usb_msc *) { abort(); }
 
 struct Finished {};
 void IOSleep(unsigned ms) {

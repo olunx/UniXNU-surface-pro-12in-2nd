@@ -27,7 +27,9 @@ static int bulk(struct yoga_usb_msc *m, uint32_t endpoint, uint8_t *data, uint32
     struct xhci_device *d = &m->device;
     if (xhci_post(x, d, endpoint, data, bytes) != 1) return -1;
     const uint64_t start = xhci_now_us();
-    const uint64_t deadline = start + 2000000;
+    // An SSD may take seconds over a cache flush or a write while it tidies up. Giving up early leaves the transfer outstanding, and
+    // every later command would then read the wrong answer.
+    const uint64_t deadline = start + (m->sectors ? 20000000 : 2000000);
     do {
         const int result = xhci_reap(x, d, endpoint, bytes);
         if (result) return result;
@@ -165,6 +167,13 @@ int yoga_usb_msc_read(struct yoga_usb_msc *m, uint32_t lba, uint32_t sectors)
 int yoga_usb_msc_write(struct yoga_usb_msc *m, uint32_t lba, uint32_t sectors)
 {
     return transfer(m, lba, sectors, 0);
+}
+
+/* After a refused command: REQUEST SENSE, which clears the condition. */
+void yoga_usb_msc_clear(struct yoga_usb_msc *m)
+{
+    const uint8_t sense[6] = {3, 0, 0, 0, 18, 0};
+    command(m, sense, sizeof(sense), 18, 1);
 }
 
 int yoga_usb_msc_sync(struct yoga_usb_msc *m)
