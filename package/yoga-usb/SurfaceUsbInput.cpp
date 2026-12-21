@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Mice and keyboards on the USB-C port that does not carry the system disk (Surface Pro 12-inch 2nd Edition). usb_hid.c runs the
+// port's own xHCI controller; every HID interface it finds becomes one IOHIDDevice here, with the device's own report descriptor and
+// reports, so the system's HID event driver handles it as it would behind Apple's USB stack. The class is compiled against Apple's
+// public IOHIDFamily headers and bound to the family of the system's own collection by scripts/build-yoga-display.py, in the way
+// UniXNU-sheng's KeyboardCover.cpp is.
+#include <IOKit/hid/IOHIDDevice.h>
+#include "usb_hid.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOCommandGate.h>
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOWorkLoop.h>
+#include <kern/task.h>
+#include <kern/thread.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
+#include <mach/kmod.h>
+#include <pexpert/pexpert.h>
+
+extern "C" {
+extern kmod_info_t g_kernel_kmod_info;
+extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
+extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
+extern bool surface_usb_input_controller(unsigned *index, uint64_t *physical);
+void surface_usb_input_static_init(void) __asm__("__GLOBAL__sub_I_SurfaceUsbInput.cpp");
+}
+
+// The instance size of the class in the collection (the reference's hid-device-26C5035r.json), which this one extends.
+static_assert(sizeof(IOHIDDevice) == 0xd0, "IOHIDDevice's size in this build of IOHIDFamily");
+class SurfaceUsbHid;
+
+namespace {
+constexpr IOByteCount kRegisterBytes = 0x10000;      // the xHCI block and the DWC3 globals behind it
+constexpr IOByteCount kArenaBytes = 1024 * 1024;
+
+usb_hid gUsb;
+IOMemoryMap *gRegisters;
+IOBufferMemoryDescriptor *gArena;
+unsigned gIndex, gAttached;
+bool gClassReady;
+volatile int gState;                                 // 0 not asked for, 1 running, negative: why it ended
+uint32_t gFirstReports;
+
+// One output report on its way from a HID client's thread to the thread that owns the controller (the keyboard's LEDs).
+IOLock *gOutputLock;
+struct { void *client; uint32_t type, id, length; uint8_t bytes[16]; } gOutput;
+}
+
+class SurfaceUsbHid : public IOHIDDevice {
+    OSDeclareDefaultStructors(SurfaceUsbHid)
+    IOWorkLoop *inputLoop = nullptr;
+    IOCommandGate *gate = nullptr;
+    IOBufferMemoryDescriptor *inputReport = nullptr;
+    uint8_t *descriptor = nullptr;
+    uint32_t descriptorLength = 0, longest = 0, vendor = 0, product = 0, location = 0;
+    char name[48] = {};
+    bool gateAdded = false, stopping = false, reporting = false;
+
+    static IOReturn submitAction(OSObject *owner, void *bytes, void *length, void *, void *)
+    {
+        SurfaceUsbHid *self = OSDynamicCast(SurfaceUsbHid, owner);
+        const uintptr_t count = reinterpret_cast<uintptr_t>(length);
+        if (!self || self->stopping || self->reporting || !self->inputReport || !count || count > self->longest) return kIOReturnNotReady;
+        self->reporting = true;
+        self->inputReport->setLength(count);
+        const IOReturn result = self->inputReport->writeBytes(0, bytes, count) == count
+            ? self->handleReport(self->inputReport, kIOHIDReportTypeInput, 0) : kIOReturnNoSpace;
+        self->reporting = false;
+        return result;
+    }
+
+public:
+    using IOHIDDevice::getReport;
+    using IOHIDDevice::setReport;
+    bool describe(const usb_hid_node *node, const usb_hid_interface *interface, const uint8_t *bytes, uint32_t length)
+    {
+        descriptor = static_cast<uint8_t *>(IOMalloc(length));
+        if (!descriptor) return false;
+        descriptorLength = length;
+        for (uint32_t n = 0; n < length; ++n) descriptor[n] = const_cast<const volatile uint8_t *>(bytes)[n];
+        longest = interface->length;
+        vendor = node->vendor;
+        product = node->product;
+        location = 0x10000000u | (node->device.route & 0xfffffu) << 4 | (interface->number & 15u);
+        strlcpy(name, node->name[0] ? node->name : "USB input device", sizeof(name));
+        return true;
+    }
+    IOReturn submit(const uint8_t *bytes, uint32_t length)
+    {
+        return gate ? gate->runAction(&SurfaceUsbHid::submitAction, const_cast<uint8_t *>(bytes),
+                                      reinterpret_cast<void *>(uintptr_t(length))) : kIOReturnNotReady;
+    }
+    IOWorkLoop *getWorkLoop() const override { return inputLoop; }
+    OSString *newTransportString() const override { return OSString::withCString("USB"); }
+    OSString *newProductString() const override { return OSString::withCString(name); }
+    OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(vendor, 32); }
+    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(product, 32); }
+    OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(location, 32); }
+    IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override
+    {
+        if (!out || !descriptor) return kIOReturnBadArgument;
+        *out = IOBufferMemoryDescriptor::withBytes(descriptor, descriptorLength, kIODirectionNone);
+        return *out ? kIOReturnSuccess : kIOReturnNoMemory;
+    }
+    IOReturn getReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits) override { return kIOReturnUnsupported; }
+    IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override
+    {
+        const IOByteCount length = report ? report->getLength() : 0;
+        if (type != kIOHIDReportTypeOutput || !length || length > sizeof(gOutput.bytes) || !gOutputLock) return kIOReturnUnsupported;
+        IOLockLock(gOutputLock);
+        const bool copied = report->readBytes(0, gOutput.bytes, length) == length;
+        gOutput.client = copied ? this : nullptr;
+        gOutput.type = 2;
+        gOutput.id = options & 0xff;
+        gOutput.length = static_cast<uint32_t>(length);
+        IOLockUnlock(gOutputLock);
+        return copied ? kIOReturnSuccess : kIOReturnNoSpace;
+    }
+    bool start(IOService *provider) override
+    {
+        inputLoop = IOWorkLoop::workLoop();
+        gate = inputLoop ? IOCommandGate::commandGate(this) : nullptr;
+        if (!gate || inputLoop->addEventSource(gate) != kIOReturnSuccess) return false;
+        gateAdded = true;
+        inputReport = IOBufferMemoryDescriptor::withCapacity(longest, kIODirectionNone);
+        // The generic HID event personality, as for any USB mouse or keyboard.
+        return inputReport && setProperty("HIDDefaultBehavior", true) && IOHIDDevice::start(provider);
+    }
+    void stop(IOService *provider) override
+    {
+        if (gateAdded) gate->runAction([](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+            static_cast<SurfaceUsbHid *>(owner)->stopping = true;
+            return kIOReturnSuccess;
+        });
+        IOHIDDevice::stop(provider);
+    }
+    void free() override
+    {
+        if (gateAdded) inputLoop->removeEventSource(gate);
+        OSSafeReleaseNULL(inputReport);
+        OSSafeReleaseNULL(gate);
+        OSSafeReleaseNULL(inputLoop);
+        if (descriptor) IOFree(descriptor, descriptorLength);
+        descriptor = nullptr;
+        IOHIDDevice::free();
+    }
+};
+OSDefineMetaClassAndStructors(SurfaceUsbHid, IOHIDDevice)
+
+namespace {
+
+bool registerClass()
+{
+    if (gClassReady) return true;
+    const kern_return_t loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+    void *handle = loaded ? nullptr : OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (handle) {
+        surface_usb_input_static_init();
+        gClassReady = OSMetaClass::postModLoad(handle) == kOSReturnSuccess;
+    }
+    if (!gClassReady) IOLog("Surface input: HID class not registered (load=%x)\n", unsigned(loaded));
+    return gClassReady;
+}
+
+// Read-only, and only after a failure: did the controller's own bus accesses fail, and how does the system memory-management unit
+// treat this port's stream (0x1420 and 0x1460 in Linux's glymur.dtsi)? The unit serves the running disk, so it is powered.
+void explain()
+{
+    const uintptr_t base = gRegisters->getVirtualAddress();
+    uint32_t cap = 0, command = 0, state = 0, port = 0, gsts = 0, low = 0, high = 0;
+    uint64_t esr = 0;
+    auto rd = [&](uintptr_t at, uint32_t &out) { return yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(at), &out, &esr); };
+    rd(base, cap);
+    rd(base + (cap & 0xff), command);
+    rd(base + (cap & 0xff) + 4, state);
+    rd(base + (cap & 0xff) + 0x400, port);
+    rd(base + 0xc118, gsts);
+    rd(base + 0xc130, low);
+    rd(base + 0xc134, high);
+    IOLog("Surface input: controller %u step=%u init=%u usbcmd=%x usbsts=%x portsc=%x gsts=%x buserr=%x:%x last=%u\n", gIndex, gUsb.step,
+          gUsb.controller.stats.init_step, command, state, port, gsts, high, low, gUsb.controller.stats.last_completion);
+    static bool looked;
+    if (looked) return;
+    looked = true;
+    IOSleep(8000);                                       // the lines above reach the disk's log first
+    IODeviceMemory *memory = IODeviceMemory::withRange(0x15000000, 0x1000);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
+    if (memory) memory->release();
+    if (!map) return;
+    const uintptr_t smmu = map->getVirtualAddress();
+    uint32_t cr0 = 0, id0 = 0, fault = 0, stream = 0;
+    if (rd(smmu, cr0) && rd(smmu + 0x20, id0)) {
+        rd(smmu + 0x48, fault);
+        rd(smmu + 0x50, stream);
+        IOLog("Surface input: smmu cr0=%x id0=%x gfsr=%x gfsynr0=%x\n", cr0, id0, fault, stream);
+        const unsigned groups = (id0 & 0xff) < 128 ? id0 & 0xff : 128;
+        for (unsigned n = 0; n < groups; ++n) {
+            uint32_t match = 0, route = 0;
+            if (!rd(smmu + 0x800 + 4 * n, match) || !rd(smmu + 0xc00 + 4 * n, route)) break;
+            const uint32_t mask = (match >> 16) & 0x7fff, ident = match & 0x7fff;
+            if ((match >> 31) && (((0x1420u ^ ident) & ~mask & 0x7fff) == 0 || ((0x1460u ^ ident) & ~mask & 0x7fff) == 0))
+                IOLog("Surface input: smmu group %u smr=%x s2cr=%x\n", n, match, route);
+        }
+    }
+    map->release();
+}
+
+void sendOutput()
+{
+    uint8_t bytes[sizeof(gOutput.bytes)];
+    IOLockLock(gOutputLock);
+    void *client = gOutput.client;
+    const uint32_t type = gOutput.type, id = gOutput.id, length = gOutput.length;
+    if (client) memcpy(bytes, gOutput.bytes, length);
+    gOutput.client = nullptr;
+    IOLockUnlock(gOutputLock);
+    if (client) usb_hid_set_report(&gUsb, client, type, id, bytes, length);
+}
+
+int prepare()
+{
+    uint64_t physical = 0;
+    if (!surface_usb_input_controller(&gIndex, &physical)) return -1;
+    IODeviceMemory *memory = IODeviceMemory::withRange(physical, kRegisterBytes);
+    gRegisters = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (memory) memory->release();
+    if (!gRegisters) return -2;
+    // The same kind of arena the disk's controller works with: contiguous, uncached, addressed without a mapper.
+    gArena = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+        static_cast<IOOptionBits>(kIOMapInhibitCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), kArenaBytes, 65536);
+    if (!gArena || gArena->prepare() != kIOReturnSuccess) return -3;
+    IOByteCount contiguous = 0;
+    const uint64_t bus = gArena->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
+    gOutputLock = IOLockAlloc();
+    if (!bus || (bus & 4095) || contiguous < kArenaBytes || !gOutputLock) return -4;
+    if (!registerClass()) return -5;
+    usb_hid_prepare(&gUsb, gRegisters->getVirtualAddress(), static_cast<uint8_t *>(gArena->getBytesNoCopy()), bus, kArenaBytes);
+    return 0;
+}
+
+void worker(void *, wait_result_t)
+{
+    int failure = prepare();
+    if (failure) {
+        gState = failure;
+        IOLog("Surface input: not started (%d)\n", failure);
+        thread_terminate(current_thread());
+    }
+    gState = 1;
+    IOLog("Surface input: USB controller %u taken for input devices\n", gIndex);
+    unsigned failed = 0;
+    for (;;) {
+        const uint32_t pause = usb_hid_service(&gUsb);
+        if (!pause) {
+            explain();
+            if (++failed >= 3) break;
+            IOSleep(5000);
+            continue;
+        }
+        sendOutput();
+        IOSleep(pause / 1000 ? pause / 1000 : 1);
+    }
+    gState = -6;
+    IOLog("Surface input: the controller does not start, given up\n");
+    thread_terminate(current_thread());
+}
+
+}  // namespace
+
+extern "C" void *usb_hid_attach(const usb_hid_node *node, const usb_hid_interface *interface, const uint8_t *bytes, uint32_t length)
+{
+    OSDictionary *match = IOService::serviceMatching("IOHIDResource");
+    IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
+    SurfaceUsbHid *device = resource ? new SurfaceUsbHid : nullptr;
+    bool attached = false, started = false;
+    if (device && device->init() && device->describe(node, interface, bytes, length)) {
+        attached = device->attach(resource);
+        started = attached && device->start(resource);
+    }
+    IOLog("Surface input: %04x:%04x \"%s\" interface %u: resource=%u attached=%u started=%u\n", node->vendor, node->product, node->name,
+          interface->number, unsigned(resource != nullptr), unsigned(attached), unsigned(started));
+    if (!started && device) {
+        if (attached) device->detach(resource);
+        OSSafeReleaseNULL(device);
+    }
+    OSSafeReleaseNULL(resource);
+    OSSafeReleaseNULL(match);
+    if (device) ++gAttached;
+    return device;
+}
+
+extern "C" void usb_hid_input(void *client, const uint8_t *bytes, uint32_t length)
+{
+    const IOReturn result = static_cast<SurfaceUsbHid *>(client)->submit(bytes, length);
+    // The first few reports only, by length and result: a report's bytes can be keystrokes and are not logged.
+    if (gFirstReports < 4) {
+        ++gFirstReports;
+        IOLog("Surface input: report %u, %u bytes, result=%x\n", gFirstReports, length, unsigned(result));
+    }
+}
+
+extern "C" void usb_hid_detach(void *client)
+{
+    IOLockLock(gOutputLock);
+    if (gOutput.client == client) gOutput.client = nullptr;
+    IOLockUnlock(gOutputLock);
+    SurfaceUsbHid *device = static_cast<SurfaceUsbHid *>(client);
+    device->terminate();
+    device->release();
+    --gAttached;
+}
+
+extern "C" void usb_hid_log(const char *what, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    IOLog("Surface input: %s: %x %x %x %x\n", what, a, b, c, d);
+}
+
+extern "C" void surface_usb_input_report(void)
+{
+    if (!gState) return;
+    IOLog("Surface input: state=%d devices=%u reports=%llu errors=%llu starts=%u port=%u transfers_failed=%llu\n", gState, gAttached,
+          static_cast<unsigned long long>(gUsb.reports), static_cast<unsigned long long>(gUsb.errors), gUsb.starts, gUsb.root_port,
+          static_cast<unsigned long long>(gUsb.controller.stats.transfer_failures));
+}
+
+extern "C" void surface_usb_input_probe(void)
+{
+    unsigned enabled = 0;
+    if (!PE_parse_boot_argn("surface-usb-input", &enabled, sizeof(enabled)) || enabled != 1) return;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else gState = -7;
+}

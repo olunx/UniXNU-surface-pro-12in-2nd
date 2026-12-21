@@ -283,7 +283,7 @@ def main():
                adapted / 'SourceStorage.cpp', adapted / 'SourceRootPolicies.cpp',
                reference / 'SourceRootBinding.cpp', yoga / 'YogaUsbTransport.cpp', yoga / 'YogaBootLog.cpp', yoga / 'YogaKeyEvents.cpp', yoga / 'YogaWatchdog.cpp',
                cdc / 'YogaUsbConsole.cpp', cdc / 'qcom-dwc3.c',
-               yoga / 'xhci.c', yoga / 'usb_msc.c', ROOT / 'kits/VerifiedRoot/src/verified_root.c',
+               yoga / 'xhci.c', yoga / 'usb_msc.c', yoga / 'usb_hid.c', ROOT / 'kits/VerifiedRoot/src/verified_root.c',
                ROOT / 'kits/VerifiedRoot/adapters/xnu_crypto.c', anchor]
     latency = None
 ''' + script[last:]

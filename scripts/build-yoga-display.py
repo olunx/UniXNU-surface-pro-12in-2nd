@@ -182,6 +182,7 @@ TRIPLE = ctx['TRIPLE']
 sdk = ctx['sdk']
 llvm = ctx['llvm']
 
+import shutil
 import struct
 import subprocess
 
@@ -339,6 +340,76 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
 extra_objects += [eth_late, *eth_bind_objs]
 extra_sources += [eth_abi_path, eth_src]
 print(f'Yoga Ethernet: {len(eth_used)} original bindings, {eth_vt} matches {len(eth_slots)} diversities')
+
+# Surface: USB mice and keyboards on the port without the disk (SurfaceUsbInput.cpp). Compiled against Apple's public IOHIDFamily
+# headers of the profile's pinned source, so every IOHIDDevice virtual signs with its real name's discriminator, and bound to the
+# family of the collection through the reference's fixture, as the reference does for its own keyboard cover.
+hid_out = out / 'usb-input'
+hid_out.mkdir(parents=True, exist_ok=True)
+hid_abi_path = ref / 'hid-device-26C5035r.json'
+hid_abi = json.loads(hid_abi_path.read_text())
+require(hid_abi['kernelcache_sha256'] == ctx['abi']['kernelcache_sha256'], 'HID fixture of the same collection')
+hid_tag = 'IOHIDFamily-2238.120.5'
+hid_family_source = tree / 'refer/IOHIDFamily'
+if not (hid_family_source / 'IOHIDFamily/IOHIDDevice.h').is_file():
+    hid_family_source = tree / '.cache' / hid_tag
+    if not (hid_family_source / 'IOHIDFamily/IOHIDDevice.h').is_file():
+        subprocess.run(['git', 'clone', '-q', '--depth', '1', '--branch', hid_tag,
+                        'https://github.com/apple-oss-distributions/IOHIDFamily.git', str(hid_family_source)], check=True)
+hid_include = hid_out / 'include'
+shutil.rmtree(hid_include, ignore_errors=True)
+for source_dir, relative in ((hid_family_source / 'IOHIDFamily', 'IOKit/hid'),
+                             (hid_family_source / 'IOHIDSystem/IOKit/hidsystem', 'IOKit/hidsystem')):
+    (hid_include / relative).mkdir(parents=True)
+    for path in sorted(source_dir.glob('*.h')):
+        shutil.copyfile(path, hid_include / relative / path.name)
+shutil.copyfile(Path(macsdk) / 'usr/include/TargetConditionals.h', hid_include / 'TargetConditionals.h')
+hid_src = device / 'package/yoga-usb/SurfaceUsbInput.cpp'
+compile_cpp(hid_src, hid_out / 'SurfaceUsbInput.o',
+            ('-I', str(hid_include), '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers'))
+hid_raw = (hid_out / 'SurfaceUsbInput.o').read_bytes()
+hid_found = object_symbols(hid_raw)
+hid_slots = [(int(t, 16), int(d, 16)) for t, d in hid_abi['slots']]
+hid_pure = int(hid_abi['pure_target'], 16)
+hid_bindings = {n: int(v, 16) + slide for n, v in hid_abi['bindings'].items()}
+hid_vt = '__ZTV13SurfaceUsbHid'
+hid_own = ('__ZN13SurfaceUsbHid', '__ZNK13SurfaceUsbHid')
+hid_entries = object_vtable(hid_raw, hid_found, hid_vt, len(hid_slots) + 1)
+require(all(hid_entries[:len(hid_slots)]) and not hid_entries[len(hid_slots)],
+        f'{hid_vt}: exactly the {len(hid_slots)} IOHIDDevice entries')
+for i, (name, word) in enumerate(hid_entries[:len(hid_slots)]):
+    require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and (word >> 32) & 0xffff == hid_slots[i][1],
+            f'{hid_vt} slot {i} ({name}) signed with the original diversity {hid_slots[i][1]:#x}')
+    if name.startswith(hid_own):
+        continue
+    if '11IOHIDDevice' in name:
+        require(hid_slots[i][0] != hid_pure, f'{hid_vt} slot {i}: the abstract original slot is implemented')
+        require(hid_bindings.setdefault(name, hid_slots[i][0] + slide) == hid_slots[i][0] + slide,
+                f'{hid_vt} slot {i} ({name}) is the original entry')
+    else:
+        require(i < BASE, f'{hid_vt} slot {i} ({name}) is a kernel method within the IOService slots')
+hid_used = {n for n, _, k in hid_found if k == 1 and '11IOHIDDevice' in n}
+# A direct call of a base method this class overrides: its slot is that of the override, else that of its name's discriminator.
+hid_override = {}
+for i, (name, _) in enumerate(hid_entries[:len(hid_slots)]):
+    if name.startswith(hid_own):
+        hid_override[name.split('13SurfaceUsbHid', 1)[1]] = i
+for name in sorted(hid_used - set(hid_bindings)):
+    slot = hid_override.get(name.split('11IOHIDDevice', 1)[1])
+    if slot is None:
+        matches = [i for i, (_, d) in enumerate(hid_slots) if d == ctx['discriminator'](name[1:])]
+        require(len(matches) == 1, f'{name}: one original IOHIDDevice slot with its discriminator')
+        slot = matches[0]
+    require(hid_slots[slot][0] != hid_pure, f'{name}: not an abstract original slot')
+    hid_bindings[name] = hid_slots[slot][0] + slide
+hid_used |= {e[0] for e in hid_entries[:len(hid_slots)] if '11IOHIDDevice' in e[0]}
+hid_bind_objs = emit_collection_bindings(hid_out, 'hid', hid_used, hid_bindings)
+hid_late = hid_out / 'SurfaceUsbInput.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_SurfaceUsbInput.cpp', hid_out / 'SurfaceUsbInput.o', hid_late])
+extra_objects += [hid_late, *hid_bind_objs]
+extra_sources += [hid_abi_path, hid_src, device / 'package/yoga-usb/usb_hid.h', device / 'package/yoga-usb/xhci.h']
+print(f'Surface USB input: {len(hid_used)} original bindings, {hid_vt} matches {len(hid_slots)} diversities')
 
 archive = out / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)

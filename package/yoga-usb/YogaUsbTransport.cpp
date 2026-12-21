@@ -17,6 +17,7 @@ extern "C" void surface_gpu_probe(void);
 extern "C" void surface_gpu_gmu_boot(void);
 extern "C" bool surface_gpu_live_bringup(void);
 extern "C" void surface_vm_report(void);
+extern "C" void surface_usb_input_report(void) __attribute__((weak));
 extern "C" void surface_gpu_live_report(void);
 extern "C" void surface_gpu_rows_report(void);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
@@ -64,6 +65,8 @@ IOLock *ioLock;
 uint64_t firstSector;
 uint64_t endSector;
 bool storageReady;
+// The controllers that answered and are clocked (bit n), and the one the disk took: the other is for input devices.
+unsigned usableControllers, diskController = kXhciCount, spareController = kXhciCount;
 bool busy;
 uint64_t logSector;
 uint32_t logBlocks;
@@ -186,19 +189,25 @@ bool yogaUsbStart(const char **reason)
         if (ok)
             printf("Surface USB: controller %u usbcmd=0x%x usbsts=0x%x portsc=0x%x 0x%x 0x%x 0x%x\n", index, command, state,
                    portStatus[0], portStatus[1], portStatus[2], portStatus[3]);
+        if (ok) usableControllers |= 1u << index;
         const bool candidate = !registers && (only >= kXhciCount || index == only);
         if (!candidate) {
             map->release();
         } else if (ok && connected) {
             registers = map;
+            diskController = index;
         } else if (ok && !readable) {
             readable = map;
+            spareController = index;
         } else {
             map->release();
         }
     }
     if (registers && readable) readable->release();
-    if (!registers) registers = readable;
+    if (!registers) {
+        registers = readable;
+        diskController = spareController;
+    }
     if (!registers) {
         *reason = "Surface USB: no usable xHCI controller";
         return false;
@@ -239,6 +248,19 @@ bool yogaUsbStart(const char **reason)
            storage.sectors, (unsigned long long)firstSector, (unsigned long long)endSector);
     yoga_bootlog_start();
     return true;
+}
+
+// The controller SurfaceUsbInput.cpp may take: not the disk's, and seen powered and clocked when the disk's was chosen.
+extern "C" bool surface_usb_input_controller(unsigned *index, uint64_t *physical)
+{
+    if (!storageReady) return false;
+    for (unsigned n = 0; n < kXhciCount; ++n) {
+        if (n == diskController || !(usableControllers & (1u << n))) continue;
+        *index = n;
+        *physical = kXhciBases[n];
+        return true;
+    }
+    return false;
 }
 
 bool yogaUsbRootRange(uint64_t *first, uint64_t *last, const char **reason)
@@ -672,6 +694,7 @@ void yogaSampleReport()
     if (current >= 20 && current % 10 == 0) surface_gpu_live_report();
     if (current >= 20 && current % 4 == 0) surface_gpu_rows_report();
     surface_vm_report();
+    if (surface_usb_input_report && (current < 20 || current % 4 == 0)) surface_usb_input_report();
     yogaCrashReport();
     yogaSampleProgress(current, 2);
     if ((reports >= 30 || reports % 10 == 0) && yoga_display_report)

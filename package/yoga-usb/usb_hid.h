@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* USB 2 hubs and HID devices (mice, keyboards) on one polled xHCI controller. Surface Pro 12-inch 2nd Edition: the USB-C port
+ * that does not carry the system disk. Everything runs on the caller's thread; nothing here waits for an interrupt. */
+#pragma once
+#include "xhci.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define USB_HID_NODES 16           /* hubs and devices together */
+#define USB_HID_INTERFACES 4       /* HID interfaces of one device */
+#define USB_HID_REPORT 1024        /* longest input report and control buffer unit */
+#define USB_HID_DESCRIPTOR 4096    /* longest configuration or report descriptor */
+
+struct usb_hid_interface {
+    uint32_t number, dci, packet, length;   /* interface number, endpoint, its packet size, longest input report */
+    uint32_t subclass, protocol;            /* 1/1 boot keyboard, 1/2 boot mouse */
+    uint8_t *buffer;
+    void *client;                           /* the platform's object, NULL when it took none */
+};
+
+struct usb_hid_node {
+    struct xhci_device device;
+    uint32_t used, hub, ports, depth, parent, parent_port, failed;
+    uint32_t vendor, product, interfaces;
+    uint8_t connected[16];                  /* hub: 1 a node was made for the port, 2 tried and given up until it is unplugged */
+    struct usb_hid_interface interface[USB_HID_INTERFACES];
+    char name[48];
+};
+
+struct usb_hid {
+    struct xhci controller;
+    struct usb_hid_node node[USB_HID_NODES];
+    uintptr_t base;
+    uint8_t *dma, *scratch;
+    uint64_t bus, bytes, scanned;
+    uint32_t running, root_port, step, starts;
+    uint32_t rejected_port;                 /* root port whose device was given up, until it is unplugged */
+    uint64_t reports, errors;
+    uint8_t report[USB_HID_REPORT];
+};
+
+void usb_hid_prepare(struct usb_hid *h, uintptr_t base, uint8_t *dma, uint64_t bus, uint64_t bytes);
+/* One pass: starts the controller when it is down, looks at ports now and then, hands finished input reports over.
+ * Returns the time in microseconds the caller may sleep, or 0 when starting the controller failed (see step). */
+uint32_t usb_hid_service(struct usb_hid *h);
+/* An output or feature report, on the servicing thread only. 0 = done. */
+int usb_hid_set_report(struct usb_hid *h, void *client, uint32_t type, uint32_t id, const uint8_t *bytes, uint32_t length);
+
+/* The longest input report a HID report descriptor describes, in bytes, its identifier included. 0 = none. */
+uint32_t usb_hid_input_length(const uint8_t *descriptor, uint32_t length);
+
+/* Platform hooks. */
+void *usb_hid_attach(const struct usb_hid_node *node, const struct usb_hid_interface *interface,
+                     const uint8_t *descriptor, uint32_t length);
+void usb_hid_input(void *client, const uint8_t *bytes, uint32_t length);
+void usb_hid_detach(void *client);
+void usb_hid_log(const char *what, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+
+#ifdef __cplusplus
+}
+#endif

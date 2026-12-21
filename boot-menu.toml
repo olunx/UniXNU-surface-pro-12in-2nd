@@ -8,23 +8,31 @@
 
 timeout = 8
 
-# Round 28 (2026-12-22). The main entry is boot 27's (six cores, write-combined scanout, system-memory rendering, the GPU
-# started late and at 410 MHz: 3.7 frames a second) with the automatic memory window, which no boot has run yet.
+# Round 32 (2026-12-22). The main entry: boot 27's configuration (6 GiB window, six cores, GPU late and at 410 MHz, system-memory
+# rendering) with USB input on the second port.
 
-# The 6 GiB window of every boot up to 27. The entry to take if the first one stops before the picture.
+# Turnip renders through tile memory again. Boot 22 showed misplaced tiles with it; the GPU's unit counters tell what it saves.
 [[variant]]
-id = "mem6g"
-title = "2  6 GiB window (as before)"
-add = ["window-auto=0"]
+id = "tiles"
+title = "2  GPU tile memory (faster? may show misplaced tiles)"
+remove = ["tu-debug"]
 
-# Higher operating points of the GPU table. From 572 MHz up the table asks for ACD, which this port does not set up, so these
-# are experiments: a hang or a corrupted picture means the point does not hold without it.
+# 572 MHz. Boot 31 hung with it, but with the 14 GiB window, which fails by itself at times: to be tried once with 6 GiB.
 [[variant]]
 id = "opp572"
 title = "3  GPU at 572 MHz (experiment)"
 add = ["surface-gpu-opp=2"]
 
+# The 14 GiB window. vm_compression_limit keeps the compressor's address range small: this kernel has 48 GiB of addresses for
+# itself, and the default left too little for the rest (boots 28 and 29). Gave a picture once and failed once.
 [[variant]]
-id = "opp760"
-title = "4  GPU at 760 MHz (experiment)"
-add = ["surface-gpu-opp=3"]
+id = "mem14g"
+title = "4  14 GiB window (unreliable)"
+remove = ["window-auto"]
+add = ["vm_compression_limit=262144"]
+
+# Without the USB input driver, should it keep the system from starting.
+[[variant]]
+id = "nousb"
+title = "5  No USB input"
+remove = ["surface-usb-input"]

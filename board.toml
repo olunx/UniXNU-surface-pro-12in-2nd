@@ -110,7 +110,7 @@ gmu-sid = 5
 volume = "SURFPRO12"
 size_mib = 200
 loader = "payload"
-title = "1  macOS 27.3 on Surface Pro 12in 2nd (14 GiB window, GPU 410 MHz)"
+title = "1  macOS 27.3 on Surface Pro 12in 2nd (USB mouse and keyboard)"
 kernel_args = [
   # First Surface boot: no argument that makes the inherited X1E package touch
   # hardware (GPU, GPUCC/CX rail, USB device-mode console) is passed.
@@ -129,10 +129,10 @@ kernel_args = [
   # A one-core entry (smp=0 cpus=1) was in boot-menu.toml until round 24.
   "smp=1",
   "armcpu-self-ipi=1",
-  # window-auto=0 is no longer passed (round 28): the loader sizes the window itself, from the first to the last free byte
-  # above 4 GiB, 14 GiB on this machine, with the firmware's ranges inside it excluded; owned_memory_size (6 GiB) is what it
-  # falls back to. The kernel's bootstrap table pool holds it since patches/xnu/surface-bootstrap-pool-34.patch (16 pages, 6 GiB,
-  # before). The menu entry "mem6g" passes window-auto=0 again.
+  # The 6 GiB window (owned_memory_size). Without this argument the loader takes everything above 4 GiB, 14 GiB on this machine,
+  # which the kernel's bootstrap table pool holds since patches/xnu/surface-bootstrap-pool-34.patch. That configuration gave a
+  # picture once (boot 30) and later, with the same arguments, only the pointer, so it is a menu entry ("mem14g") again.
+  "window-auto=0",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",
   "native-ufs-diagnostics=1",
@@ -162,10 +162,8 @@ kernel_args = [
   # The framework's idle compressor stays off: with 5.77 GiB it starts 30 s in. Boot 25: 96 frames from 86 to 126 s against
   # 36 to 45 with it; no difference later.
   "vm_idle_compress_target_mb=0",
-  # The compressor's pool, in pages: 1 GiB. On this kernel's small address layout (48 GiB) the pool is otherwise the size of
-  # memory, and its range (pool + 5 GiB for the swap files) left the three kmem ranges 429 MiB each with the 14 GiB window
-  # (boot 29: no picture). With this, boot 30: compressor 6 GiB, the ranges 2883 MiB each, picture as in boot 27.
-  "vm_compression_limit=262144",
+  # USB mice and keyboards on the USB-C port that does not carry the system disk (package/yoga-usb/SurfaceUsbInput.cpp).
+  "surface-usb-input=1",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",

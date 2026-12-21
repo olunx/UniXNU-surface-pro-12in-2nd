@@ -558,6 +558,10 @@ def install_esp(bundle, files, config, line, storage_args, mount, report):
     menu = config
     extra = report.pop('extra_args', '')
     for item in line:
+        # DarwinBoot and the kernel hold 1024 bytes, the closing zero included; what does not fit is lost without a word.
+        whole = json.loads(item[len('args = '):]) + ' ' + storage_args + (' ' + extra if extra else '')
+        if len(whole) > 1023:
+            raise Refused(f'The boot arguments come to {len(whole)} characters, 1023 fit. Pass fewer with --args.')
         menu = menu.replace(item + '\n', item[:-1] + ' ' + storage_args + (' ' + extra if extra else '') + '"\n')
     if extra:
         report['extra_args'] = extra

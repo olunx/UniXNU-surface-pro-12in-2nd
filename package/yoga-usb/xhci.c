@@ -49,6 +49,10 @@
 #define TRB_DISABLE_SLOT 10
 #define TRB_ADDRESS_DEVICE 11
 #define TRB_CONFIGURE_ENDPOINT 12
+#define TRB_EVALUATE_CONTEXT 13
+#define TRB_RESET_ENDPOINT 14
+#define TRB_SET_TR_DEQUEUE 16
+#define EP_INTERRUPT_IN 7
 #define TRB_TRANSFER_EVENT 32
 #define TRB_COMMAND_COMPLETION 33
 #define TRB_PORT_STATUS_CHANGE 34
@@ -411,10 +415,47 @@ static uint8_t *input_slot(struct xhci *x, struct xhci_device *d, uint32_t dci)
 
 int xhci_address_device(struct xhci *x, struct xhci_device *d, uint32_t port)
 {
+    return xhci_address_child(x, d, port, (xhci_portsc(x, port) >> 10) & 0xf, 0, 0, 0);
+}
+
+int xhci_reset_usb2_port(struct xhci *x, uint32_t port)
+{
+    struct xhci_event event;
+    if (!reset_port(x, port, P_PR, P_PRC)) return 0;
+    portsc_write(x, port, PORTSC_CHANGE);
+    while (xhci_poll(x, &event)) defer(x, &event);
+    xhci_delay_us(50 * 1000);
+    return (xhci_portsc(x, port) & (P_CCS | P_PED)) == (P_CCS | P_PED);
+}
+
+int xhci_set_packet0(struct xhci *x, struct xhci_device *d, uint32_t packet)
+{
+    struct xhci_event event;
+    if (packet == d->packet0) return 0;
+    memset(d->input_context, 0, x->context_size * 33);
+    volatile uint32_t *control = (volatile uint32_t *)d->input_context;
+    control[1] = 0x2;                          /* A1: EP0 */
+    volatile uint32_t *endpoint = (volatile uint32_t *)input_slot(x, d, 1);
+    const volatile uint32_t *now = (const volatile uint32_t *)(d->device_context + x->context_size);
+    for (unsigned n = 0; n < 5; n++) endpoint[n] = now[n];
+    endpoint[1] = (endpoint[1] & 0xffffu) | (packet << 16);
+    barrier();
+    if (command(x, dma_address(x, d->input_context),
+                (TRB_EVALUATE_CONTEXT << 10) | (d->slot << 24), &event, 1000)) return -1;
+    d->packet0 = packet;
+    return 0;
+}
+
+int xhci_address_child(struct xhci *x, struct xhci_device *d, uint32_t port, uint32_t speed,
+                       uint32_t route, uint32_t tt_slot, uint32_t tt_port)
+{
     struct xhci_event event;
     memset(d, 0, sizeof(*d));
     d->port = port;
-    d->speed = (xhci_portsc(x, port) >> 10) & 0xf;
+    d->speed = speed;
+    d->route = route;
+    d->tt_slot = tt_slot;
+    d->tt_port = tt_port;
 
     if (command(x, 0, TRB_ENABLE_SLOT << 10, &event, 1000)) return -1;
     d->slot = (event.control >> 24) & 0xff;
@@ -435,9 +476,9 @@ int xhci_address_device(struct xhci *x, struct xhci_device *d, uint32_t port)
     control[1] = 0x3;                          /* A0: slot context, A1: EP0 */
 
     volatile uint32_t *slot = (volatile uint32_t *)input_slot(x, d, 0);
-    slot[0] = ((d->speed & 0xf) << 20) | (1u << 27);   /* speed, one context entry */
+    slot[0] = (route & 0xfffff) | ((d->speed & 0xf) << 20) | (1u << 27);   /* route, speed, one context entry */
     slot[1] = (port & 0xff) << 16;                     /* root hub port number */
-    slot[2] = 0;
+    slot[2] = (tt_slot & 0xff) | ((tt_port & 0xff) << 8);
     slot[3] = 0;
 
     volatile uint32_t *endpoint = (volatile uint32_t *)input_slot(x, d, 1);
@@ -478,11 +519,13 @@ int xhci_configure_endpoints(struct xhci *x, struct xhci_device *d, const uint32
         d->pending[dci[n]] = 0;
 
         volatile uint32_t *endpoint = (volatile uint32_t *)input_slot(x, d, dci[n]);
-        endpoint[0] = 0;
+        endpoint[0] = (d->interval[dci[n]] & 0xffu) << 16;
         endpoint[1] = (3u << 1) | (type[n] << 3) | ((burst[n] & 15u) << 8) | (packet[n] << 16);
         endpoint[2] = (uint32_t)dma_address(x, ring) | 1u;
         endpoint[3] = (uint32_t)(dma_address(x, ring) >> 32);
         endpoint[4] = packet[n];
+        /* A periodic endpoint also states the most it moves in one service interval. */
+        if (type[n] == EP_INTERRUPT_IN) endpoint[4] |= (packet[n] * ((burst[n] & 15u) + 1)) << 16;
     }
 
     volatile uint32_t *control = (volatile uint32_t *)d->input_context;
@@ -493,10 +536,25 @@ int xhci_configure_endpoints(struct xhci *x, struct xhci_device *d, const uint32
     memcpy(input_slot(x, d, 0), d->device_context, 32);
     volatile uint32_t *slot = (volatile uint32_t *)input_slot(x, d, 0);
     slot[0] = (slot[0] & 0x07ffffffu) | (highest << 27);
+    if (d->hub_ports) {
+        slot[0] |= 1u << 26;
+        slot[1] = (slot[1] & 0x00ffffffu) | (d->hub_ports << 24);
+        slot[2] = (slot[2] & ~(3u << 16)) | ((d->hub_think & 3u) << 16);
+    }
     barrier();
 
     return command(x, dma_address(x, d->input_context),
                    (TRB_CONFIGURE_ENDPOINT << 10) | (d->slot << 24), &event, 2000);
+}
+
+/* A stall halts the endpoint until it is reset, and the controller then starts at the ring's next free slot. EP0 stalls for
+ * every optional request a device does not know (SET_IDLE, a string), so the next control transfer needs this. */
+static void recover_control(struct xhci *x, struct xhci_device *d)
+{
+    struct xhci_event event;
+    if (command(x, 0, (TRB_RESET_ENDPOINT << 10) | (1u << 16) | (d->slot << 24), &event, 500)) return;
+    command(x, (dma_address(x, d->ep[1].base) + d->ep[1].index * XHCI_TRB_SIZE) | d->ep[1].cycle,
+            (TRB_SET_TR_DEQUEUE << 10) | (1u << 16) | (d->slot << 24), &event, 500);
 }
 
 int xhci_control(struct xhci *x, struct xhci_device *d, uint32_t request_type,
@@ -528,7 +586,9 @@ int xhci_control(struct xhci *x, struct xhci_device *d, uint32_t request_type,
     if (event.code != XHCI_SUCCESS && event.code != XHCI_SHORT_PACKET) {
         x->stats.transfer_failures++;
         if (event.code == 6) x->stats.stalls++;
-        return -2 - (int)event.code;
+        const int result = -2 - (int)event.code;
+        recover_control(x, d);
+        return result;
     }
     return (int)(length - (event.status & 0xffffff));
 }
@@ -629,6 +689,16 @@ int xhci_sent(struct xhci *x, const uint8_t *slot)
         return -1;
     }
     return 1;
+}
+
+/* A device that is already gone: only the controller's side is undone. */
+void xhci_drop(struct xhci *x, struct xhci_device *d)
+{
+    struct xhci_event event;
+    if (!d->slot) return;
+    command(x, 0, (TRB_DISABLE_SLOT << 10) | (d->slot << 24), &event, 500);
+    x->dcbaa[d->slot] = 0;
+    d->slot = 0;
 }
 
 void xhci_release(struct xhci *x, struct xhci_device *d)

@@ -1162,6 +1162,83 @@ void publishMetalAccelerator() {
 
 }  // namespace
 
+// What the GPU's units do with their time. The counters and events are those of Linux's a8xx_perfcntrs (registers in a6xx.xml, A8XX):
+// one counter a row, selected once the core runs (selectUnits) and read as a difference by the status report. CP counter 0 counts
+// every core cycle (hwInitRegs), so cycles over microseconds is the clock the core really runs at.
+struct SurfaceUnitCounter { uint16_t select, counter; uint8_t event, pipe; const char *name; };
+static const SurfaceUnitCounter kSurfaceUnits[] = {
+    {0xae80u, 0x026eu, 1u, 1u, "sp_busy"},      {0xae81u, 0x0270u, 2u, 1u, "sp_alu"},      {0xae82u, 0x0272u, 4u, 1u, "sp_wait_tp"},
+    {0xae83u, 0x0274u, 5u, 1u, "sp_wait_uche"}, {0xae84u, 0x0276u, 6u, 1u, "sp_wait_rb"},  {0xae85u, 0x0278u, 7u, 1u, "sp_idle"},
+    {0xae86u, 0x027au, 44u, 1u, "fs_instr"},    {0xae87u, 0x027cu, 37u, 1u, "fs_tex"},     {0xae88u, 0x027eu, 56u, 1u, "cs_instr"},
+    {0xb620u, 0x0256u, 1u, 1u, "tp_busy"},      {0xb621u, 0x0258u, 2u, 1u, "tp_wait_uche"}, {0xb622u, 0x025au, 11u, 1u, "tp_pixels"},
+    {0x8e10u, 0x029eu, 1u, 1u, "rb_busy"},      {0x8e11u, 0x02a0u, 6u, 1u, "rb_wait_sp"},  {0x8e12u, 0x02a2u, 8u, 1u, "rb_wait_ccu"},
+    {0x8e13u, 0x02a4u, 24u, 1u, "rb_2d"},       {0x8e18u, 0x020cu, 1u, 1u, "ccu_busy"},
+    {0x0e20u, 0x0226u, 1u, 0u, "uche_busy"},    {0x0e21u, 0x0228u, 7u, 0u, "mem_lat_cycles"}, {0x0e22u, 0x022au, 8u, 0u, "mem_lat_n"},
+};
+static constexpr unsigned kSurfaceUnitCount = sizeof(kSurfaceUnits) / sizeof(kSurfaceUnits[0]);
+static bool gSurfaceUnitsOn;
+extern "C" {
+extern volatile uint32_t native_adreno_job_time[8];
+extern volatile uint64_t native_adreno_slow_jobs[16][8];
+}
+
+static uint64_t surfaceCounter(uint32_t at) {
+    const uint32_t low = gpuRd(at), high = gpuRd(at + 1u);
+    return uint64_t(low) | uint64_t(high) << 32;
+}
+
+static void surfaceSelectUnits() {
+    for (const auto &unit : kSurfaceUnits) {
+        gpuWr(0x0081cu, uint32_t(unit.pipe) << 12);     // CP aperture of the host: 1 the BR pipe, 0 none
+        gpuWr(unit.select, unit.event);
+    }
+    gpuWr(0x0081cu, 0u);
+    gSurfaceUnitsOn = true;
+}
+
+static void surfaceUnitReport() {
+    if (!gSurfaceUnitsOn) return;
+    static uint64_t before[kSurfaceUnitCount], cyclesBefore, usBefore;
+    // a8xx_perfcntr_flush: the units keep the newest counts to themselves until told to hand them over.
+    gpuWr(0x0044cu, 1u);
+    gpuWr(0x005ebu, 1u);
+    unsigned waited = 0;
+    while (!(gpuRd(0x001a1u) & 1u) && waited < 1000u) { IODelay(10); ++waited; }
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    const uint64_t us = ns / 1000ull, cycles = surfaceCounter(0x001b0u);
+    char text[420];
+    int at = 0;
+    text[0] = '\0';
+    for (unsigned n = 0; n < kSurfaceUnitCount; ++n) {
+        const uint64_t value = surfaceCounter(kSurfaceUnits[n].counter), more = value - before[n];
+        before[n] = value;
+        const int room = static_cast<int>(sizeof(text)) - 1 - at;
+        const int w = room > 0 ? snprintf(text + at, static_cast<size_t>(room), " %s=%llu", kSurfaceUnits[n].name,
+                                          static_cast<unsigned long long>(more / 1000ull)) : 0;
+        if (w > 0) at += w < room ? w : room;
+    }
+    const uint64_t passed = us - usBefore, ran = cycles - cyclesBefore;
+    // The first line is the time since the counters were selected; all numbers but us are thousands.
+    IOLog("Yoga GPU units: us=%llu kcycles=%llu MHz=%llu flush=%u\n", static_cast<unsigned long long>(passed),
+          static_cast<unsigned long long>(ran / 1000ull), static_cast<unsigned long long>(usBefore && passed ? ran / passed : 0ull), waited);
+    IOLog("Yoga GPU units:%s\n", text);
+    usBefore = us;
+    cyclesBefore = cycles;
+    // The driver's own time of each job on the GPU: how many, over 8, 16, 33 and 100 ms, the longest; then the newest slow ones
+    // with the process that sent them.
+    IOLog("Yoga GPU jobs: n=%u stamped=%u >8ms=%u >16=%u >33=%u >100=%u longest_us=%u\n", native_adreno_job_time[0],
+          native_adreno_job_time[1], native_adreno_job_time[2], native_adreno_job_time[3], native_adreno_job_time[4],
+          native_adreno_job_time[5], native_adreno_job_time[6]);
+    const uint32_t slow = native_adreno_job_time[7];
+    for (uint32_t k = 0; k < 6u && k < slow; ++k) {
+        const volatile uint64_t *row = native_adreno_slow_jobs[(slow - 1u - k) & 15u];
+        IOLog("Yoga GPU slow job: fence=%u pid=%u us=%llu ib_bytes=%llu ibs=%u submit_to_done_us=%llu\n", static_cast<uint32_t>(row[0]),
+              static_cast<uint32_t>(row[3]), static_cast<unsigned long long>(row[1]), static_cast<unsigned long long>(row[2]),
+              static_cast<unsigned>(row[0] >> 32) & 0xffu, static_cast<unsigned long long>(row[6]));
+    }
+}
+
 extern "C" bool yoga_gpu_live_is_active(void) {
     return __atomic_load_n(&gLiveActive, __ATOMIC_ACQUIRE);
 }
@@ -1227,6 +1304,7 @@ extern "C" void yoga_gpu_live_status_report(void) {
           static_cast<unsigned long long>(native_adreno_submit_phase[0]), static_cast<unsigned long long>(native_adreno_submit_phase[1]),
           static_cast<unsigned long long>(native_adreno_submit_phase[2]), static_cast<unsigned long long>(native_adreno_submit_phase[3]),
           static_cast<unsigned long long>(native_adreno_submit_phase[4]), static_cast<unsigned long long>(native_adreno_submit_phase[5]));
+    surfaceUnitReport();
     // CPU cache maintenance over memory the GPU reads or wrote: total and longest pass, bytes, passes; then passes and MiB by
     // phase (0 write, 1 allocate, 2 map, 3 submit, 4 complete, ...), and what surface-import-maint=0 left out.
     {
@@ -1918,6 +1996,9 @@ bool surfaceLiveBringup() {
     IOLog("Surface GPU live hwcg: wanted=%u ok=%u p2s=%x nop=%u rbbm=%x\n", wantHwcg, unsigned(hwcgOk), p2s,
           unsigned(nopOk), gpuRd(kA8xxRbbmStatus));
     if (!nopOk) return false;
+    unsigned wantUnits = 1u;
+    PE_parse_boot_argn("surface-gpu-units", &wantUnits, sizeof(wantUnits));
+    if (wantUnits) surfaceSelectUnits();
 
     // Stage 9: interrupt. GIC_SPI 300 level-high in glymur.dtsi, INTID 332, as on the X1E.
     surfaceStage(9u, "interrupt");

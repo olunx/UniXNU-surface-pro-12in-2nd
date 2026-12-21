@@ -41,6 +41,11 @@ struct xhci_device {
     uint8_t *device_context, *input_context;
     struct xhci_ring ep[XHCI_MAX_DCI];
     uint64_t pending[XHCI_MAX_DCI];   /* outstanding TRB address, 0 = idle */
+    /* Surface: hubs and interrupt endpoints. `interval` is the endpoint context's exponent (2^n * 125 us), set before
+     * xhci_configure_endpoints. `hub_ports` nonzero makes the next configure command mark the slot as a hub, with the
+     * transaction translator's think time (hub descriptor, 0..3); a multi-TT hub is used in its single-TT setting. */
+    uint32_t interval[XHCI_MAX_DCI];
+    uint32_t route, tt_slot, tt_port, hub_ports, hub_think;
 };
 
 struct xhci_stats {
@@ -89,10 +94,20 @@ uint32_t xhci_portsc(struct xhci *x, uint32_t port);
 
 /* Enable a slot, build the contexts, and address the device on `port`. */
 int xhci_address_device(struct xhci *x, struct xhci_device *d, uint32_t port);
+/* Address a device behind a hub. `route` holds the hub ports below the root port, four bits a tier; `tt_slot`/`tt_port`
+ * name the high-speed hub that translates for a low- or full-speed device (0 for a high-speed one). The caller has reset
+ * the hub port. */
+int xhci_address_child(struct xhci *x, struct xhci_device *d, uint32_t root_port, uint32_t speed,
+                       uint32_t route, uint32_t tt_slot, uint32_t tt_port);
+/* The real EP0 packet size of a full-speed device, once its descriptor's first eight bytes are known. */
+int xhci_set_packet0(struct xhci *x, struct xhci_device *d, uint32_t packet);
+/* Reset a connected USB 2 root port. 1 = enabled. */
+int xhci_reset_usb2_port(struct xhci *x, uint32_t port);
 int xhci_configure_endpoints(struct xhci *x, struct xhci_device *d,
                              const uint32_t *dci, const uint32_t *type,
                              const uint32_t *packet, const uint32_t *burst, uint32_t count);
 void xhci_release(struct xhci *x, struct xhci_device *d);
+void xhci_drop(struct xhci *x, struct xhci_device *d);
 
 /* Control transfer on EP0. `length` bytes move through `buffer`, which must be
  * in the coherent DMA arena. Returns the byte count, or negative on failure. */
