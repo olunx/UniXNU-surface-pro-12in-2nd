@@ -1,8 +1,31 @@
 diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
-index eb6395a..eff90b0 100644
+index eb6395a..04b5d97 100644
 --- a/NativeAdrenoMetalPlugin.mm
 +++ b/NativeAdrenoMetalPlugin.mm
-@@ -182,6 +182,31 @@ static void *streamTelemetry(void *arg) {
+@@ -174,6 +174,22 @@ static void removeHalfImported(const char *root) {
+ // seconds and to the system log every thirty. The kernel keeps 48 rows of at most 95 characters (its [metal table] section): the
+ // marker 0xC000 | row starts a row, 0x8000 | a << 7 | b appends two characters. A row that reads as it did when last sent is not
+ // sent again, and a row the table no longer has is cleared. The system log has every row, past the 48th too.
++// Rows 40..47 of the kernel's table are the frontend's own lines (native_bridge_metal_line_hook), sent on the thread that has them
++// and at once: a refusal the render server then asserts on never lives to the table's next pass. The table itself keeps to rows 0..39.
++static Gpu *gLineGpu;
++static pthread_mutex_t gLineLock = PTHREAD_MUTEX_INITIALIZER;
++static void sendLine(unsigned slot, const char *text) {
++    Gpu *g = gLineGpu;
++    if (!g || slot > 7 || !text) return;
++    pthread_mutex_lock(&gLineLock);
++    g->mark(0xC000u | (40u + slot));
++    const size_t length = strnlen(text, 95);
++    for (size_t i = 0; i < length; i += 2) {
++        const unsigned a = (unsigned char)text[i] & 0x7f, b = i + 1 < length ? (unsigned char)text[i + 1] & 0x7f : 0;
++        g->mark(0x8000u | (a << 7) | b);
++    }
++    pthread_mutex_unlock(&gLineLock);
++}
+ static void *streamTelemetry(void *arg) {
+     Gpu *g = static_cast<Gpu *>(arg);
+     pthread_setname_np("native-metal-telemetry");
+@@ -182,19 +198,46 @@ static void *streamTelemetry(void *arg) {
      static char table[8192], sent[48][92];
      for (unsigned pass = 0;; ++pass) {
          native_bridge_metal_telemetry(table, sizeof table);
@@ -34,13 +57,112 @@ index eb6395a..eff90b0 100644
          unsigned row = 0;
          for (char *line = table; *line; ++row) {
              char *end = strchr(line, '\n');
-@@ -774,7 +799,8 @@ static id deviceForPort(unsigned port) {
+             if (end) *end = 0;
+             if (pass % 5 == 0) os_log(OS_LOG_DEFAULT, "NativeAdrenoMetal table: %{public}s", line);
+-            if (row < 48 && strncmp(sent[row], line, sizeof sent[row] - 1)) {
++            if (row < (gLineGpu ? 40u : 48u) && strncmp(sent[row], line, sizeof sent[row] - 1)) {
+                 strlcpy(sent[row], line, sizeof sent[row]);
++                pthread_mutex_lock(&gLineLock);
+                 g->mark(0xC000u | row);
+                 const size_t length = strlen(sent[row]);
+                 for (size_t i = 0; i < length; i += 2) {
+                     const unsigned a = (unsigned char)sent[row][i] & 0x7f, b = i + 1 < length ? (unsigned char)sent[row][i + 1] & 0x7f : 0;
+                     g->mark(0x8000u | (a << 7) | b);
+                 }
++                pthread_mutex_unlock(&gLineLock);
+             }
+             if (!end) {++row; break;}
+             line = end + 1;
+@@ -774,7 +817,12 @@ static id deviceForPort(unsigned port) {
              }, nullptr))
                  os_log_error(OS_LOG_DEFAULT, "NativeAdrenoMetal phase1 observer failed to start");
          }
 -        if (getenv("SHENG_DIAG")) {
 +        // metal-rows=1: the table alone, without the tracing that diag=1 turns on in the whole GPU stack.
 +        if (getenv("SHENG_DIAG") || bootArgSet("metal-rows=1")) {
++            if (bootArgSet("metal-rows=1")) {
++                gLineGpu = gpu;
++                native_bridge_metal_line_hook = sendLine;
++            }
              pthread_t telemetry;
              pthread_create(&telemetry, &attributes, streamTelemetry, gpu);
          }
+diff --git a/NativeBridgeMetalFrontend.h b/NativeBridgeMetalFrontend.h
+index d4dbcb2..4bbc976 100644
+--- a/NativeBridgeMetalFrontend.h
++++ b/NativeBridgeMetalFrontend.h
+@@ -26,6 +26,9 @@ uint64_t native_bridge_metal_first_problem(char *out, size_t size);
+ void native_bridge_metal_note(const char *what);
+ // Called once, on the thread that hit it, with the first problem's text (null: not called).
+ extern void (*native_bridge_metal_problem_hook)(const char *);
++// A line for the kernel's row table, sent at once on the thread that has it (null: not sent). Slots 0..3 are the latest surface-backed
++// texture requests in turn, 4 the latest refused one, 6 and 7 the latest problem text. The render server sets it with metal-rows=1.
++extern void (*native_bridge_metal_line_hook)(unsigned slot, const char *text);
+ void native_bridge_metal_phase1_sample(uint64_t sequence);
+ void native_bridge_metal_phase1_flush(void) __attribute__((visibility("default")));
+ void native_bridge_metal_phase1_snapshot_corr(const char *tag);
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index b0e4293..15a5d33 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -661,6 +661,7 @@ static char gLastProblems[2][200];
+ static char gFirstProblem[200];
+ // Called once with the first problem, on the thread that hit it: a polling reader missed WidgetRenderer's, which crashed within its first second.
+ void (*native_bridge_metal_problem_hook)(const char *);
++void (*native_bridge_metal_line_hook)(unsigned slot, const char *text);
+ // Shader priming's thread: its refusals (a vertex function primed without the vertex descriptor its app gives it) are counted, not
+ // reported, so the first problem and the last ones stay the clients' own.
+ // Process-local evidence in a diagnostic boot, carried in the existing kernel text channel.
+@@ -694,6 +695,11 @@ static void noteProblem(NSString *what) {
+   if(strcmp(line,gFirstProblem)) {
+    memcpy(gFirstProblem,line,sizeof line);
+    if(native_bridge_metal_problem_hook)native_bridge_metal_problem_hook(gFirstProblem);
++   if(native_bridge_metal_line_hook) {   // the render server's row table: the text at once, in two rows
++    char half[96];
++    strlcpy(half,line,sizeof half);native_bridge_metal_line_hook(6,half);
++    native_bridge_metal_line_hook(7,strlen(line)>95?line+95:"");
++   }
+   }
+  }
+  // With gpu-trace=1 each distinct refusal text reaches the kernel GPU ring (event 65, 88 characters a part), for the processes
+@@ -795,12 +801,21 @@ __attribute__((weak)) volatile uint32_t native_prime_inventory_failed;
+ __attribute__((weak)) volatile uint32_t native_prime_scope;              // 0 no pass yet, 1 loaded bundles only, 2 the whole system
+ }
+ #endif
++static char printable(uint32_t c) {c&=0xff;return c>=0x20 && c<0x7f?(char)c:'.';}
+ static void refuseSurface(uint32_t step,IOSurfaceRef surface,MTLTextureDescriptor *d,NSUInteger plane,uint64_t offset,uint64_t row) {
+  gSurfaceRefusals++;
+  SurfaceRefusal r={step,surface?IOSurfaceGetPixelFormat(surface):0,surface?(uint32_t)IOSurfaceGetPlaneCount(surface):0,(uint32_t)plane,
+                    d?(uint32_t)d.pixelFormat:0,offset,row,surface?IOSurfaceGetAllocSize(surface):0,d?d.width:0,d?d.height:0,
+                    surface?IOSurfaceGetWidth(surface):0,surface?IOSurfaceGetHeight(surface):0,textureRotation(d),textureFlag(d,"framebufferOnly")};
+- std::lock_guard<std::mutex> lock(gProblemLock);gSurfaceLastRefusal=r;
++ {std::lock_guard<std::mutex> lock(gProblemLock);gSurfaceLastRefusal=r;}
++ if(native_bridge_metal_line_hook) {   // at once: the render server asserts on the nil this answers with, before any table is sent
++  char line[96];
++  snprintf(line,sizeof line,"SR! step%u f%u %c%c%c%c pl%u/%u %llux%llu sf%llux%llu row%llu off%llu al%llu r%llu fb%u",step,r.pixelFormat,
++           printable(r.format>>24),printable(r.format>>16),printable(r.format>>8),printable(r.format),r.plane,r.planes,
++           (unsigned long long)r.width,(unsigned long long)r.height,(unsigned long long)r.surfaceWidth,(unsigned long long)r.surfaceHeight,
++           (unsigned long long)row,(unsigned long long)offset,(unsigned long long)r.allocation,(unsigned long long)r.rotation,(unsigned)r.framebufferOnly);
++  native_bridge_metal_line_hook(4,line);
++ }
+ }
+ static void noteFormat(uint32_t format,bool made) {
+  std::lock_guard<std::mutex> lock(gProblemLock);
+@@ -6357,6 +6372,17 @@ static void fillBaseLimits(id device);
+    gFullScreenBgraStride.store(row,std::memory_order_relaxed);
+  }
+  gSurfaceTextures++;texture.surface=(IOSurfaceRef)CFRetain(surface);texture.surfacePlane=plane;
++ if(native_bridge_metal_line_hook) {   // the latest four surface-backed textures made, in turn
++  static std::atomic<unsigned> turn;
++  const uint32_t fourcc=IOSurfaceGetPixelFormat(surface);
++  char line[96];
++  snprintf(line,sizeof line,"ST ok f%u %c%c%c%c pl%u/%u %llux%llu sf%llux%llu row%llu off%llu al%llu u%llx",(unsigned)d.pixelFormat,
++           printable(fourcc>>24),printable(fourcc>>16),printable(fourcc>>8),printable(fourcc),(unsigned)plane,(unsigned)planes,
++           (unsigned long long)d.width,(unsigned long long)d.height,(unsigned long long)IOSurfaceGetWidth(surface),
++           (unsigned long long)IOSurfaceGetHeight(surface),(unsigned long long)row,(unsigned long long)(start-(uintptr_t)base),
++           (unsigned long long)allocation,(unsigned long long)d.usage);
++  native_bridge_metal_line_hook(turn.fetch_add(1)&3u,line);
++ }
+  {
+   const uint32_t seed=IOSurfaceGetSeed(surface);
+   texture.lastSurfaceSeed=seed;texture.hasSurfaceSeed=YES;

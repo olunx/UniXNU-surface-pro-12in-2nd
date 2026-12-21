@@ -424,9 +424,11 @@ extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *out
 // in memory on this port and is gone at power-off. The first pages of a report for WindowServer are copied as they are written
 // (yogaDataPageWritten, under the block device's gate) and the sampler prints the parts that say what failed: the exception, the
 // termination reason, the application's own message and the frames of the thread that raised it. Identifiers in the report's
-// header (incident and reporter keys) are not printed. At most three reports.
+// header (incident and reporter keys) are not printed. At most three reports, of which the first is the instance that starts
+// before the GPU is up (abort in WSSystemCanCompositeWithMetal, expected).
 namespace {
-constexpr unsigned kCrashPages = 12, kCrashPage = 4096;
+// One page: boot 17 showed a report's later pages are not written next to its first, and a longer window copied unrelated pages.
+constexpr unsigned kCrashPages = 1, kCrashPage = 4096;
 uint8_t gCrashText[kCrashPages * kCrashPage + 1];
 uint64_t gCrashNext;
 unsigned gCrashGot, gCrashDone, gCrashAge;
