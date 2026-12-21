@@ -25,8 +25,8 @@
 # framework checks its version and build, and this repository checks the SHA-256 of each image taken from it.
 #
 # Administrator rights: two steps attach disk image FILES that the build creates under <work>/tmp (an empty APFS container,
-# and the first-install Data volume, which also attaches the system image read-only). The password is asked once, before
-# the first of them, kept valid until the second is done, and dropped again (sudo -k). No real disk is read or written.
+# and the first-install Data volume, which also attaches the system image read-only). The password is asked once, when the
+# build starts, kept valid until the second of them is done, and dropped again (sudo -k). No real disk is read or written.
 set -euo pipefail
 
 DEVICE="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -155,6 +155,11 @@ clang --version | head -n 1
 xcodebuild -version | tr '\n' ' '; echo
 cargo "+$RUST_VERSION" --version
 
+say "Administrator password, once, now, so that the build can then run unattended: two later steps attach disk image files that this build creates under $WORK/tmp"
+sudo -v
+( while kill -0 $$ 2>/dev/null; do sudo -n -v 2>/dev/null || exit 0; sleep 50; done ) &
+keepalive=$!
+
 # The repository, revision and directory of each extra checkout, from the workflow's actions/checkout steps.
 checkouts="$(python3 - "$WORKFLOW" <<'PY'
 import re, sys
@@ -215,11 +220,6 @@ say "Resolve the configuration, fetch components and system image members, assem
 
 say "Fetch the three system images (from the local restore image if found, else from Apple; progress every 10 s)"
 (cd UniXNU && for component in OS Cryptex1,SystemOS Cryptex1,AppOS; do ./unixnu ipsw fetch "$component"; done)
-
-say "Administrator password, once: the next two steps attach disk image files that this build creates under $WORK/tmp"
-sudo -v
-( while kill -0 $$ 2>/dev/null; do sudo -n -v 2>/dev/null || exit 0; sleep 50; done ) &
-keepalive=$!
 
 say "Generate an empty, temporary APFS container image and verify it (a disk image file; no real disk is touched)"
 formatter="$RUNNER_TEMP/prepare_qemu_isc.py"
