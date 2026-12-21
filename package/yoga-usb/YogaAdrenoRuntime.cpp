@@ -1948,6 +1948,42 @@ extern "C" void surface_gpu_live_report(void) {
     if (gSurface && __atomic_load_n(&gLiveActive, __ATOMIC_ACQUIRE)) yoga_gpu_live_status_report();
 }
 
+// The Metal plugin's own account of the render server, as the framework driver keeps it: up to 48 text rows the plugin sends through
+// open-type markers (patches/adreno-metal/0001-render-server-rows.patch puts the problem rows first; boot argument metal-rows=1), the
+// latest sixteen progress markers and one failure line per other client process. Printed when the rows changed, at most 24 times.
+struct SurfaceClientText { char name[20]; char text[64]; };
+extern "C" char native_adreno_metal_rows[48][96];
+extern "C" volatile uint32_t native_adreno_metal_rows_seq;
+extern "C" SurfaceClientText native_adreno_client_text[8];
+extern "C" void surface_gpu_rows_report(void);
+extern "C" void surface_gpu_rows_report(void) {
+    static uint32_t seen, prints, marksSeen;
+    if (!gSurface || !__atomic_load_n(&gLiveActive, __ATOMIC_ACQUIRE)) return;
+    const auto &d = native_adreno_metal_diag;
+    if (d.marks_total != marksSeen) {
+        marksSeen = d.marks_total;
+        const unsigned at = marksSeen & 15u;   // the slot the next marker goes to: the oldest of the sixteen
+        IOLog("Surface Metal marks: n=%u %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", marksSeen,
+              d.marks[at & 15u], d.marks[(at + 1u) & 15u], d.marks[(at + 2u) & 15u], d.marks[(at + 3u) & 15u],
+              d.marks[(at + 4u) & 15u], d.marks[(at + 5u) & 15u], d.marks[(at + 6u) & 15u], d.marks[(at + 7u) & 15u],
+              d.marks[(at + 8u) & 15u], d.marks[(at + 9u) & 15u], d.marks[(at + 10u) & 15u], d.marks[(at + 11u) & 15u],
+              d.marks[(at + 12u) & 15u], d.marks[(at + 13u) & 15u], d.marks[(at + 14u) & 15u], d.marks[(at + 15u) & 15u]);
+        if (d.report[0] || d.report2[0]) IOLog("Surface Metal lines: r1='%.63s' r2='%.63s'\n", d.report, d.report2);
+        for (const auto &client : native_adreno_client_text)
+            if (client.name[0]) IOLog("Surface Metal client %.19s: %.63s\n", client.name, client.text);
+    }
+    const uint32_t seq = native_adreno_metal_rows_seq;
+    if (seq == seen || prints >= 24u) return;
+    seen = seq;
+    ++prints;
+    for (unsigned row = 0; row < 48u; ++row) {
+        char text[96];
+        memcpy(text, native_adreno_metal_rows[row], sizeof(text));
+        text[95] = 0;
+        if (text[0]) IOLog("Surface Metal row %u.%u: %s\n", prints, row, text);
+    }
+}
+
 extern "C" bool surface_gpu_live_bringup(void);
 extern "C" bool surface_gpu_live_bringup(void) {
     unsigned live = 0;

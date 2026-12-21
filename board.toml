@@ -134,6 +134,8 @@ kernel_args = [
   # The Metal accelerator service and the plugin addon (tools/build-surface-gpu-addon-ci.py).
   "gpu-metal=1",
   "gpu-addon=1",
+  # The Metal plugin sends its telemetry rows to the kernel log (patches/adreno-metal).
+  "metal-rows=1",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",

@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "board.toml: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   ".github/workflows/stage1-kernel.yml: the cache key of the GPU addon step now hashes patches/mesa-surface; no configuration input changed.",
   ".github/workflows/stage1-kernel.yml: changed to build and enable the Metal plugin over Turnip (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
@@ -131,6 +132,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "board.toml: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed to build and enable the Metal plugin over Turnip (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GPU core start, surface-gpu-gmu=3 (see gpu). Nothing specific to this area changed.",
@@ -222,6 +224,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaAdrenoRuntime.cpp: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed to build and enable the Metal plugin over Turnip (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/SurfaceGpuGmu.h: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/SurfaceGpuGmu.h: changed for the bounded GPU core start, surface-gpu-gmu=3 (see gpu). Nothing specific to this area changed.",
@@ -260,7 +263,7 @@ evidence = [
 id = "gpu"
 status = "planned"
 components = ["Adreno740", "AdrenoMetal", "ArmSmmu4K", "AdrenoPM4", "AdrenoFirmware", "Sm8550Platform"]
-paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/SurfaceGpuGmu.h", "package/yoga-usb/SurfaceGpuX2Tables.h", "patches/adreno740/0001-gen8-backend.patch", "patches/mesa-surface/x2-45.patch", "tools/build-surface-gpu-addon-ci.py", "tools/gen-surface-gpu-x2-tables.py", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*"]
+paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/SurfaceGpuGmu.h", "package/yoga-usb/SurfaceGpuX2Tables.h", "patches/adreno740/0001-gen8-backend.patch", "patches/adreno-metal/0001-render-server-rows.patch", "patches/mesa-surface/x2-45.patch", "tools/build-surface-gpu-addon-ci.py", "tools/gen-surface-gpu-x2-tables.py", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*"]
 inputs = [
   "Adreno X2-45 (ACPI QCOM0FF5).",
 ]
@@ -271,6 +274,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Boot 15 (first run of the Turnip-based plugin on the device): the addon is staged (12 files, GPUBundles stage 5 status 0), the accelerator is published (Surface Metal: stage=5 status=0x0 reg=1), WindowServer reads MetalPluginName, opens the accelerator (type 0x4147, result 0) and the plugin runs through its device creation in about 70 ms (markers 6800, 6801, 6a1c, 6816, 6802, 6803); no 'PUB no device' line, so Turnip and the translator accept the X2-45 entry and the memory floor. Each WindowServer instance allocates and maps buffers (BoAlloc +18, BoMap +21, BoCpuMap +16), imports three host allocations (none refused) and submits one manifest whose fence retires (fences 11/11, 12/12, 13/13 ... 22/22; no fault, rst=0). loginwindow, MenuBarAgent and the Setup Assistant language chooser start for the first time. WindowServer still ends with SIGABRT about 30 s after it opens the accelerator (pids 237, 316, 346 ...), with no swap offered to the display (Yoga FB offers=0 copies=0 rejected=0): the timing and the zero-swap state match the reference port's rounds #81 to #84, where the cause was a nil surface texture, but the cause here is not known because nothing of the plugin's own account reaches the log. The plugin's line 'P2 ee00002c7' is its display hand-off client finding no fb-gpu hand-off in this display driver (mode call unsupported); the reference board does not use that path either. For the next boot the plugin patch patches/adreno-metal/0001-render-server-rows.patch sends the telemetry table with the problem, refusal, format, commit and compile rows first (boot argument metal-rows=1, without the tracing diag=1 enables), and surface_gpu_rows_report prints the rows, the latest sixteen markers and the per-client failure lines when they change.",
   "CI run 50726308025: Mesa Turnip with the X2-45 entry builds for arm64e macOS 27 (libvulkan_freedreno.dylib, 18424120 bytes) and the Rust bridge builds (translator 87a869f7fc4b). The plugin link then stops in the framework's rust-pac-rewrite.py: 'FAIL-CLOSED: unclassified br x23 at 0x979318 in _OUTLINED_FUNCTION_37', a three-instruction outlined fragment branching through a callee-saved register, which the rewriter accepts only for x0..x17. The build script now prints that fragment and its callers from this build's own image and retries once with the Rust machine outliner off (RUSTFLAGS -Cllvm-args=-enable-machine-outliner=never); the rewriter itself is unchanged.",
   "The Mesa device entry moved to patches/mesa-surface/x2-45.patch: a device directory named patches/mesa replaces the framework's patches/mesa in the assembled tree (CI run 50724968602 stopped with the 36 recorded Mesa patches missing). The build script copies the file into the tree's patches/mesa as surface-x2-45.patch.",
   "tools/build-surface-gpu-addon-ci.py: the assembled tree already exposes this repository's patches directory, so the Mesa patch is copied only when the tree does not have it (first CI run 50723803687 stopped there with SameFileError before any Mesa work).",
@@ -314,6 +318,7 @@ next_action = [
   "Identify the chip id and register layout from the board ACPI tables once the kernel boots.",
 ]
 evidence = [
+  { kind = "device", command = "Owner replaced the loader bundle on the T7 (--update-loader) and booted the Surface from it (boot 15); result read from the on-disk boot log, snapshot 154, about 562 s, panic=0, kept private", revision = "c39617b96c17840b474f1071c6ac99f4131d797e", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50729346638", result = "Surface GPU live: up at stage 14; Surface Metal: stage=5 kext=0x0 status=0x0 reg=1. WindowServer open AGXAccelerator type=16711 result=0 at 65.9 s; plugin markers through 6803; Yoga GPU live at 97.9 s: fences=1:11/11 open=9/9/6 name=4(WindowServer) marks=17 rbbm=1 fsr=400 rst=0; at 483.7 s: fences=1:22/22 open=31/31/29 name=15 marks=143. Yoga Metal diag: r1='P2 ee00002c7'. Yoga GPU import: calls=12 ref=0. WindowServer exits with status 0x6 at 96.0 s, 128.0 s and about every 32 s after; Yoga FB: offers=0 copies=0 rejected=0 validated=0. First exec of loginwindow, MenuBarAgent and Language Chooser." },
   { kind = "host", command = "GitHub Actions: Surface Pro 12in 2nd (macOS 27.3 Stage 1 ESP), full workflow on macOS runner; tools/build-surface-gpu-addon-ci.py builds the plugin before the kernel", revision = "c39617b96c17840b474f1071c6ac99f4131d797e", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50729346638", result = "Success. Turnip with the Darwin kernel backend and the X2-45 device entry builds for macos27; the framework's patch validation accepts the 37 recorded patches. First plugin link: rust-pac-rewrite.py fails closed on 'br x23' in _OUTLINED_FUNCTION_37, which the printed listing shows is a real indirect call (std panic_with_hook loads a function pointer into x23 and the outliner moved the call into a shared three-instruction fragment). Retry with -Cllvm-args=-enable-machine-outliner=never: 'PASS: Rust indirect branches routed through PAC trampolines: 4753 blr, 674 br (tail-calls), 576 jump-table br preserved'. Bundle: NativeAdrenoMetal 11954768 bytes, libvulkan_freedreno.dylib 17694400 bytes; addon 9038056 bytes with the publish marker; extended trust cache 451412 bytes, 4 modules, 5 code-directory hashes. Kernel prelinks and the ESP packs with the addon; artifact surface-pro-12in-2nd-usb-root-esp, 190824799 bytes. Hardware: NOT RUN (no GPU or IOKit service is exercised by this build)." },
   { kind = "device", command = "Owner replaced the loader bundle on the T7 (--update-loader) and booted the Surface from it (boot 14); result read from the on-disk boot log, snapshot 142, about 474 s, panic=0, kept private", revision = "285e2b9016f5a0cd2df1a9e3e23953df9dbd055f", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50717523218", result = "Surface GPU live: up at stage 14, restart_asks=0. CB0 st=0 step=7 route=0/2 spans=6; CP trust=0 pwrup=1816B dyn=62 scratch=58324735; hwcg ok=1 p2s=1; irq st=0 mask=33d283c2 cnt=0->2 seen=100000; coherence io=1 owned=1 walk=0; publish st=0 ias=48 tbl=1 timer=cp; selftest st=0 stage=11 chip=44060020 fence=8 got=badc0de/feed0001/600d0003 fsr=400. Later reports: fences 8/8, irq cnt=6, rst=0." },
   { kind = "host", command = "GitHub Actions: Surface Pro 12in 2nd (macOS 27.3 Stage 1 ESP), full workflow on macOS runner", revision = "285e2b9016f5a0cd2df1a9e3e23953df9dbd055f", reference = "https://github.com/olunx/UniXNU-surface-pro-12in-2nd/actions/runs/50717523218", result = "Success on the first run. The step archive-10-build-yoga-adreno exits 0, which requires the generation-8 patch to apply to the fetched Adreno740 and the archive to define _surface_gpu_live_bringup and _NativeAdrenoGpuContextBringupGen8 (the script's own output is not shown in the log); the patched driver classes and the glue compile with -Wall -Wextra -Werror and the kernel prelinks. Artifact surface-pro-12in-2nd-usb-root-esp, 184687791 bytes. Hardware: NOT RUN." },
@@ -348,6 +353,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed to build and enable the Metal plugin over Turnip (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "board.toml: changed for the bounded GPU core start, surface-gpu-gmu=3 (see gpu). Nothing specific to this area changed.",
@@ -506,6 +512,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed to build and enable the Metal plugin over Turnip (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
@@ -540,6 +547,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tests/yoga-worker.cpp: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   "tests/yoga-worker.cpp: changed for the driver bring-up path, surface-gpu-live=1 (see gpu). Nothing specific to this area changed.",
   "tests/yoga-worker.cpp: changed for the bounded GMU cold boot (see gpu). Nothing specific to this area changed.",
   "The on-disk boot log works on this board: snapshot 218 of boot 8 decoded with tools/read-yoga-boot-log.py (446657 bytes, nothing omitted). surface_gpu_probe prints each register block before it reads it and waits 2.5 s, so a read that stalls the bus leaves its announcement in the last committed snapshot.",
@@ -579,6 +587,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "tools/build-surface-gpu-addon-ci.py: changed for the plugin telemetry rows of boot 16 (see gpu). Nothing specific to this area changed.",
   "tools/build-surface-gpu-addon-ci.py: plugin build gained a diagnostic print and one retry with different Rust code generation; packing unchanged.",
   "tools/build-surface-gpu-addon-ci.py packs the GPU addon and the four-module trust cache for the Turnip-based Metal plugin with the framework's make-gpu-addon.py and trust-append-module.py, as the inherited NativeMetal V2 script did; ESP layout unchanged.",
   ".github/workflows/stage1-kernel.yml: changed to build and enable the Metal plugin over Turnip (see gpu). Nothing specific to this area changed.",

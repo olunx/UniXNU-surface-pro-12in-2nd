@@ -1,0 +1,46 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index eb6395a..eff90b0 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -182,6 +182,31 @@ static void *streamTelemetry(void *arg) {
+     static char table[8192], sent[48][92];
+     for (unsigned pass = 0;; ++pass) {
+         native_bridge_metal_telemetry(table, sizeof table);
++        {   // The kernel keeps 48 rows. The rows that say why the render server ended (problems, refusals, formats, commits and
++            // presents, compile times) go first, in the table's order; the memory accounting follows as far as it fits.
++            static const char *const first[] = {"P0 ", "P0b ", "P1 ", "P1b ", "W ", "Wb ", "SR ", "F ", "S ", "SA ", "ROT ", "T ",
++                                                "VP ", "V ", "PR", "SY ", "G ", "J "};
++            static char ordered[sizeof table];
++            size_t at = 0;
++            ordered[0] = 0;
++            for (unsigned pick = 0; pick < 2; ++pick)
++                for (const char *line = table; *line;) {
++                    const char *end = strchr(line, '\n');
++                    const size_t length = end ? size_t(end - line) : strlen(line);
++                    bool listed = false;
++                    for (const char *prefix : first)
++                        if (!strncmp(line, prefix, strlen(prefix))) {listed = true; break;}
++                    if (listed == (pick == 0) && at + length + 2 < sizeof ordered) {
++                        memcpy(ordered + at, line, length);
++                        at += length;
++                        ordered[at++] = '\n';
++                        ordered[at] = 0;
++                    }
++                    if (!end) break;
++                    line = end + 1;
++                }
++            memcpy(table, ordered, sizeof table);
++        }
+         unsigned row = 0;
+         for (char *line = table; *line; ++row) {
+             char *end = strchr(line, '\n');
+@@ -774,7 +799,8 @@ static id deviceForPort(unsigned port) {
+             }, nullptr))
+                 os_log_error(OS_LOG_DEFAULT, "NativeAdrenoMetal phase1 observer failed to start");
+         }
+-        if (getenv("SHENG_DIAG")) {
++        // metal-rows=1: the table alone, without the tracing that diag=1 turns on in the whole GPU stack.
++        if (getenv("SHENG_DIAG") || bootArgSet("metal-rows=1")) {
+             pthread_t telemetry;
+             pthread_create(&telemetry, &attributes, streamTelemetry, gpu);
+         }

@@ -129,6 +129,16 @@ def main():
     def script(name, *arguments, **kwargs):
         run(sys.executable, tree / 'scripts' / name, *arguments, **kwargs)
 
+    # 0. This repository's patch to the plugin frontend (the render server's telemetry rows, problem rows first).
+    frontend = tree / 'drivers/AdrenoMetal'
+    for patch in sorted((DEVICE / 'patches/adreno-metal').glob('*.patch')):
+        if subprocess.run(['git', '-C', str(frontend), 'apply', '--check', str(patch)], capture_output=True).returncode == 0:
+            run('git', '-C', frontend, 'apply', patch)
+        elif subprocess.run(['git', '-C', str(frontend), 'apply', '--reverse', '--check', str(patch)], capture_output=True).returncode:
+            raise SystemExit(f'{patch.name} does not apply to drivers/AdrenoMetal')
+    if 'metal-rows=1' not in (frontend / 'NativeAdrenoMetalPlugin.mm').read_text():
+        raise SystemExit('The render-server rows patch is missing from drivers/AdrenoMetal')
+
     # 1. The pinned translator, and the bridge manifest (patched source, fixtures) the framework writes first.
     translator = json.loads((tree / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']
     checkout(tree / '.cache/gpu-reference/metal2vulkan', translator)
