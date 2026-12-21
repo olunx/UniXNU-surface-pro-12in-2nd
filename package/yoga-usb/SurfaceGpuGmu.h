@@ -687,7 +687,9 @@ struct SurfaceGpuGmu {
         // then {count, stride 2: vote, kHz} for the GMU.
         const uint32_t perf[16] = {0u, 1u, 2u, 3u, rep.gxVote[0], rep.depVote[0], 0u, rep.gxVote[1], rep.depVote[1],
                                    kGpuFreqKhz, 2u, 2u, rep.cxVote[0], 0u, rep.cxVote[1], kGmuFreqKhz};
-        uint32_t bw[158] = {};   // a6xx_hfi_msg_bw_table without its header
+        // a6xx_hfi_msg_bw_table without its header: 5 counts and masks, 6 + 2*6 CNOC words, 8 + 16*8 DDR words.
+        // Boot 11 sent 158 words and the GMU answered error 3 (invalid parameter).
+        uint32_t bw[159] = {};
         bw[0] = 2u;              // bw_level_num
         bw[1] = 1u;              // cnoc_cmds_num
         bw[2] = 3u;              // ddr_cmds_num
@@ -703,7 +705,7 @@ struct SurfaceGpuGmu {
         }
         const uint32_t zero[2] = {0u, 0u};
         const uint32_t vote[3] = {1u, 1u, 1u};   // ack_type blocking, perf index 1, bus index 1
-        const bool started = step(0u, "hfi-perf-fail", 15u, perf, 16u) && step(1u, "hfi-bw-fail", 3u, bw, 158u) &&
+        const bool started = step(0u, "hfi-perf-fail", 15u, perf, 16u) && step(1u, "hfi-bw-fail", 3u, bw, 159u) &&
                              step(2u, "hfi-cfw-fail", 14u, zero, 1u) && step(3u, "hfi-start-fail", 10u, nullptr, 0u) &&
                              step(4u, "hfi-vote-fail", 30u, vote, 3u);
         if (!started) {
