@@ -319,9 +319,8 @@ echo "bundle            : $target"
 echo "sha256            : $(shasum -a 256 "$target" | cut -d' ' -f1)"
 echo "build log         : $LOG"
 echo
-echo "Next, with the T7 attached to this Mac (check the disk number in the first command's output, then use it in the second):"
-echo "  python3 $DEVICE/tools/make-surface-usb-disk.py --list"
-echo "  sudo python3 $DEVICE/tools/make-surface-usb-disk.py --disk diskN --update-loader --bundle $target"
+echo "Next, with the T7 attached to this Mac (the tool finds the disk it made by its layout; no disk number is needed):"
+echo "  sudo python3 $DEVICE/tools/make-surface-usb-disk.py --update-loader --bundle $target"
 }
 
 main "$@"
