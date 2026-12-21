@@ -18,6 +18,15 @@
 # folder does not exist it goes to ~/Downloads. SURFACE_OUT=<directory> overrides both.
 #
 # The pinned revisions of the other repositories are read from the workflow file, so the two cannot drift apart.
+#
+# The macOS system image: if the restore image named in board.toml [ipsw] is already on this Mac (in the output folder,
+# ~/Downloads/surface, ~/Downloads or the work directory), it is read from there; otherwise the three system images in it
+# (about 17 GB unpacked) are downloaded from Apple, with progress shown. UNIXNU_IPSW=<file> names the file directly. The
+# framework checks its version and build, and this repository checks the SHA-256 of each image taken from it.
+#
+# Administrator rights: two steps attach disk image FILES that the build creates under <work>/tmp (an empty APFS container,
+# and the first-install Data volume, which also attaches the system image read-only). The password is asked once, before
+# the first of them, kept valid until the second is done, and dropped again (sudo -k). No real disk is read or written.
 set -euo pipefail
 
 DEVICE="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -129,7 +138,9 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$WORK/logs" "$WORK/tmp"
 LOG="$WORK/logs/build-$STAMP.log"
 exec > >(tee "$LOG") 2>&1
-trap 'status=$?; [[ $status -eq 0 ]] || printf "\nBUILD FAILED (exit %s). Send this file to Claude: %s\n" "$status" "$LOG"' EXIT
+keepalive=""
+drop_admin() { if [[ -n "$keepalive" ]]; then kill "$keepalive" 2>/dev/null || true; keepalive=""; sudo -k; fi; }
+trap 'status=$?; drop_admin; [[ $status -eq 0 ]] || printf "\nBUILD FAILED (exit %s). Send this file to Claude: %s\n" "$status" "$LOG"' EXIT
 
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
 export GITHUB_WORKSPACE="$WORK"
@@ -163,6 +174,16 @@ while read -r repository revision directory; do
     git -C "$directory" checkout --quiet --detach "$revision"
 done <<<"$checkouts"
 
+if [[ -z "${UNIXNU_IPSW:-}" ]]; then
+    image_name="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["ipsw"]["url"].rsplit("/", 1)[-1])' "$DEVICE/board.toml")"
+    for directory in "$OUT_DIR" "$HOME/Downloads/surface" "$HOME/Downloads" "$WORK"; do
+        [[ -d "$directory" ]] || continue
+        found="$(find "$directory" -maxdepth 2 -type f -name "$image_name" 2>/dev/null | head -n 1)"
+        if [[ -n "$found" ]]; then export UNIXNU_IPSW="$found"; break; fi
+    done
+fi
+say "macOS system image: ${UNIXNU_IPSW:-not on this Mac; the needed parts are downloaded from Apple, with progress}"
+
 say "Check the porting record and run the host tests"
 (cd UniXNU && python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd)
 python3 UniXNU-surface-pro-12in-2nd/tests/yoga-launch-policy.py UniXNU
@@ -178,6 +199,14 @@ say "Resolve the configuration, fetch components and system image members, assem
     ./unixnu ipsw fetch
     ./unixnu tree
 )
+
+say "Fetch the three system images (from the local restore image if found, else from Apple; progress every 10 s)"
+(cd UniXNU && for component in OS Cryptex1,SystemOS Cryptex1,AppOS; do ./unixnu ipsw fetch "$component"; done)
+
+say "Administrator password, once: the next two steps attach disk image files that this build creates under $WORK/tmp"
+sudo -v
+( while kill -0 $$ 2>/dev/null; do sudo -n -v 2>/dev/null || exit 0; sleep 50; done ) &
+keepalive=$!
 
 say "Generate an empty, temporary APFS container image and verify it (a disk image file; no real disk is touched)"
 formatter="$RUNNER_TEMP/prepare_qemu_isc.py"
@@ -209,6 +238,7 @@ export YOGA_DISPLAY_REFERENCE="$WORK/display-reference"
 export YOGA_STORAGE_REFERENCE="$WORK/storage-reference"
 export YOGA_ROOT_POLICIES="$RUNNER_TEMP/yoga-root-policies"
 (cd UniXNU && python3 ../UniXNU-surface-pro-12in-2nd/tools/prepare-usb-root-ci.py "$UNIXNU_OUT_DIR/tree" "$RUNNER_TEMP")
+drop_admin
 
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
