@@ -296,6 +296,13 @@ CLANG_BIN="$UNIXNU_OUT_DIR/toolchain/" \
 JOBS="$(sysctl -n hw.ncpu)" \
 bash "$UNIXNU_OUT_DIR/tree/scripts/build-darwinboot.sh"
 
+data_seed="$RUNNER_TEMP/yoga-data.dbr"
+if [[ -f "$WORK/private/account-data.dbr" ]]; then
+    # Made by tools/add-macos-account.py: the same first-install volume with the owner's account in it.
+    data_seed="$WORK/private/account-data.dbr"
+    say "Use the Data volume with your account ($data_seed). The bundle then holds that account's password: do not upload it"
+fi
+
 say "Seal and verify the USB root loader bundle"
 rm -rf stage1-out
 python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
@@ -305,7 +312,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
     --darwinboot-efi "$UNIXNU_OUT_DIR/tree/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" \
     --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
     --root-policies "$UNIXNU_OUT_DIR/tree/build/sheng-source-storage/root-policies.bin" \
-    --data-seed "$RUNNER_TEMP/yoga-data.dbr" \
+    --data-seed "$data_seed" \
     --trust-cache "$RUNNER_TEMP/yoga-owner.trustcache" \
     --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
     --output-dir stage1-out

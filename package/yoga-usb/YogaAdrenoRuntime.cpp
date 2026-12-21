@@ -1207,18 +1207,23 @@ static void surfaceUnitReport() {
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     const uint64_t us = ns / 1000ull, cycles = surfaceCounter(0x001b0u);
-    char text[420];
+    char text[240];         // one IOLog line; the first half of the units goes out when the second begins
     int at = 0;
     text[0] = '\0';
     for (unsigned n = 0; n < kSurfaceUnitCount; ++n) {
-        const uint64_t value = surfaceCounter(kSurfaceUnits[n].counter), more = value - before[n];
+        if (n && n % 7u == 0u) {
+            IOLog("Yoga GPU units:%s\n", text);
+            at = 0;
+            text[0] = '\0';
+        }
+        const uint64_t value = surfaceCounter(kSurfaceUnits[n].counter), more = value >= before[n] ? value - before[n] : value;     // cleared with the core's power
         before[n] = value;
         const int room = static_cast<int>(sizeof(text)) - 1 - at;
         const int w = room > 0 ? snprintf(text + at, static_cast<size_t>(room), " %s=%llu", kSurfaceUnits[n].name,
                                           static_cast<unsigned long long>(more / 1000ull)) : 0;
         if (w > 0) at += w < room ? w : room;
     }
-    const uint64_t passed = us - usBefore, ran = cycles - cyclesBefore;
+    const uint64_t passed = us - usBefore, ran = cycles >= cyclesBefore ? cycles - cyclesBefore : cycles;
     // The first line is the time since the counters were selected; all numbers but us are thousands.
     IOLog("Yoga GPU units: us=%llu kcycles=%llu MHz=%llu flush=%u\n", static_cast<unsigned long long>(passed),
           static_cast<unsigned long long>(ran / 1000ull), static_cast<unsigned long long>(usBefore && passed ? ran / passed : 0ull), waited);
