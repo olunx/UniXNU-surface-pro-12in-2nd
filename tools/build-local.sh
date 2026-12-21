@@ -32,7 +32,8 @@ set -euo pipefail
 DEVICE="$(cd "$(dirname "$0")/.." && pwd -P)"
 WORK="$(dirname "$DEVICE")"
 WORKFLOW="$DEVICE/.github/workflows/stage1-kernel.yml"
-BREW_PACKAGES=(llvm lld mtools dtc openssl@3 glslang shaderc spirv-tools bison pkgconf ninja rustup python@3.13 blacktop/tap/ipsw)
+# The workflow's list, plus what GitHub's image already carries (cmake, and unifdef when Xcode does not provide it) and Python.
+BREW_PACKAGES=(llvm lld mtools dtc openssl@3 glslang shaderc spirv-tools bison pkgconf ninja cmake rustup python@3.13 blacktop/tap/ipsw)
 RUST_VERSION=1.98.0
 BUNDLE_NAME=surface-pro-12in-2nd-usb-root-esp.zip
 OUT_DIR="${SURFACE_OUT:-$WORK/bundles}"
@@ -71,6 +72,7 @@ if command -v brew >/dev/null; then
 else
     missing=("${BREW_PACKAGES[@]}")
 fi
+command -v unifdef >/dev/null || missing+=(unifdef)
 
 if command -v brew >/dev/null; then
     # The order the workflow's GITHUB_PATH lines produce, plus Homebrew's Python (the framework needs tomllib: Python 3.11+)
