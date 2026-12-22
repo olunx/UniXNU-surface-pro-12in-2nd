@@ -280,7 +280,8 @@ export YOGA_ISC_HEADER="$RUNNER_TEMP/YogaIscSeed.h"
 say "Fetch the hash-pinned public GPU firmware"
 python3 UniXNU-surface-pro-12in-2nd/tools/fetch-yoga-gpu-fw.py "$RUNNER_TEMP/YogaGen70500Fw.h"
 export YOGA_GPU_FW_HEADER="$RUNNER_TEMP/YogaGen70500Fw.h"
-python3 UniXNU-surface-pro-12in-2nd/tools/fetch-wireless-fw.py "$RUNNER_TEMP/wireless-fw.img" --cache "$WORK/cache/wireless-fw"
+python3 UniXNU-surface-pro-12in-2nd/tools/fetch-wireless-fw.py "$RUNNER_TEMP/wireless-fw.img" --cache "$WORK/cache/wireless-fw" \
+    --local "${SURFACE_DRIVERS:-$HOME/Downloads/surface/surface-drivers}"
 
 say "Bundle the original trust caches, verify the APFS windows and generate Data"
 UNIXNU_OUT_DIR="$(cd UniXNU && ./unixnu status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')"

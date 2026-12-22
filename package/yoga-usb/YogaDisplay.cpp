@@ -66,6 +66,7 @@ extern void surface_perf_probe(void);
 extern void surface_probe_probe(void);
 extern void surface_wifi_probe(void);
 extern void surface_modem_probe(void);
+extern void surface_audio_probe(void);
 extern void surface_ufs_probe(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 IOService *native_legacy_display_allocate(void);
@@ -170,6 +171,7 @@ void native_legacy_display_late_probe(void) {
     surface_probe_probe();
     surface_wifi_probe();
     surface_modem_probe();
+    surface_audio_probe();
     surface_ufs_probe();
 }
 

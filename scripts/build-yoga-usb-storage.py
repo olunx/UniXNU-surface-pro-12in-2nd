@@ -309,12 +309,16 @@ def main():
     adapted = tree / 'build/yoga-usb-sources'
     reference = Path(os.environ['YOGA_STORAGE_REFERENCE']) / 'package'
     includes += ['-I', str(adapted), '-I', str(yoga), '-I', str(ROOT / 'drivers/RamBlock')]
+    # The audio processor's protocols: files of the pinned UniXNU-sheng checkout (tools/build-local.sh), not of this repository.
+    sheng = Path(os.environ['SURFACE_WIFI_REFERENCE']).resolve() / 'package'
+    includes += ['-idirafter', str(sheng)]
+    shared = [sheng / f'{name}.c' for name in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomQrtr', 'QcomRpmh', 'QcomSmem', 'QcomSmp2p', 'ShengGpr', 'ShengAudioReach')]
     sources = [base, adapted / 'NativeUfs.cpp', adapted / 'NativeRamBlock.cpp',
                adapted / 'SourceStorage.cpp', adapted / 'SourceRootPolicies.cpp',
                reference / 'SourceRootBinding.cpp', yoga / 'YogaUsbTransport.cpp', yoga / 'YogaBootLog.cpp', yoga / 'YogaKeyEvents.cpp', yoga / 'YogaWatchdog.cpp',
                cdc / 'YogaUsbConsole.cpp', cdc / 'qcom-dwc3.c',
                yoga / 'xhci.c', yoga / 'usb_msc.c', yoga / 'usb_hid.c', yoga / 'SurfaceUsb3.cpp', yoga / 'SurfacePower.cpp', yoga / 'SurfaceInput.cpp', yoga / 'SurfaceTrackpad.cpp', yoga / 'SurfaceClock.cpp', yoga.parent / 'snap-touchpad/hid-ptp.c', yoga.parent / 'snap-touchpad/hid-mt2.c',
-               yoga / 'SurfaceBattery.cpp', yoga / 'SurfacePerf.cpp', yoga / 'surface_scmi.c', yoga / 'SurfaceProbe.cpp', yoga / 'SurfaceFirmware.cpp', yoga / 'surface_firmware_list.cpp', yoga / 'SurfaceWifi.cpp', yoga / 'surface_pcie.c', yoga / 'surface_wcn.c', yoga / 'SurfaceModem.cpp', yoga / 'surface_mhi.c', yoga / 'surface_mbim.c', yoga / 'surface_lan.c', yoga.parent / 'wcn/MhiBoot.c', yoga / 'surface_hci.c', yoga.parent / 'qbt/qbt_tty.c', yoga / 'SurfaceUfs.cpp', yoga / 'surface_ufs.c', yoga / 'surface_geni.c', yoga / 'surface_sam.c', yoga / 'surface_touch.c', yoga.parent / 'snap-i2c/geni-i2c.c',
+               yoga / 'SurfaceBattery.cpp', yoga / 'SurfacePerf.cpp', yoga / 'surface_scmi.c', yoga / 'SurfaceProbe.cpp', yoga / 'SurfaceFirmware.cpp', yoga / 'surface_firmware_list.cpp', yoga / 'SurfaceWifi.cpp', yoga / 'surface_pcie.c', yoga / 'surface_wcn.c', yoga / 'SurfaceModem.cpp', yoga / 'SurfaceAudio.cpp', *shared, yoga / 'surface_mhi.c', yoga / 'surface_mbim.c', yoga / 'surface_lan.c', yoga.parent / 'wcn/MhiBoot.c', yoga / 'surface_hci.c', yoga.parent / 'qbt/qbt_tty.c', yoga / 'SurfaceUfs.cpp', yoga / 'surface_ufs.c', yoga / 'surface_geni.c', yoga / 'surface_sam.c', yoga / 'surface_touch.c', yoga.parent / 'snap-i2c/geni-i2c.c',
                yoga.parent / 'snap-i2c/i2c-hid.c', yoga.parent / 'snap-i2c/hid-rdesc.c', ROOT / 'kits/VerifiedRoot/src/verified_root.c',
                ROOT / 'kits/VerifiedRoot/adapters/xnu_crypto.c', anchor]
     latency = None
@@ -322,7 +326,7 @@ def main():
     script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'SurfaceBattery.cpp'):")
     # The serial device for macOS's Bluetooth service is BSD kernel code.
     script = replace(script, "'WifiFirmware.c', 'BluetoothFirmware.c'}", "'WifiFirmware.c', 'BluetoothFirmware.c', 'qbt_tty.c'}")
-    script = replace(script, '        result = subprocess.run(command, cwd=record', "        if source.name == 'qbt_tty.c':\n            command.append('-Wno-sign-compare')\n"
+    script = replace(script, '        result = subprocess.run(command, cwd=record', "        if source.name == 'qbt_tty.c':\n            command.append('-Wno-sign-compare')\n        if source in shared:\n            command.append('-Wno-error')\n"
                              '        result = subprocess.run(command, cwd=record')
     script = replace(script, '        if source == base:\n',
                      "        if source in (base, adapted / 'NativeUfs.cpp'):\n")

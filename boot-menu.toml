@@ -18,7 +18,7 @@ timeout = 8
 [[variant]]
 id = "all"
 title = "2  Everything new: Wi-Fi, Bluetooth radio, 5G (look)"
-add = ["surface-on=wifi:4,bt,5g:2,probe"]
+add = ["surface-on=wifi:4,bt,5g:2,probe,audio"]
 
 # A data connection as an Ethernet interface. It uses the SIM's data plan. In the home network only; "modemroam" is for the others.
 [[variant]]
@@ -55,10 +55,16 @@ id = "bluetooth"
 title = "8  Bluetooth for macOS (first look)"
 add = ["surface-on=bt:2"]
 
+# The audio processor (SurfaceAudio.cpp): started with the owner's own firmware files and asked what it can do. Nothing is played yet.
+[[variant]]
+id = "sound"
+title = "9  Audio processor (first look, no sound yet)"
+add = ["surface-on=audio:2"]
+
 # Round 41. Every entry waits for the GPU before it shows a frame, against the flashing of the whole screen. nowait: as before, to compare.
 [[variant]]
 id = "nowait"
-title = "9  Show frames without waiting for the GPU (as before, may flash)"
+title = "-  Show frames without waiting for the GPU (as before, may flash)"
 add = ["surface-fbwait=0"]
 
 # macOS is told that this panel has no camera housing and no Mac's artwork (YogaDisplay.cpp), so the menu bar has its normal height and no black

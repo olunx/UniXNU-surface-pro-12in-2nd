@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SurfaceAudio.cpp against a simulated chip: shared memory, power mailbox, rail controller, secure world and an audio processor that comes up, asks
+// where its services are and only then opens its audio channel. Run by tests/surface-audio.sh.
+#include "surface-audio.h"
+#include <assert.h>
+#include <map>
+#include <set>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string>
+#include <vector>
+#include "../package/yoga-usb/SurfaceAudio.cpp"
+
+void *const kernel_task = nullptr;
+uint64_t max_mem = 6ull << 30;
+static std::map<uint64_t, std::vector<uint8_t>> chip;
+static std::map<uint64_t, uint64_t> shared;                 // handle -> address
+static std::vector<std::string> calls;
+static std::string log_;
+static uint64_t now, nextHandle = 100, headerAt[2], headerSize[2];
+static bool started, wantBridges, refuse, blocked, crash, noFirmware, silent, lite;
+static unsigned level;
+static std::vector<uint8_t> file[2];
+
+struct Ended {};
+static uint32_t *words(uint64_t base) { return reinterpret_cast<uint32_t *>(chip[base].data()); }
+extern "C" {
+void IOLog(const char *f, ...) { char b[600]; va_list v; va_start(v, f); vsnprintf(b, sizeof b, f, v); va_end(v); log_ += b; if (getenv("SHOW")) fputs(b, stdout); }
+void *IOMallocZero(size_t n) { return calloc(1, n); }
+void *IOMallocData(size_t n) { return malloc(n); }
+void IOFree(void *p, size_t) { free(p); }
+void IOFreeData(void *p, size_t) { free(p); }
+bool PE_parse_boot_argn(const char *n, void *v, int) { if (strcmp(n, "surface-audio")) return false; *static_cast<unsigned *>(v) = level; return true; }
+bool PE_parse_boot_arg_str(const char *, char *, int) { return false; }
+uint64_t mach_absolute_time(void) { return now; }
+void absolutetime_to_nanoseconds(uint64_t t, uint64_t *n) { *n = t; }
+int kernel_thread_start(thread_continue_t f, void *c, thread_t *) { f(c, 0); return 0; }
+void thread_deallocate(thread_t) {}
+void thread_terminate(thread_t) { throw Ended(); }
+thread_t current_thread(void) { return nullptr; }
+bool yoga_safe_mmio_rd32(const volatile uint32_t *a, uint32_t *v, uint64_t *) { *v = *a; return true; }
+}
+IOMemoryMap *IODeviceMemory::map(IOOptionBits)
+{
+    assert(chip.count(at) && chip[at].size() >= bytes);
+    return new IOMemoryMap{chip[at].data()};
+}
+IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithOptions(void *, IOOptionBits, uint64_t n, uint64_t)
+{
+    static uint64_t next = 0x900000000;
+    auto *d = new IOBufferMemoryDescriptor{nullptr, next, n};
+    next += n + 0x10000;
+    d->bytes = static_cast<uint8_t *>(calloc(1, n));
+    chip[d->at] = {};
+    headerAt[calls.size() && calls.back() == "start 36"] = d->at;
+    headerSize[0] = n;
+    return d;
+}
+uint64_t IOBufferMemoryDescriptor::getPhysicalSegment(uint64_t, IOByteCount *n, IOOptionBits) { *n = size; return at; }
+int surface_firmware_get(const char *name, uint8_t **data, size_t *size)
+{
+    if (noFirmware) return -4;
+    const auto &f = file[!strcmp(name, "adsp.mbn")];
+    *data = static_cast<uint8_t *>(malloc((f.size() + 4095) & ~size_t(4095)));
+    memcpy(*data, f.data(), f.size());
+    *size = f.size();
+    return 0;
+}
+
+// ---- the secure world ----
+void surface_audio_test_secure(uint64_t *x0, uint64_t *x1, uint64_t *x2, uint64_t x3, uint64_t x4, uint64_t x5)
+{
+    static unsigned resumes;
+    if (*x0 != 1) { if (rand() % 3 == 0) { resumes = 1 + rand() % 3; } }
+    static uint64_t f, a, b, c;
+    if (*x0 != 1) { f = *x0; a = *x2; b = x3; c = x4; }
+    if (resumes) { --resumes; *x0 = 1; return; }
+    const uint32_t command = f & 0xffff;
+    *x0 = 0; *x1 = 0;
+    const bool held = [&] { for (auto &s : shared) if (s.second == b) return true; return false; }();
+    switch (command) {
+    case 0x0207: *x1 = 1; break;
+    case 0x0601: assert(a == 0x02000c1c); *x1 = wantBridges; break;
+    case 0x0c1c: assert(wantBridges); calls.push_back("bridges"); break;
+    case 0x0c1e: assert((a & 0xfff) == 6 && a == b && (c & 0xfff) == 0x200 && x5 == 3); shared[++nextHandle] = a & ~0xfffull; *x2 = nextHandle; break;
+    case 0x0c1d: assert(shared.erase(a) == 1); break;
+    case 0x0201: assert(!wantBridges || held); calls.push_back("header " + std::to_string(a)); if (refuse) *x1 = 3; break;
+    case 0x0202: assert(b == (a == 1 ? 0x89e00000u : 0x8d800000u)); break;
+    case 0x0205: {
+        const uint64_t base = a == 1 ? 0x89e00000 : 0x8d800000;
+        if (wantBridges) { bool ok = false; for (auto &s : shared) ok |= s.second == base; assert(ok); }
+        const auto &image = file[a == 1];
+        if (a == 1) { assert(!memcmp(chip[base].data(), image.data() + 0x400, 0x100) && !memcmp(chip[base].data() + 0x1000, image.data() + 0x600, 0x80)); for (unsigned i = 0x80; i < 0x200; ++i) assert(!chip[base][0x1000 + i]); }
+        calls.push_back("start " + std::to_string(a));
+        if (a == 1) started = true;
+        break; }
+    case 0x0206: calls.push_back("stop " + std::to_string(a)); break;
+    default: assert(!"unknown call");
+    }
+}
+
+// ---- the other processors ----
+static struct Peer {
+    QcomSmem memory; QcomSmemPartition part; QcomGlink link; QcomQrtr names; QcomGlinkChannel *router, *audio; bool up, linked, asked, told, open; uint32_t queries;
+    uint8_t a[8 * 1200], b[20 * 512]; std::vector<std::vector<uint8_t>> out; std::vector<uint32_t> clocks;
+} dsp;
+static uint8_t *peerItem(uint16_t id, uint32_t *n = nullptr) { uint32_t at, k; if (qcom_smem_find(&dsp.memory, &dsp.part, id, &at, &k)) return nullptr; if (n) *n = k; return chip[kSmem].data() + at; }
+static void answers(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, const uint8_t *d, uint32_t n) { const std::string s(reinterpret_cast<const char *>(d), n); dsp.told = s.find("msm/adsp/audio_pd") != std::string::npos; assert(dsp.told); }
+static void audioIn(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t n)
+{
+    GprPacket p; assert(gpr_decode(d, n, &p) == GprOk);
+    uint8_t out[512], body[80] = {}; uint32_t op = 0, bytes = 4;
+    if (p.opcode == GPR_OP_APM_GET_SPF_STATE) { op = GPR_OP_APM_SPF_STATE; body[0] = ++dsp.queries > 3; }
+    else if (p.opcode == AR_OP_PRM_REQUEST) { op = AR_OP_PRM_REQUEST_DONE; uint32_t v; memcpy(&v, p.payload + p.payload_bytes - 4, 4); dsp.clocks.push_back(p.payload_bytes); }
+    else if (p.opcode == AR_OP_GET_CFG) { op = GPR_OP_BASIC_RESULT; memcpy(body, &p.opcode, 4); body[4] = 1; bytes = 8; }
+    else assert(!"unexpected request");
+    const GprPacket r = {0, 0, 0, p.src_domain, p.dst_domain, p.dst_port, p.src_port, p.token, op, nullptr, 0};
+    const uint32_t k = gpr_encode(out, sizeof out, &r, body, bytes);
+    assert(k); dsp.out.push_back({out, out + k});
+}
+static std::vector<std::vector<uint8_t>> routerQueue;
+static void processor()
+{
+    if (!started || silent) return;
+    if (!dsp.up) {
+        dsp.memory = {chip[kSmem].data(), uint32_t(kSmemBytes)};
+        assert(!qcom_smem_partition(&dsp.memory, 2, 0, &dsp.part));
+        assert(peerItem(429) && !strncmp(reinterpret_cast<char *>(peerItem(429)) + 20, "master-kernel", 13));
+        assert(!qcom_smem_alloc(&dsp.memory, &dsp.part, 443, QCOM_SMP2P_ITEM_BYTES));
+        QcomSmp2p s = {}; qcom_smp2p_init_out(&s, reinterpret_cast<uint32_t *>(peerItem(443)), 2, 0);
+        const int e = qcom_smp2p_add_entry(&s, "slave-kernel"); qcom_smp2p_update(&s, e, 7, crash ? 1 : 2);
+        dsp.up = true;
+        return;
+    }
+    if (!dsp.linked) {
+        uint32_t n; auto *w = reinterpret_cast<uint32_t *>(peerItem(478)); uint8_t *in = peerItem(479, &n);
+        if (!w || !in) return;
+        assert(!qcom_smem_alloc(&dsp.memory, &dsp.part, 480, 0x4000));
+        const QcomGlinkFifo tx = {&w[3], &w[2], peerItem(480), 0x4000}, rx = {&w[1], &w[0], in, n};
+        qcom_glink_init(&dsp.link, tx, rx, nullptr, nullptr);
+        qcom_qrtr_init(&dsp.names, 5, [](void *, const uint8_t *d, uint32_t k) { routerQueue.push_back({d, d + k}); return 0; }, nullptr);
+        qcom_qrtr_add_service(&dsp.names, 0x42, 1, 9, answers, nullptr);
+        static const QcomGlinkClient r = {[](void *, QcomGlinkChannel *, int up) { if (up) qcom_qrtr_start(&dsp.names); }, [](void *, QcomGlinkChannel *, const uint8_t *d, uint32_t k) { qcom_qrtr_receive(&dsp.names, d, k); }};
+        dsp.router = qcom_glink_channel(&dsp.link, "IPCRTR", 1200, 8, dsp.a, &r, nullptr, 1);
+        dsp.linked = true;
+    }
+    assert(qcom_glink_poll(&dsp.link) >= 0);
+    const int where = qcom_qrtr_find_remote(&dsp.names, QCOM_SERVLOC_SERVICE);
+    if (where >= 0 && !dsp.asked) {
+        static const char name[] = "avs/audio";
+        uint8_t q[7 + 3 + sizeof name - 1] = {0, 1, 0, 0x21, 0, 3 + sizeof name - 1, 0, 1, sizeof name - 1, 0}; memcpy(q + 10, name, sizeof name - 1);
+        dsp.asked = !qcom_qrtr_send_data(&dsp.names, 9, dsp.names.remote[where].node, dsp.names.remote[where].port, q, sizeof q);
+    }
+    if (dsp.told && !dsp.open) { static const QcomGlinkClient c2 = {[](void *, QcomGlinkChannel *, int) {}, audioIn}; dsp.audio = qcom_glink_channel(&dsp.link, "adsp_apps", 512, 20, dsp.b, &c2, nullptr, 1); dsp.open = true; }
+    while (!routerQueue.empty() && qcom_glink_send(&dsp.link, dsp.router, routerQueue[0].data(), routerQueue[0].size()) == 0) routerQueue.erase(routerQueue.begin());
+    while (!dsp.out.empty() && qcom_glink_send(&dsp.link, dsp.audio, dsp.out[0].data(), dsp.out[0].size()) == 0) dsp.out.erase(dsp.out.begin());
+}
+static unsigned budget;
+void IOSleep(unsigned ms)
+{
+    now += ms * 1000000ull;
+    uint32_t *a = words(kAoss);                             // the always-on processor answers a little later
+    if (a[9] == 0xffff) { a[10] = 0xffff; a[3] = 0xffff; }
+    if (a[11] == 0xffff) { a[12] = 0xffff; a[5] = 0xffff; }
+    if (a[0x100 / 4]) { assert(!strncmp(reinterpret_cast<char *>(a) + 0x104, "{class: image, res: load_state, name: adsp, val: on}", 52)); a[0x100 / 4] = 0; calls.push_back("told"); }
+    uint32_t *r = words(kRsc) + kTcs / 4;
+    if (r[(672 + 0x24) / 4] == (1u << 16 | 1u << 24)) { assert(r[(672 + 0x3c) / 4] == 2 && r[(672 + 24 + 0x3c) / 4] == 1 && r[(672 + 0x38) / 4] == 0x30010); r[1] = 2; r[(672 + 0x24) / 4] = 0; calls.push_back("rails"); }
+    for (unsigned i = 0; i < (ms < 5 ? ms : 5); ++i) processor();
+    if (!budget--) throw Ended();
+}
+void IODelay(unsigned) {}
+
+static std::vector<uint8_t> image(uint32_t base)
+{
+    std::vector<uint8_t> f(0x680);
+    auto p16 = [&](size_t a, uint16_t v) { memcpy(&f[a], &v, 2); }; auto p32 = [&](size_t a, uint32_t v) { memcpy(&f[a], &v, 4); };
+    memcpy(f.data(), "\x7f" "ELF", 4); f[4] = f[5] = f[6] = 1; p16(16, 2); p16(18, 164); p32(28, 52); p16(40, 52); p16(42, 32); p16(44, 4);
+    const uint32_t ph[4][6] = {{0, 0, 0, 180, 0, 7u << 24}, {0, 0x200, 0, 0x40, 0x40, 2u << 24}, {1, 0x400, base, 0x100, 0x100, 1u << 27 | 5}, {1, 0x600, base + 0x1000, 0x80, 0x200, 1u << 27 | 6}};
+    for (unsigned i = 0; i < 4; ++i) { const size_t o = 52 + 32 * i; p32(o, ph[i][0]); p32(o + 4, ph[i][1]); p32(o + 8, ph[i][2]); p32(o + 12, ph[i][2]); p32(o + 16, ph[i][3]); p32(o + 20, ph[i][4]); p32(o + 24, ph[i][5]); p32(o + 28, 0x1000); }
+    for (size_t i = 0x200; i < f.size(); ++i) f[i] = uint8_t(rand());
+    return f;
+}
+static void reset()
+{
+    chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0;
+    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x10000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x1000}, {kSpeakerBlock, 0x1000}})
+        chip[r.first].assign(r.second, r.first == kCode || r.first == kTree ? 0xee : 0);
+    uint32_t *m = words(kSmem); const uint32_t toc = (kSmemBytes - 0x1000) / 4;
+    m[toc] = 0x434f5424; m[toc + 1] = 1; m[toc + 2] = 2;
+    const uint32_t parts[2][3] = {{0x1000, 0x8000, 0xfffefffe}, {0x10000, 0x20000, 0u | 2u << 16}};
+    for (unsigned i = 0; i < 2; ++i) { uint32_t *e = m + toc + 8 + 12 * i; e[0] = parts[i][0]; e[1] = parts[i][1]; e[3] = parts[i][2]; e[4] = 64; uint32_t *p = m + parts[i][0] / 4; p[0] = 0x54525024; p[1] = parts[i][2]; p[2] = parts[i][1]; p[3] = 32; p[4] = parts[i][1]; }
+    uint32_t *a = words(kAoss); a[0] = 0x4d41494c; a[1] = 1; a[13] = 0x80; a[14] = 0x100;
+    uint32_t *r = words(kRsc); r[0] = 0x00030001; r[(kTcs + 672 + 0x28) / 4] = 1;
+    uint8_t *db = chip[kCommands].data(); auto p16 = [&](size_t o, uint16_t v) { memcpy(db + o, &v, 2); }; auto p32 = [&](size_t o, uint32_t v) { memcpy(db + o, &v, 4); };
+    p32(0, 1); p32(4, 0x0c0330db); p16(8, 3); p16(10, 0); p16(12, 48); p16(14, 2);
+    memcpy(db + 144, "lcx.lvl", 7); p32(144 + 16, 0x30010); p16(144 + 20, 6); p16(144 + 22, 0); memcpy(db + 168, "lmx.lvl", 7); p32(168 + 16, 0x30020); p16(168 + 20, 4); p16(168 + 22, 6);
+    p16(192, 16); p16(194, 64); p16(196, 256); p16(198, 16); p16(200, 256);
+    uint32_t *u = words(kSmmu); u[8] = 0x80; if (blocked) u[0] = 1u << 10; else { u[0x200 + 3] = 1u << 31 | 0x80u << 16 | 0x1000; u[0x300 + 3] = 1u << 16; }
+    if (lite) { QcomSmem s = {chip[kSmem].data(), uint32_t(kSmemBytes)}; QcomSmemPartition p; assert(!qcom_smem_partition(&s, 0, 2, &p)); uint32_t at, n; assert(!qcom_smem_alloc(&s, &p, 443, QCOM_SMP2P_ITEM_BYTES) && !qcom_smem_find(&s, &p, 443, &at, &n)); QcomSmp2p q = {}; qcom_smp2p_init_out(&q, m + at / 4, 2, 0); qcom_smp2p_update(&q, qcom_smp2p_add_entry(&q, "slave-kernel"), 7, 6); }
+}
+static int run(unsigned l) { level = l; reset(); try { surface_audio_probe(); } catch (Ended &) {} return gState; }
+static bool said(const char *t) { return log_.find(t) != std::string::npos; }
+static size_t at(const char *c) { for (size_t i = 0; i < calls.size(); ++i) if (calls[i] == c) return i; assert(!"not called"); return 0; }
+
+int main()
+{
+    file[0] = image(0x8d800000); file[1] = image(0x89e00000);
+    for (unsigned round = 0; round < 40; ++round) {
+        wantBridges = round & 1;
+        assert(run(2) == 1);
+        assert(dsp.told && dsp.queries == 4 && dsp.clocks.size() == 3 && said("the processor answers") && said("speaker link:") && shared.empty());
+        assert(at("told") < at("rails") && at("rails") < at("header 36") && at("header 36") < at("start 36") && at("start 36") < at("header 1") && at("header 1") < at("start 1"));
+        assert(!wantBridges || at("bridges") < at("header 36"));
+    }
+    assert(run(1) == 0 && calls.empty() && said("passes=1"));                               // looking changes nothing
+    assert(run(0) == 0 && log_.empty());
+    noFirmware = true;  assert(run(2) == -45 && calls.empty()); noFirmware = false;
+    blocked = true;     assert(run(2) == -44 && calls.empty()); blocked = false;
+    lite = true;        assert(run(2) == -43 && calls.empty()); lite = false;
+    refuse = true;      assert(run(2) == -54); refuse = false;
+    max_mem = 14ull << 30; assert(run(2) == -40 && calls.empty()); max_mem = 6ull << 30;
+    crash = true;       assert(run(2) == -80 && calls.back() == "stop 36"); crash = false;
+    silent = true;      assert(run(2) == -80); silent = false;
+    std::swap(file[0], file[1]); assert(run(2) == -45 && calls.empty()); std::swap(file[0], file[1]);      // made for other memory
+    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file\n");
+    return 0;
+}

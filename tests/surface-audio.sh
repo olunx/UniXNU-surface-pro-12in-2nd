@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# surface-audio.sh UNIXNU_SHENG_CHECKOUT (the revision build-local.sh pins as wifi-reference)
+set -e
+R=$(cd "$1/package" && pwd)
+cd "$(dirname "$0")/.."
+T=$(mktemp -d)
+mkdir -p "$T/IOKit" "$T/pexpert" "$T/kern"
+for h in IOKit/IOBufferMemoryDescriptor.h IOKit/IODeviceMemory.h IOKit/IOLib.h kern/thread.h pexpert/pexpert.h; do printf '#pragma once\n#include "surface-audio.h"\n' > "$T/$h"; done
+S="-g -Wall -Wextra -fsanitize=address,undefined"
+O=
+for f in QcomGlink QcomMdt QcomQmp QcomQrtr QcomRpmh QcomSmem QcomSmp2p ShengGpr ShengAudioReach; do ${CC:-cc} $S -c "$R/$f.c" -o "$T/$f.o"; O="$O $T/$f.o"; done
+${CXX:-c++} -std=gnu++17 $S -DSURFACE_AUDIO_TEST -I"$T" -Itests -I"$R" -Ipackage/yoga-usb tests/surface-audio.cpp $O -o "$T/t"
+ASAN_OPTIONS=detect_leaks=0 "$T/t"

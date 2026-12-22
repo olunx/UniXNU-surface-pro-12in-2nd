@@ -5,11 +5,16 @@ into the image tools/make-surface-usb-disk.py writes behind the boot logs on par
 (package/yoga-usb/SurfaceFirmware.cpp). The files are redistributable (linux-firmware WHENCE, LICENSE.qcom and the ath12k notice); they are
 not committed to this repository. Files that are in --cache already and match are not fetched again.
 
-    fetch-wireless-fw.py OUTPUT.img [--cache DIRECTORY]
+    fetch-wireless-fw.py OUTPUT.img [--cache DIRECTORY] [--local DIRECTORY]
+
+--local: the owner's own export of this machine's Windows drivers. The audio processor only takes firmware that Microsoft has signed for this machine, and
+that is nowhere to be downloaded from; its two files are taken from there if they are there. They are not redistributable: an image with them, and the
+bundle it goes into, stay with the owner.
 """
 import argparse
 import hashlib
 import importlib.util
+import re
 from pathlib import Path
 import struct
 import zlib
@@ -48,6 +53,39 @@ def general_board_data(archive):
     raise SystemExit('board-2.bin: no entry for the reference module')
 
 
+def audio_firmware(drivers):
+    """adsp.mbn and adsp_dtb.elf of the newest driver package for this machine's audio processor (ACPI QCOM0F1B, subsystem MSHW0827), or nothing."""
+    newest = None
+    for folder in sorted(drivers.glob('surfacepro_ext_adsp8480.inf*')) if drivers and drivers.is_dir() else ():
+        code, tree, inf = folder / 'qcadsp8480.mbn', folder / 'adsp_dtbs.elf', folder / 'surfacepro_ext_adsp8480.inf'
+        if not (code.is_file() and tree.is_file() and inf.is_file()):
+            continue
+        raw = inf.read_bytes()
+        text = raw.decode('utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'latin-1')
+        dated = re.search(r'(?mi)^\s*DriverVer\s*=\s*(\d+)/(\d+)/(\d+)', text)
+        if not dated or not re.search(r'DEV_0F1B&SUBSYS_MSHW0827', text, re.I):
+            continue
+        date = (int(dated[3]), int(dated[1]), int(dated[2]))
+        if newest is None or date > newest[0]:
+            newest = date, code, tree
+    if not newest:
+        return []
+    found = []
+    # Loaded where they were made for, and nowhere else (Linux's glymur.dtsi: adspslpi, q6-adsp-dtb).
+    for name, path, base, room in (('adsp.mbn', newest[1], 0x89e00000, 0x3a00000), ('adsp_dtb.elf', newest[2], 0x8d800000, 0x80000)):
+        data = path.read_bytes()
+        if data[:5] != b'\x7fELF\x01':
+            raise SystemExit(f'{path}: not a 32-bit ELF image')
+        at, count = struct.unpack_from('<I', data, 28)[0], struct.unpack_from('<H', data, 44)[0]
+        parts = [struct.unpack_from('<8I', data, at + 32 * i) for i in range(count)]
+        loaded = [(p[3], p[3] + p[5]) for p in parts if p[0] == 1 and p[6] >> 24 & 7 != 2 and p[5]]
+        if not loaded or min(low for low, _ in loaded) != base or max(high for _, high in loaded) > base + room:
+            raise SystemExit(f'{path}: made for other memory than this machine has for it')
+        found.append((name, data))
+    print('audio processor: firmware of {}-{:02}-{:02}, from the owner\'s own drivers: this image and the bundle with it are not for passing on'.format(*newest[0]))
+    return found
+
+
 def pack(files):
     """Block 0: SURFFW01, count, total blocks, CRC-32 of the entries; then per file name[48], first block, bytes, CRC-32. Files follow on blocks."""
     entries, bodies, block = b'', b'', 1
@@ -68,6 +106,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('output', type=Path)
     parser.add_argument('--cache', type=Path)
+    parser.add_argument('--local', type=Path)
     args = parser.parse_args()
     files = []
     for path, size, digest in FILES:
@@ -84,9 +123,14 @@ def main():
         files.append((name, data))
         if name == 'board-2.bin':
             files.append(('board.bin', general_board_data(data)))
-    image = pack(files)
+    audio = audio_firmware(args.local)
+    if not audio:
+        print('audio processor: no firmware found (--local): the entry for it will only look')
+    image = pack([*files, *audio])
     args.output.write_bytes(image)
-    print(f'{args.output}: {len(files)} files, {len(image)} bytes')
+    if len(image) > 64 << 20:
+        raise SystemExit('the image is larger than its place on the disk')
+    print(f'{args.output}: {len(files) + len(audio)} files, {len(image)} bytes')
 
 
 if __name__ == '__main__':

@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The audio processor (ADSP) of the X2: everything this machine plays or records goes through it. This is the way up to the point where it answers, not
+// sound yet: no amplifier is touched and nothing is played.
+//   surface-audio=1  looks: shared memory, what the firmware left running, the I/O memory unit's rule for the processor. Changes nothing.
+//   surface-audio=2  starts it with the owner's own copy of Microsoft's firmware (adsp.mbn, adsp_dtb.elf on the system disk, put there by
+//                    tools/fetch-wireless-fw.py --local; without them it stops after looking), brings its message link up, asks its audio
+//                    framework whether it is ready and which parts it has, switches on the clocks of the speaker block and reads that block's identity.
+// The order and the numbers: UniXNU-sheng 70a7880 (AdspProbe.cpp, ShengQrtr.c; BSD-2-Clause-Patent), whose protocol files Qcom*.c, ShengGpr.c and
+// ShengAudioReach.c are compiled from that pinned checkout; Linux's glymur.dtsi for the addresses; Linux's qcom_scm.c for a machine without
+// Qualcomm's hypervisor, which is what this one is: there the system itself has to tell the secure world which memory it shares.
+// Polled on one thread, no interrupts. Every step is on the disk's log before the next one that could stop the machine. No text the processor
+// sends is logged but the reason it gives when it crashes.
+#include "SurfaceFirmware.h"
+#include "SurfaceSwitch.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+extern "C" {
+#include "QcomGlink.h"
+#include "QcomMdt.h"
+#include "QcomQmp.h"
+#include "QcomQrtr.h"
+#include "QcomRpmh.h"
+#include "QcomScm.h"
+#include "QcomSmem.h"
+#include "QcomSmp2p.h"
+#include "ShengAudioReach.h"
+#include "ShengGpr.h"
+extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
+}
+
+namespace {
+
+constexpr uint64_t kSmem = 0xffe00000, kSmemBytes = 0x200000, kMutex = 0x01f43000, kIpcc = 0x03e04000, kAoss = 0x0c300000, kRsc = 0x18920000, kTcs = 0xd00,
+                   kCommands = 0x81c60000, kCommandsBytes = 0x20000, kSmmu = 0x15000000, kCode = 0x89e00000, kCodeBytes = 0x3a00000, kTree = 0x8d800000,
+                   kTreeBytes = 0x80000, kSpeakerLink = 0x06c80000, kSpeakerBlock = 0x06c90000;
+constexpr uint32_t kProcessor = 1, kProcessorTree = 36, kHost = 2, kStream = 0x1000;            // secure world ids, shared-memory host, SMMU stream
+constexpr uint16_t kStateIn = 443, kStateOut = 429, kCrash = 423, kLinkWords = 478, kLinkOut = 479, kLinkIn = 480;
+constexpr uint32_t kFatal = 1, kReady = 2, kHandover = 4;
+
+#ifdef SURFACE_AUDIO_TEST                                   // tests/surface-audio.cpp, with a simulated processor on the other side
+void publish() {}
+void call(uint64_t x[8]) { surface_audio_test_secure(&x[0], &x[1], &x[2], x[3], x[4], x[5]); }
+#else
+void publish() { __asm__ volatile("dsb sy" ::: "memory"); }
+#endif
+
+struct Window {
+    IOMemoryMap *map = nullptr;
+    volatile uint8_t *at = nullptr;
+    // The first word is read with the fault caught: what is not there stops this driver, not the system.
+    bool open(uint64_t physical, uint64_t bytes, IOOptionBits how = kIOMapInhibitCache)
+    {
+        IODeviceMemory *memory = IODeviceMemory::withRange(physical, bytes);
+        map = memory ? memory->map(kIOMapAnywhere | how) : nullptr;
+        if (memory) memory->release();
+        if (!map) return false;
+        at = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+        uint32_t v = 0;
+        uint64_t esr = 0;
+        if (yoga_safe_mmio_rd32(reinterpret_cast<volatile uint32_t *>(at), &v, &esr)) return true;
+        IOLog("Surface audio: %llx does not answer (%llx)\n", physical, esr);
+        close();
+        return false;
+    }
+    void close() { if (map) map->release(); map = nullptr; at = nullptr; }
+    uint32_t read(uint64_t offset) const { return *reinterpret_cast<volatile uint32_t *>(at + offset); }
+    void write(uint64_t offset, uint32_t v) const { *reinterpret_cast<volatile uint32_t *>(at + offset) = v; publish(); }
+    uint32_t look(uint64_t offset) const
+    {
+        uint32_t v = 0;
+        uint64_t esr = 0;
+        return yoga_safe_mmio_rd32(reinterpret_cast<volatile uint32_t *>(at + offset), &v, &esr) ? v : 0xffffffffu;
+    }
+};
+
+struct Image { uint8_t *bytes; size_t size; QcomMdtImage layout; IOBufferMemoryDescriptor *header; uint64_t headerAt, headerBytes, headerBridge; };
+struct Audio {
+    Window smem, mutex, bell, aoss, rsc;
+    QcomSmem memory;
+    QcomSmemPartition shared;
+    QcomSmp2p state;
+    QcomQmp power;
+    QcomGlink link;
+    QcomGlinkChannel *router, *packets;
+    QcomQrtr names;
+    GprSpfProbe framework;
+    Image code, tree;
+    uint8_t routerStore[8 * 1200], packetStore[20 * 512], answer[512];
+    struct { uint32_t length; uint8_t bytes[1200]; } waiting[16];                   // for the router channel, sent from turn()
+    uint32_t first, count, lost;
+    volatile uint32_t answerBytes;
+    uint32_t bits, asked, answered;
+    bool bridges, routerUp, packetsUp;
+};
+Audio *g;
+volatile int gState;
+
+uint64_t milliseconds()
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+void onDisk() { IOSleep(2200); }                            // what was logged so far is on the disk before the next step
+void ring(uint32_t client, uint32_t signal) { g->bell.write(QCOM_IPCC_SEND, qcom_ipcc_id(client, signal)); }
+
+// ---- shared memory -----------------------------------------------------------------------------------------------------------------------
+volatile uint8_t *item(uint16_t id, uint32_t *bytes = nullptr)
+{
+    uint32_t at = 0, size = 0;
+    if (qcom_smem_find(&g->memory, &g->shared, id, &at, &size)) return nullptr;
+    if (bytes) *bytes = size;
+    return g->smem.at + at;
+}
+bool make(uint16_t id, uint32_t bytes)
+{
+    unsigned n = 0;
+    for (; n < 1000; ++n) {                                 // the chip's own lock for this memory
+        g->mutex.write(0, 1);
+        if (g->mutex.read(0) == 1) break;
+        IODelay(10);
+    }
+    if (n == 1000) return false;
+    const int r = qcom_smem_alloc(&g->memory, &g->shared, id, bytes);
+    g->mutex.write(0, 0);
+    return !r || r == QcomSmemExists;
+}
+void crashReason()
+{
+    QcomSmemPartition common;
+    uint32_t at = 0, bytes = 0;
+    if (qcom_smem_partition(&g->memory, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &common) || qcom_smem_find(&g->memory, &common, kCrash, &at, &bytes)) return;
+    char text[96];
+    unsigned n = 0;
+    for (; n + 1 < sizeof(text) && n < bytes; ++n) {
+        const char c = static_cast<char>(g->smem.at[at + n]);
+        if (!c) break;
+        text[n] = c >= 32 && c < 127 ? c : '.';
+    }
+    text[n] = 0;
+    if (n) IOLog("Surface audio: the processor's last crash: %s\n", text);
+}
+uint32_t stateBits()
+{
+    if (!g->state.in) {
+        volatile uint8_t *in = item(kStateIn);
+        if (!in) return 0;
+        g->state.in = reinterpret_cast<volatile uint32_t *>(in);
+    }
+    uint32_t value = 0, changed = 0;
+    if (qcom_smp2p_service(&g->state, "slave-kernel", &value, &changed)) ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P);
+    return g->bits = value;
+}
+
+// ---- the secure world --------------------------------------------------------------------------------------------------------------------
+#ifndef SURFACE_AUDIO_TEST
+void call(uint64_t x[8])
+{
+    register uint64_t x0 __asm__("x0") = x[0], x1 __asm__("x1") = x[1], x2 __asm__("x2") = x[2], x3 __asm__("x3") = x[3], x4 __asm__("x4") = x[4],
+                      x5 __asm__("x5") = x[5], x6 __asm__("x6") = x[6], x7 __asm__("x7") = x[7];
+    __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
+                     :: "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+    x[0] = x0;
+    x[1] = x1;
+    x[2] = x2;
+    x[6] = x6;
+}
+#endif
+struct Answer { int64_t error; uint64_t value, second; };
+Answer secure(uint32_t service, uint32_t command, uint32_t kinds, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0)
+{
+    Answer r = {-1, 0, 0};
+    for (unsigned busy = 0; busy < 20; ++busy) {
+        uint64_t function = qcom_scm_fn(service, command), session = 0;
+        for (unsigned resumed = 0; resumed < 100000; ++resumed) {
+            uint64_t x[8] = {function, kinds, a, b, c, d, session, 0};
+            call(x);
+            r = {static_cast<int64_t>(x[0]), x[1], x[2]};
+            if (r.error != QCOM_SCM_INTERRUPTED) break;
+            function = QCOM_SCM_INTERRUPTED;
+            session = x[6];
+        }
+        if (r.error != QCOM_SCM_V2_EBUSY) break;
+        IOSleep(30);
+    }
+    return r;
+}
+constexpr uint32_t kMemory = 0x0c, kInformation = 0x06, kBridgeOn = 0x1c, kBridgeOff = 0x1d, kBridge = 0x1e;
+
+// Tells the secure world that this range is shared with it (both may read and write). 0 if there is no such rule here.
+bool share(uint64_t at, uint64_t bytes, uint64_t *handle)
+{
+    *handle = 0;
+    if (!g->bridges) return true;
+    const Answer r = secure(kMemory, kBridge, 4, at | 6, at | 6, bytes | 1u << 9, 3);
+    if (r.error || r.value) {
+        IOLog("Surface audio: sharing %llx bytes refused: %lld/%llx\n", bytes, r.error, r.value);
+        return false;
+    }
+    *handle = r.second;
+    return true;
+}
+void unshare(uint64_t *handle)
+{
+    if (g->bridges && *handle) (void)secure(kMemory, kBridgeOff, 1, *handle);
+    *handle = 0;
+}
+
+// ---- power: the two rails the processor starts on, until it votes itself -------------------------------------------------------------------
+bool rails()
+{
+    Window commands;
+    uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCommandsBytes));
+    if (!copy || !commands.open(kCommands, kCommandsBytes)) {
+        if (copy) IOFreeData(copy, kCommandsBytes);
+        return false;
+    }
+    for (uint32_t i = 0; i < kCommandsBytes; i += 4) *reinterpret_cast<uint32_t *>(copy + i) = commands.read(i);
+    commands.close();
+    QcomRpmhResource rail[2] = {};
+    uint32_t level[2] = {}, address[2] = {};
+    const bool known = !qcom_cmd_db_find(copy, kCommandsBytes, "lcx.lvl", &rail[0]) && !qcom_cmd_db_find(copy, kCommandsBytes, "lmx.lvl", &rail[1]) &&
+                       !qcom_rpmh_level_index(&rail[0], 0xffffffffu, &level[0]) && !qcom_rpmh_level_index(&rail[1], 0xffffffffu, &level[1]);
+    IOFreeData(copy, kCommandsBytes);
+    if (!known) return false;
+    address[0] = rail[0].address;
+    address[1] = rail[1].address;
+    const uint32_t version = g->rsc.read(0);
+    const QcomRscLayout l = qcom_rsc_layout(version);
+    constexpr unsigned set = 1;                             // of the two sets for requests that count at once
+    const uint32_t before = g->rsc.read(kTcs + l.tcs_stride * set + l.status);
+    QcomRpmhWrite w[16];
+    const unsigned n = qcom_rpmh_active_request(&l, set, address, level, 2, w, 16);
+    IOLog("Surface audio: rails %x=%u %x=%u, controller %x, set idle=%x\n", address[0], level[0], address[1], level[1], version, before);
+    if (!n || !(before & 1)) return false;
+    onDisk();
+    g->rsc.write(kTcs, g->rsc.read(kTcs) | 1u << set);
+    g->rsc.write(kTcs + l.irq_clear, 1u << set);
+    for (unsigned i = 0; i < n; ++i) g->rsc.write(kTcs + w[i].offset, w[i].value);
+    bool done = false;
+    for (unsigned t = 0; t < 100 && !done; ++t) {
+        IOSleep(1);
+        done = g->rsc.read(kTcs + l.irq_status) >> set & 1;
+    }
+    const unsigned m = qcom_rpmh_finish(&l, set, w, 16);
+    for (unsigned i = 0; i < m; ++i) g->rsc.write(kTcs + w[i].offset, w[i].value);
+    g->rsc.write(kTcs + l.irq_clear, 1u << set);
+    IOLog("Surface audio: rails %s\n", done ? "up" : "not confirmed");
+    return done;
+}
+
+// ---- the firmware ------------------------------------------------------------------------------------------------------------------------
+int fromImage(void *context, uint64_t offset, void *to, size_t bytes)
+{
+    const Image *image = static_cast<const Image *>(context);
+    if (offset > image->size || bytes > image->size - offset) return -1;
+    memcpy(to, image->bytes + offset, bytes);
+    return 0;
+}
+int fetch(Image &image, const char *name, uint64_t base, uint64_t room)
+{
+    int r = surface_firmware_get(name, &image.bytes, &image.size);
+    if (r) return r;
+    if ((r = qcom_mdt_parse(&image.layout, image.size, fromImage, &image))) return -100 + r;
+    // It was made for this memory, and only for it.
+    if (image.layout.min_address != base || qcom_mdt_span(&image.layout) > room) return -120;
+    return 0;
+}
+void drop(Image &image)
+{
+    if (image.bytes) IOFreeData(image.bytes, (image.size + 4095) & ~size_t(4095));
+    image.bytes = nullptr;
+}
+int hand(Image &image, uint32_t id, uint64_t base)
+{
+    image.headerBytes = (qcom_mdt_metadata_size(&image.layout) + 4095) & ~uint64_t(4095);
+    image.header = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+        static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), image.headerBytes, 4096);
+    if (!image.header || image.header->prepare() != kIOReturnSuccess) return -1;               // it stays: the secure world may still look at it
+    uint8_t *bytes = static_cast<uint8_t *>(image.header->getBytesNoCopy());
+    bzero(bytes, image.headerBytes);
+    if (qcom_mdt_metadata(&image.layout, fromImage, &image, bytes, image.headerBytes)) return -2;
+    publish();
+    IOByteCount run = 0;
+    image.headerAt = image.header->getPhysicalSegment(0, &run, kIOMemoryMapperNone);
+    if (!image.headerAt || run < image.headerBytes || !share(image.headerAt, image.headerBytes, &image.headerBridge)) return -3;
+    const Answer r = secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_INIT_IMAGE, qcom_scm_args(2, QCOM_SCM_VAL, QCOM_SCM_RW, 0), id, image.headerAt);
+    IOLog("Surface audio: header of %u accepted: %lld/%llx (%llu bytes)\n", id, r.error, r.value, image.headerBytes);
+    if (r.error || r.value) return -4;
+    if (image.layout.relocatable) {
+        const Answer m = secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_MEM_SETUP, 3, id, base, qcom_mdt_span(&image.layout));
+        if (m.error || m.value) {
+            IOLog("Surface audio: memory of %u refused: %lld/%llx\n", id, m.error, m.value);
+            return -5;
+        }
+    }
+    return 0;
+}
+int place(const Image &image, uint64_t base, uint64_t room)
+{
+    Window to;
+    if (!to.open(base, room, kIOMapWriteCombineCache)) return -6;
+    int r = 0;
+    for (unsigned i = 0; i < image.layout.count && !r; ++i) {
+        const QcomMdtSegment &s = image.layout.segment[i];
+        uint64_t at = 0;
+        if (!s.load) continue;
+        if (s.file_size > s.memory_size || s.file_offset > image.size || s.file_size > image.size - s.file_offset || qcom_mdt_place(&image.layout, i, base, room, &at) ||
+            at > room || s.memory_size > room - at) { r = -7; break; }
+        uint8_t *target = const_cast<uint8_t *>(to.at) + at;
+        memcpy(target, image.bytes + s.file_offset, s.file_size);
+        bzero(target + s.file_size, s.memory_size - s.file_size);
+        IOSleep(1);
+    }
+    publish();
+    to.close();                                             // from the next call on this memory is the processor's
+    return r;
+}
+int go(uint32_t id, uint64_t base, uint64_t bytes)
+{
+    uint64_t handle = 0;
+    if (!share(base, bytes, &handle)) return -8;
+    const Answer r = secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_AUTH_AND_RESET, 1, id);
+    unshare(&handle);
+    IOLog("Surface audio: %u checked and started: %lld/%llx\n", id, r.error, r.value);
+    return r.error || r.value ? -9 : 0;
+}
+
+// ---- messages ---------------------------------------------------------------------------------------------------------------------------
+void routerState(void *, QcomGlinkChannel *, int up)
+{
+    g->routerUp = up;
+    g->count = 0;
+    g->names.hello_sent = g->names.hello_received = 0;
+    g->names.remote_count = 0;
+    g->names.remote_node = QCOM_QRTR_NODE_BROADCAST;
+    if (up) qcom_qrtr_start(&g->names);
+}
+void routerIn(void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length) { (void)qcom_qrtr_receive(&g->names, bytes, length); }
+int routerOut(void *, const uint8_t *bytes, uint32_t length)     // called while a message is being read: only kept here
+{
+    if (g->count == 16 || length > sizeof(g->waiting[0].bytes)) { ++g->lost; return -1; }
+    auto &w = g->waiting[(g->first + g->count++) % 16];
+    memcpy(w.bytes, bytes, length);
+    w.length = length;
+    return 0;
+}
+// The processor's audio part does not start before somebody has told it which of its parts offers which service (Linux's pd-mapper).
+void whereIs(void *, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, const uint8_t *bytes, uint32_t length)
+{
+    static const char *const audio[] = {"avs/audio", nullptr};
+    static const QcomPdDomain parts[] = {{"msm/adsp/audio_pd", 74, audio}, {"msm/adsp/root_pd", 74, nullptr}, {"msm/adsp/sensor_pd", 74, nullptr}};
+    uint8_t answer[480];
+    ++g->asked;
+    const uint32_t n = qcom_servloc_answer(parts, 3, bytes, length, answer, sizeof(answer));
+    if (n && !qcom_qrtr_send_data(q, port, node, from, answer, n)) ++g->answered;
+}
+void packetState(void *, QcomGlinkChannel *, int up) { g->packetsUp = up; }
+void packetIn(void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length)
+{
+    (void)gpr_spf_receive(&g->framework, bytes, length);
+    if (length > sizeof(g->answer)) return;
+    memcpy(g->answer, bytes, length);
+    g->answerBytes = length;
+}
+bool turn()                                                 // false: the processor has crashed or the link is broken
+{
+    if (stateBits() & kFatal) return false;
+    if (!g->link.rx.data) {
+        uint32_t bytes = 0;
+        if (volatile uint8_t *in = item(kLinkIn, &bytes)) qcom_glink_set_rx(&g->link, in, bytes);
+    }
+    if (qcom_glink_poll(&g->link) == QcomGlinkCorrupt || g->link.broken) return false;
+    while (g->routerUp && g->count) {
+        const auto &w = g->waiting[g->first];
+        if (qcom_glink_send(&g->link, g->router, w.bytes, w.length) == QcomGlinkAgain) break;      // no room or no buffer over there yet
+        g->first = (g->first + 1) % 16;
+        --g->count;
+    }
+    return true;
+}
+template <typename F> bool until(uint32_t ms, F done)
+{
+    for (const uint64_t end = milliseconds() + ms; milliseconds() < end;) {
+        if (!turn()) return false;
+        if (done()) return true;
+        IOSleep(2);
+    }
+    return done();
+}
+// One request to the audio part and its answer; true if the answer came and belongs to it.
+bool request(const uint8_t *bytes, uint32_t length, uint32_t expected, ArAnswer *a)
+{
+    GprCommand c;
+    if (!length || gpr_command_init(&c, bytes, length, expected)) return false;
+    g->answerBytes = 0;
+    int sent = QcomGlinkAgain;
+    if (!until(1000, [&] { return (sent = qcom_glink_send(&g->link, g->packets, bytes, length)) != QcomGlinkAgain; }) || sent != QcomGlinkOk) return false;
+    return until(2000, [&] {
+        if (!g->answerBytes) return false;
+        const bool mine = ar_parse(g->answer, g->answerBytes, a) > 0 && ar_answer_matches(&c, a) != GprUnmatched;
+        g->answerBytes = 0;
+        return mine;
+    });
+}
+
+// ---- the way up ---------------------------------------------------------------------------------------------------------------------------
+// What the I/O memory unit does with the processor's accesses. true: they go through as they are.
+bool passes()
+{
+    Window unit;
+    if (!unit.open(kSmmu, 0x10000, kIOMapInhibitCache | kIOMapReadOnly)) return false;
+    const uint32_t control = unit.look(0), id0 = unit.look(0x20), entries = id0 & 0xff;
+    int found = -1;
+    uint32_t match = 0, action = 0;
+    for (uint32_t n = 0; n < entries && found < 0; ++n) {
+        const uint32_t m = unit.look(0x800 + 4 * n);
+        if (m == 0xffffffffu || !(m >> 31)) continue;
+        const uint32_t ignore = m >> 16 & 0x7fff;
+        if (((m & 0x7fff) ^ kStream) & ~ignore & 0x7fff) continue;
+        found = static_cast<int>(n);
+        match = m;
+        action = unit.look(0xc00 + 4 * n);
+    }
+    unit.close();
+    const bool off = control & 1, unmatchedFault = control >> 10 & 1;
+    const uint32_t kind = action >> 16 & 3;
+    const bool open = control != 0xffffffffu && (off || (found < 0 ? !unmatchedFault : kind == 1));
+    IOLog("Surface audio: I/O memory unit: control=%x id=%x entries=%u, stream %x: entry %d (%x) action=%x, passes=%u\n", control, id0, entries, kStream, found, match, action, unsigned(open));
+    return open;
+}
+
+int start(unsigned level)
+{
+    if (max_mem > 8ull << 30) {                             // the 14 GiB entry takes free memory outside its window too: this processor's may be in it
+        IOLog("Surface audio: not with %llu MiB of memory in use\n", max_mem >> 20);
+        return -40;
+    }
+    if (!g->smem.open(kSmem, kSmemBytes) || !g->mutex.open(kMutex, 0x1000) || !g->bell.open(kIpcc, 0x1000) || !g->aoss.open(kAoss, 0x1000) || !g->rsc.open(kRsc, 0x10000)) return -41;
+    g->memory = {g->smem.at, static_cast<uint32_t>(kSmemBytes)};
+    const int partition = qcom_smem_partition(&g->memory, QCOM_SMEM_HOST_APPS, kHost, &g->shared);
+    static const uint16_t items[] = {kStateIn, kStateOut, kLinkWords, kLinkOut, kLinkIn};
+    unsigned there = 0, k = 0;
+    if (!partition) for (const uint16_t id : items) there |= unsigned(item(id) != nullptr) << k++;
+    g->state.local_pid = 0;
+    g->state.remote_pid = kHost;
+    uint32_t running = 0;
+    if (there & 1) {
+        QcomSmp2p view = {};
+        view.in = reinterpret_cast<volatile uint32_t *>(item(kStateIn));
+        view.remote_pid = kHost;
+        const int n = qcom_smp2p_check_in(view.in, 0, kHost) ? -1 : qcom_smp2p_find_in(&view, "slave-kernel");
+        if (n >= 0) running = qcom_smp2p_in_value(&view, n);
+    }
+    IOLog("Surface audio: shared memory: partition=%d items=%x state=%x, power mailbox=%x, rail controller=%x\n", partition, there, running, g->aoss.read(0), g->rsc.read(0));
+    if (partition) return -42;
+    crashReason();
+    const bool open = passes();
+    const Answer able = secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_IS_SUPPORTED, 1, kProcessor), ableTree = secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_IS_SUPPORTED, 1, kProcessorTree);
+    const Answer rule = secure(kInformation, 1, 1, qcom_scm_fn(kMemory, kBridgeOn) & ~(1u << 30));
+    IOLog("Surface audio: secure world: processor %lld/%llx, its tree %lld/%llx, memory sharing %lld/%llx\n", able.error, able.value, ableTree.error, ableTree.value, rule.error, rule.value);
+    if (level < 2) return 0;
+    if (running & (kReady | kHandover)) return -43;         // the firmware left one running; stopping it is a step of its own
+    if (!open) return -44;
+    int r = fetch(g->tree, "adsp_dtb.elf", kTree, kTreeBytes);
+    if (!r) r = fetch(g->code, "adsp.mbn", kCode, kCodeBytes);
+    IOLog("Surface audio: firmware: %d, %lu and %lu bytes, %u and %u parts\n", r, g->tree.size, g->code.size, g->tree.layout.count, g->code.layout.count);
+    if (r) return -45;
+
+    // This side's half of the state words, before the processor looks for it.
+    if (!make(kStateOut, QCOM_SMP2P_ITEM_BYTES)) return -46;
+    qcom_smp2p_init_out(&g->state, reinterpret_cast<volatile uint32_t *>(item(kStateOut)), 0, kHost);
+    (void)qcom_smp2p_add_entry(&g->state, "master-kernel");
+    ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P);
+
+    // The always-on processor is told that this image is about to be loaded.
+    qcom_qmp_init(&g->power, reinterpret_cast<volatile uint32_t *>(g->aoss.at), 0x400, [](void *) { ring(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP); }, nullptr);
+    for (unsigned t = 0; t < 500 && qcom_qmp_step(&g->power) > 0 && g->power.state != QcomQmpOpen; ++t) IOSleep(5);
+    const int opened = g->power.state;
+    if (opened == QcomQmpOpen) {
+        (void)qcom_qmp_send(&g->power, "{class: image, res: load_state, name: adsp, val: on}");
+        for (unsigned t = 0; t < 300 && qcom_qmp_step(&g->power) != QcomQmpOpen; ++t) IOSleep(5);
+    }
+    IOLog("Surface audio: power mailbox: opened=%d told=%d\n", opened, g->power.state);
+    if (g->power.state != QcomQmpOpen) return -47;
+    if (!rails()) return -48;
+    onDisk();
+
+    if (!rule.error && rule.value == 1) {
+        const Answer on = secure(kMemory, kBridgeOn, 0);
+        g->bridges = !on.error && !on.value;
+        IOLog("Surface audio: memory sharing on: %lld/%llx\n", on.error, on.value);
+        onDisk();
+    }
+    r = hand(g->tree, kProcessorTree, kTree);
+    if (!r) r = place(g->tree, kTree, kTreeBytes);
+    if (!r) { onDisk(); r = go(kProcessorTree, kTree, kTreeBytes); }
+    if (r) return -50 + r;
+    r = hand(g->code, kProcessor, kCode);
+    if (!r) r = place(g->code, kCode, kCodeBytes);
+    if (!r) {
+        IOLog("Surface audio: loaded; next the processor starts\n");
+        onDisk();
+        r = go(kProcessor, kCode, kCodeBytes);
+    }
+    if (r) return -70 + r;
+    const uint64_t began = milliseconds();
+    while (!(stateBits() & (kReady | kFatal)) && milliseconds() - began < 5000) IOSleep(1);
+    IOLog("Surface audio: state=%x after %llu ms\n", g->bits, milliseconds() - began);
+    unshare(&g->tree.headerBridge);
+    unshare(&g->code.headerBridge);
+    drop(g->tree);
+    drop(g->code);
+    if (!(g->bits & kReady) || (g->bits & kFatal)) {
+        crashReason();
+        (void)secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_SHUTDOWN, 1, kProcessor);
+        (void)secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_SHUTDOWN, 1, kProcessorTree);
+        return -80;
+    }
+
+    // The message link and the two channels on it.
+    uint32_t bytes = 0;
+    if (!make(kLinkWords, 32) || !make(kLinkOut, 0x4000)) return -81;
+    volatile uint32_t *words = reinterpret_cast<volatile uint32_t *>(item(kLinkWords));
+    volatile uint8_t *out = item(kLinkOut, &bytes);
+    if (!words || !out) return -81;
+    const QcomGlinkFifo tx = {&words[1], &words[0], out, bytes}, rx = {&words[3], &words[2], nullptr, 0};
+    qcom_glink_init(&g->link, tx, rx, [](void *) { ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP); }, nullptr);
+    qcom_qrtr_init(&g->names, 1, routerOut, nullptr);
+    (void)qcom_qrtr_add_service(&g->names, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, 1, whereIs, nullptr);
+    gpr_spf_init(&g->framework, 0x2001, 40);
+    static const QcomGlinkClient routerClient = {routerState, routerIn}, packetClient = {packetState, packetIn};
+    g->router = qcom_glink_channel(&g->link, "IPCRTR", 1200, 8, g->routerStore, &routerClient, nullptr, 0);
+    g->packets = qcom_glink_channel(&g->link, "adsp_apps", 512, 20, g->packetStore, &packetClient, nullptr, 0);
+    const bool up = until(60000, [] { return g->packetsUp; });
+    IOLog("Surface audio: link: version=%u router=%u audio=%u messages=%u/%u where-is=%u/%u lost=%u services=%u other channels: %s\n", g->link.version_agreed, unsigned(g->routerUp),
+          unsigned(g->packetsUp), g->link.rx_messages, g->link.tx_messages, g->answered, g->asked, g->lost, g->names.remote_count, g->link.unknown_names);
+    if (!up) { crashReason(); return -82; }
+    for (unsigned n = 0; n < 40 && g->framework.state != SpfReady; ++n) {
+        uint8_t question[GPR_HEADER_BYTES];
+        const uint32_t length = gpr_spf_next(&g->framework, question);
+        if (length) (void)until(500, [&] { return qcom_glink_send(&g->link, g->packets, question, length) != QcomGlinkAgain; });
+        if (!until(500, [] { return g->framework.state == SpfReady; }) && (g->bits & kFatal)) break;
+        if (g->framework.state == SpfWaiting) (void)gpr_spf_timeout(&g->framework);
+    }
+    IOLog("Surface audio: framework: state=%u questions=%u answers=%u status=%u\n", g->framework.state, g->framework.queries, g->framework.answers, g->framework.last_status);
+    if (g->framework.state != SpfReady) { crashReason(); return -83; }
+    return 1;
+}
+
+// With the framework there: which of the parts a speaker path needs it has, and the speaker block's clocks and identity. No sound.
+void ask()
+{
+    uint8_t packet[512];
+    ArAnswer *a = static_cast<ArAnswer *>(IOMallocZero(sizeof(ArAnswer)));
+    if (!a) return;
+    static const struct { uint32_t id; const char *name; } parts[] = {{0x07001000, "write"}, {0x07001005, "decode"}, {0x07001003, "convert"}, {0x07001015, "resample"},
+        {0x07001023, "speaker output"}, {0x07001024, "microphone input"}, {0x07001002, "gain"}, {0x070010e2, "speaker protection"}, {0x070010e3, "its sensing"}};
+    uint32_t token = 0x5300;
+    for (const auto &p : parts) {
+        ArModuleVersion v = {};
+        const bool got = request(packet, ar_amdb_module_version(packet, sizeof(packet), 0x2001, ++token, p.id), AR_OP_GET_CFG_DONE, a);
+        const int r = got ? ar_amdb_version_result(a, p.id, &v) : -9;
+        IOLog("Surface audio: part %x %s: %d (%u.%u)\n", p.id, p.name, r, v.major, v.minor);
+    }
+    int32_t given[3] = {-1, -1, -1};
+    onDisk();
+    if (request(packet, ar_prm_vote(packet, sizeof(packet), 0x2001, ++token, AR_HW_MACRO, 1), AR_OP_PRM_REQUEST_DONE, a)) given[0] = static_cast<int32_t>(a->status);
+    if (request(packet, ar_prm_vote(packet, sizeof(packet), 0x2001, ++token, AR_HW_DCODEC, 1), AR_OP_PRM_REQUEST_DONE, a)) given[1] = static_cast<int32_t>(a->status);
+    if (request(packet, ar_prm_clock(packet, sizeof(packet), 0x2001, ++token, 0x314, 19200000), AR_OP_PRM_REQUEST_DONE, a)) given[2] = static_cast<int32_t>(a->status);
+    IOLog("Surface audio: speaker block: macro=%d codec=%d clock=%d\n", given[0], given[1], given[2]);
+    if (!given[0] && !given[1] && !given[2]) {              // only with all three on: a block without a clock is not touched
+        onDisk();
+        Window block, link;
+        if (block.open(kSpeakerBlock, 0x1000, kIOMapInhibitCache | kIOMapReadOnly))
+            IOLog("Surface audio: speaker block: %x %x %x %x\n", block.look(0), block.look(4), block.look(8), block.look(0x80));
+        if (link.open(kSpeakerLink, 0x1000, kIOMapInhibitCache | kIOMapReadOnly))
+            IOLog("Surface audio: speaker link: version=%x parameters=%x status=%x\n", link.look(0), link.look(0x100), link.look(4));
+        block.close();
+        link.close();
+    }
+    IOFree(a, sizeof(ArAnswer));
+}
+
+void audioThread(void *, wait_result_t)
+{
+    const unsigned level = surfaceSwitch("audio", 0);
+    IOSleep(35000);                                         // after the desktop, and after the other drivers' first steps
+    g = static_cast<Audio *>(IOMallocZero(sizeof(Audio)));
+    const int r = g ? start(level) : -39;
+    gState = r;
+    IOLog("Surface audio: %s (%d)\n", r > 0 ? "the processor answers" : r ? "stopped" : "looked", r);
+    if (r > 0) {
+        ask();
+        uint64_t told = milliseconds();
+        uint32_t messages = 0;
+        while (turn()) {                                    // it goes on asking where services are
+            if (milliseconds() - told > 60000) {
+                told = milliseconds();
+                IOLog("Surface audio: state=%x messages=%u/%u services=%u\n", g->bits, g->link.rx_messages, g->link.tx_messages, g->names.remote_count);
+            }
+            IOSleep(messages == g->link.rx_messages ? 20 : 1);
+            messages = g->link.rx_messages;
+        }
+        gState = -90;
+        crashReason();
+        IOLog("Surface audio: ended: state=%x link broken=%u\n", g->bits, unsigned(g->link.broken));
+    }
+    thread_terminate(current_thread());
+}
+}  // namespace
+
+extern "C" void surface_audio_probe(void)
+{
+    if (!surfaceSwitch("audio", 0)) return;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(audioThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}

@@ -223,6 +223,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "package/yoga-usb/YogaDisplay.cpp: changed for the audio processor of round 42 (see audio). Nothing else specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: a node named wlan for the Wi-Fi service (see network). Nothing else specific to this area changed.",
   "scripts/build-yoga-display.py: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
   "The whole screen flashes with two windows open (owner, 2026-12-22, in all rounds so far). Cause by reading: WindowServer submits a swap when the GPU has been given the frame; the pinned GopFramebuffer waits for the GPU's fence only for direct scanout, and this port's copy read the surface at once, so an unfinished frame was shown. Round 41, not yet built: the same wait before the copy (scripts/build-yoga-display.py, 400 ms at most, only while the GPU runs, surface-fbwait=0 as before, menu entry nowait); a swap without a picture within half a second of a frame is not painted black; the report counts both. The OPPO Pad port cured the same flicker by the same wait; no code copied. The patched driver compiles against the 26C5035r fixture and the XNU headers on Linux.",
@@ -277,6 +278,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceAudio.cpp: changed for the audio processor of round 42 (see audio). Nothing else specific to this area changed.",
   "package/qbt/LICENSE: changed for the Bluetooth trial of round 42 on dev (see network). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceModem.cpp: changed for round 41 (the modem's lanes and the Wi-Fi events, see cellular and network). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaDisplay.cpp: changed for round 41 (the wait before a frame is shown and the menu bar, see display). Nothing else specific to this area changed.",
@@ -579,6 +581,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "tools/fetch-wireless-fw.py: changed for the audio processor of round 42 (see audio). Nothing else specific to this area changed.",
   "Round 42, branch dev, written 2026-12-22, host-tested, not built or run: surface-bt=2 (menu entry bluetooth). The radio of round 40 gets an address (0xfc14, of /chosen/unique-chip-id, locally administered, read back) and is given to macOS as /dev/cu.BLTH: package/qbt is qbt_tty.c and qbt_transport.h of UniXNU/QcaBluetooth 2e10ce0 (BSD-2-Clause-Patent), SurfaceInput.cpp moves whole packets between it and the serial line at 115200 baud, and publishes the bluetooth node and service only in this entry. Apple's bluetoothd is not changed: AGENTS.md rules that out, and QcaBluetooth's way of making it work with this chip is a changed copy of it. UniXNU-sheng records on this same system that the service starts with a Broadcom version command and gives up, so no working Bluetooth is expected yet; the log lists the numbers of the commands it sends and which the chip refuses (hci_ledger), which decides what can be done without touching the service. tests/surface-hci.c: PASS; qbt_tty.c and SurfaceInput.cpp compile against the patched kernel's headers on Linux.",
   "2026-12-22: the device tree now has a node named wlan (dts, no registers). wifid is a launchd job limited to device trees with such a node, and the condition is read before the driver runs; UniXNU-sheng, asteroids and evb10 record that without it the service never starts and Settings has no Wi-Fi. The first bundle with surface-wifi=4 (25eb7aa) did not have it. Its device tree was generated and read back on Linux; not yet run.",
   "Round 41, surface-wifi=4 (menu entries all and wifi), written on 2026-12-22, compiled in parts on Linux, not yet built or run: the radio's whole driver. UniXNU/Ath12kWifi aa9a1b0 (Linux 7.0.14 ath12k, mac80211, cfg80211, MHI, QRTR; GPL-2.0 parts, fetched by the owner's build, not in this repository) on SurfaceWifiStack.cpp: 64 MiB of contiguous memory behind the port's inbound window, configuration space, firmware from partition 4, polling every millisecond, the control socket org.unixnu.wifi.control. The network side is UniXNU-sheng 70a7880's WifiNet.cpp and ShengEthernet.cpp, which run on this same system 26C5035r there: en0 as a Wi-Fi interface with the Apple80211 requests. wpa_supplicant 2.12 checks passwords in user space; it travels in the GPU addon (bin, etc/wifi, Library/LaunchDaemons) and is in the trust cache; the kernel of the system profile already writes names under Library/ to /Library. YogaEthernet leaves en0 to it in these entries. board-2.bin has no entry for subsystem 1414:00ac: board.bin is the entry of Qualcomm's reference module, so range and power are not this machine's. Names of networks and addresses are kept out of the log. The driver needs 1.03 MB of code; 4.9 MB are free.",
@@ -642,7 +645,7 @@ evidence = []
 id = "audio"
 status = "planned"
 components = []
-paths = ["package/*Audio*"]
+paths = ["package/yoga-usb/SurfaceAudio.cpp", "tests/surface-audio.*", "package/*Audio*"]
 inputs = [
   "Two speaker amplifiers on SoundWire and the Qualcomm audio DSP.",
 ]
@@ -653,6 +656,9 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Host test: tests/surface-audio.sh UNIXNU_SHENG_CHECKOUT runs the driver against a simulated secure world, mailbox, rail controller and processor (40 starts with and without memory sharing, and refused, blocked, crashed, silent, already running, wrong file, no file): PASS on Linux, 2026-12-22.",
+  "The firmware must be Microsoft's for this machine: qcadsp8480.mbn and adsp_dtbs.elf of surfacepro_ext_adsp8480 (ACPI QCOM0F1B, MSHW0827), linked at exactly the addresses of glymur.dtsi. tools/fetch-wireless-fw.py --local takes the newest pair from the owner's own driver export on his Mac; it is not in this repository and not redistributable. After this step: the LPASS WSA macro, SoundWire master 0x06c80000, two WSA8845 amplifiers (reset on TLMM 204 and 205, from the Linux device tree for this model), a playback graph with speaker protection or a hard volume limit, and an audio device for macOS.",
+  "Round 42 (2026-12-22, written and simulated, not built or run): package/yoga-usb/SurfaceAudio.cpp brings the audio processor (ADSP, remoteproc 0x06800000, secure-world id 1 with its device tree image as id 36) to the point where its audio framework answers; no amplifier is touched and nothing is played. surface-audio=1 (in menu entry all) only looks: SMEM at 0xffe00000, items the firmware left, the AOSS mailbox, the rail controller, the apps SMMU's rule for stream 0x1000, PAS_IS_SUPPORTED. surface-audio=2 (entry sound): SMP2P, AOSS load_state, lcx and lmx votes through the active TCS 1 of RSC DRV 2 (0x18920000), SHM bridges as Linux makes them at EL2 (qcom_scm.c: no hypervisor makes them here), the tree image to 0x8d800000, the code to 0x89e00000, GLINK, the service locator for msm/adsp/audio_pd, GPR GET_SPF_STATE, module versions, PRM votes for the LPASS macro and codec and the WSA TX clock, then the identity registers of the WSA macro and SoundWire controller. It stops, changing nothing, if a processor is already running, if the SMMU does not pass the stream, or with more than 8 GiB of memory in use. The protocol files (Qcom*.c, ShengGpr.c, ShengAudioReach.c) are compiled from the pinned UniXNU-sheng 70a7880.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
 ]
 completion = [
@@ -784,6 +790,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed for the audio processor of round 42 (see audio). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for the Bluetooth trial of round 42 on dev (see network). Nothing else specific to this area changed.",
   "2026-12-22: tools/build-local.sh --repack makes the bundle again from the last finished build with the present device tree and boot menu, without compiling; it refuses when anything else changed since that build. Syntax and its list of changes checked on Linux, not yet run on the owner's Mac.",
   "2026-12-22: the owner's build of 71d99b6 went through the kernel, the Wi-Fi driver, the addon and the prelink, and stopped at DarwinBoot.c (YogaAppendBootLog defined twice): the checkout still held the changes of an earlier build, and tools/patch-darwinboot-el2.py, whose block had grown by the clock, put its new block in on top. tools/build-local.sh now restores DarwinBoot to the pinned revision first, as it did for ArmCpu (as_pinned). Rehearsed on the pinned source with the previous script's changes in it.",
