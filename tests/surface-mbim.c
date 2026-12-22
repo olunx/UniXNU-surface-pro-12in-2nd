@@ -86,7 +86,7 @@ static int send(void *c, const uint8_t *b, uint32_t n)
     assert(id != 1 && id != 6 && id != 8);                          /* never the device's, the home network's or the neighbourhood's particulars */
     if (!set) { assert(id == 15 ? n == 108 : n == 48); status(id, t, 0x80000003); return 0; }
     ++sets;
-    assert(m.mode && id != 4);                                      /* no setting in the mode that only looks; never a PIN */
+    assert((m.mode || (id == 12 && !g(i + 4) && m.ours)) && id != 4);  /* no setting in the mode that only looks, but letting go of its own connection when switched off; never a PIN */
     if (id == 3) { assert(g(i) == 1); radio = 1; status(3, t, 0x80000003); registered = 3; status(9, 0, 0x80000007); return 0; }
     if (id == 10) { assert(!g(i)); attached = 1; status(10, t, 0x80000003); return 0; }
     assert(id == 12 && !g(i) && !memcmp(i + 44, internet, 16) && g(i + 40) == 3 && !g(i + 16) && !g(i + 20) && !g(i + 24) && !g(i + 28));
@@ -156,6 +156,14 @@ int main(void)
     fresh(MBIM_CONNECT, "", ""); registered = 4; run(600000); assert(!connects && !linkUp);
     registered = 5; run(600000); assert(!connects && !linkUp);
     fresh(MBIM_CONNECT | MBIM_ROAM, "", ""); registered = 4; run(20000); assert(linkUp);
+    /* The owner's switches while it runs: data off lets the connection go and makes none; on again connects; roaming allowed connects there. */
+    fresh(MBIM_CONNECT, "", ""); run(20000); assert(linkUp);
+    { const uint32_t made = connects; m.mode = MBIM_LOOK; run(5000); assert(!linkUp && active == 3); run(600000); assert(connects == made);
+      m.mode = MBIM_CONNECT; run(60000); assert(linkUp && connects > made);
+      registered = 4; status(9, 0, 0x80000007); run(5000); assert(!linkUp);
+      m.mode = MBIM_CONNECT | MBIM_ROAM; run(60000); assert(linkUp);
+      m.mode = MBIM_CONNECT; run(5000); assert(!linkUp && active == 3); }
+    fresh(MBIM_LOOK, "", ""); active = 1; run(60000); assert(active == 1 && !connects && !sets);            /* looking only: a session found there is left alone */
     fresh(MBIM_CONNECT, "", ""); deny = 1; run(3600000);            /* refused for an hour: not a storm */
     assert(!linkUp && connects >= 10 && connects < 60);
     deny = 0; run(400000); assert(linkUp);

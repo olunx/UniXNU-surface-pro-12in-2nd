@@ -28,7 +28,7 @@ void mbim_begin(struct mbim *m)
     m->radio_hardware = m->radio_software = m->ready = m->pin = m->pin_state = m->registered = m->classes = m->packet = m->signal = m->active = ~0u;
     m->network_error = m->transaction = m->waiting = m->asked = m->open = m->tries = m->attempt = m->not_before = m->polled = m->refused = m->parts = 0;
     m->said[0] = m->said[1] = m->said[2] = m->said[3] = ~0u;
-    m->up = m->roaming_said = m->count = 0;
+    m->up = m->roaming_said = m->count = m->ours = 0;
 }
 
 static void message(struct mbim *m, uint8_t *b, uint32_t type, uint32_t bytes, uint32_t now)
@@ -114,7 +114,10 @@ void mbim_tick(struct mbim *m, uint32_t now)
         m->asked &= ~(1u << 0 | 1u << 1 | 1u << 3 | 1u << 4 | 1u << 5);
         return;
     }
-    if (!m->mode) return;
+    if (!m->mode) {                                     /* data switched off (surface_cellular_set): a connection this driver made is let go */
+        if (m->ours && m->active == ACTIVE) { down(m); m->active = 3; connect(m, 0, 0, now); m->ours = 0; }
+        return;
+    }
     const int home = m->registered == HOME, away = m->registered == 4 || m->registered == 5;
     if (away && !(m->mode & MBIM_ROAM)) {
         if (!m->roaming_said) { m->roaming_said = 1; m->say(m->ctx, "roaming: not connecting", m->registered, 0, 0, 0); }
@@ -130,6 +133,7 @@ void mbim_tick(struct mbim *m, uint32_t now)
         if (!name) { m->attempt = 0; m->not_before = now + (++m->refused < 5 ? 30000 : 300000); return; }
         ++m->attempt;
         m->say(m->ctx, "connecting: try, length of the access point's name", m->attempt, name->bytes / 2u, 0, 0);
+        m->ours = 1;
         connect(m, 1, name, now);
         return;
     }

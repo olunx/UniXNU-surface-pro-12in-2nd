@@ -63,12 +63,25 @@ class YogaEthernet : public IOEthernetController {
     uint8_t address[6] = {};
     bool enabled = false;
 public:
-    bool cellular = false, connected = false;
+    bool cellular = false, connected = false, marked = false;
     static IOReturn gatedLink(OSObject *owner, void *up, void *, void *, void *);
     static int queue(mbuf_t packet);
     void give(const uint8_t header[14], const uint8_t *packet, uint32_t bytes);
     void flush() { if (interface) interface->flushInputQueue(); }
-    int unit() { ifnet_t ifp = interface ? interface->getIfnet() : nullptr; return ifp ? static_cast<int>(ifnet_unit(ifp)) : -1; }
+    // Also tells the system, once the interface has its name, that data on it costs money (IFEF_EXPENSIVE, 0x4000 in net/if_private.h): in
+    // boot 17 of 2026-12-22 macOS took the modem's interface for a wired network and fetched up to 1.1 GB in nine minutes by itself.
+    // What the system holds back on such a network is its own business. surface-cellcost=0: not marked.
+    int unit()
+    {
+        ifnet_t ifp = interface ? interface->getIfnet() : nullptr;
+        if (!ifp) return -1;
+        if (cellular && !marked && surfaceSwitch("cellcost", 1) == 1) {
+            const errno_t r = ifnet_set_eflags(ifp, 0x00004000u, 0x00004000u);
+            marked = true;
+            IOLog("Surface 5G: the interface is marked as costing money (%d), flags %x\n", r, ifnet_eflags(ifp));
+        }
+        return static_cast<int>(ifnet_unit(ifp));
+    }
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
     // Avoid waiting for IOBSD while attached to IOResources (prevents boot deadlock).

@@ -37,6 +37,8 @@ struct Modem {
     lan network;
     IOBufferMemoryDescriptor *memory;                       // kept for as long as the system runs
     uint32_t answerBytes, blockBytes, waitingBytes, busy, broken, packetsIn, packetsOut;
+    volatile uint64_t bytesIn, bytesOut;                    // of the packets themselves, since the start
+    volatile uint32_t data, roam, ready;                    // the owner's two switches (surface_cellular_set); the packet channel runs
     uint16_t sequence;
     bool answerOdd, blockOdd, attached, given;
     uint8_t answer[8192], frame[2048], waiting[MHI_OUT_BYTES], block[65536];
@@ -77,9 +79,10 @@ void toModem(void *, const uint8_t *packet, uint32_t bytes)
     memcpy(m.waiting + NTB_HEADER, packet, bytes);
     m.waitingBytes = bytes + NTB_HEADER;
     ++m.packetsOut;
+    m.bytesOut = m.bytesOut + bytes;
 }
 void toHost(void *, const uint8_t header[14], const uint8_t *packet, uint32_t bytes) { surface_cellular_give(header, packet, bytes); gModem->given = true; }
-void packetIn(void *, const uint8_t *packet, uint32_t bytes) { ++gModem->packetsIn; lan_from_modem(&gModem->network, packet, bytes); }
+void packetIn(void *, const uint8_t *packet, uint32_t bytes) { ++gModem->packetsIn; gModem->bytesIn = gModem->bytesIn + bytes; lan_from_modem(&gModem->network, packet, bytes); }
 
 // One buffer, or a part of something longer than a buffer: those are put together first.
 bool whole(uint8_t *store, uint32_t room, uint32_t &have, bool &odd, const uint8_t *&data, uint32_t &bytes, int more)
@@ -123,6 +126,7 @@ void link(void *, const mbim_addresses *a)
     }
     lan_link(&m.network, a);
     surface_cellular_link(1);
+    (void)surface_cellular_unit();                          // marks it as costing money as soon as it has its name; the status lines try again
     IOLog("Surface 5G: connected, the interface is up\n");
 }
 
@@ -205,12 +209,19 @@ int talk(unsigned level)
         IOLog("Surface 5G: packet channel: %s (%d) code=%x\n", mhi_step(r), r, m.bus.command_code);
         if (r) m.control.mode = MBIM_LOOK;
     }
+    m.data = m.control.mode != MBIM_LOOK;
+    m.roam = (m.control.mode & MBIM_ROAM) != 0;
+    m.ready = level > 2 && m.control.mode != MBIM_LOOK;
     m.waitingBytes = m.answerBytes = m.blockBytes = 0;
     m.answerOdd = m.blockOdd = false;
     mbim_begin(&m.control);
     uint32_t ticked = 0, told = milliseconds(), active = told, reports = 0;
     while (!m.bus.dead && m.bus.faults <= 4) {
         const uint32_t now = milliseconds();
+        if (m.ready) {                                  // the two switches, taken up on this thread
+            const unsigned mode = !m.data ? MBIM_LOOK : m.roam ? MBIM_CONNECT | MBIM_ROAM : MBIM_CONNECT;
+            if (mode != m.control.mode) { m.control.mode = mode; IOLog("Surface 5G: switched: data %u, when roaming %u\n", unsigned(m.data), unsigned(m.roam)); }
+        }
         if (now - ticked >= 20) { ticked = now; mbim_tick(&m.control, now); }
         bool moved = mhi_poll(&m.bus) != 0;
         if (m.given) { m.given = false; surface_cellular_flush(); }
@@ -232,6 +243,7 @@ int talk(unsigned level)
         surface_cellular_sleep(m.waitingBytes || now - active < 1000 ? 500 : 5000);
     }
     status();
+    m.ready = 0;
     link(nullptr, nullptr);
     return MHI_DEAD;
 }
@@ -289,6 +301,35 @@ void body(void *argument, wait_result_t)
     thread_terminate(current_thread());
 }
 }  // namespace
+
+// The owner's switches while the system runs (surface_cell_ctl.c: sysctl kern.surface_cell_data and kern.surface_cell_roaming, root only).
+// what 0: mobile data on or off; 1: also when roaming. They start as the boot entry says (5g:3 home only, 5g:4 roaming too) and work only
+// in a boot whose entry starts the data connection; -1 otherwise. A change is taken up within a few seconds: off lets the connection go.
+extern "C" int surface_cellular_set(int what, int value)
+{
+    Modem *m = gModem;
+    if (!m || !m->ready || what < 0 || what > 1) return -1;
+    if (what == 0) m->data = value != 0; else m->roam = value != 0;
+    return 0;
+}
+
+// what 0, 1: the switches. 2: 0 not registered or not known, 1 home network, 2 roaming. 3: connected. 4: signal, 0 to 31 (99 unknown).
+// 5, 6: bytes received and sent since the start (the low 31 bits of megabytes would lose too much: these are whole bytes, 64 bits).
+extern "C" uint64_t surface_cellular_get(int what)
+{
+    const Modem *m = gModem;
+    if (!m) return 0;
+    switch (what) {
+    case 0: return m->data;
+    case 1: return m->roam;
+    case 2: return m->control.registered == 3 ? 1 : m->control.registered == 4 || m->control.registered == 5 ? 2 : 0;
+    case 3: return m->control.up;
+    case 4: return m->control.signal;
+    case 5: return m->bytesIn;
+    case 6: return m->bytesOut;
+    default: return 0;
+    }
+}
 
 extern "C" void surface_modem_probe(void)
 {

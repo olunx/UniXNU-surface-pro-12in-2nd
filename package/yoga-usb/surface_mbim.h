@@ -28,7 +28,7 @@ struct mbim {
     uint32_t radio_hardware, radio_software, ready, pin, pin_state, registered, classes, packet, signal, active, network_error;
     /* private */
     uint32_t transaction, waiting, waiting_since, asked, open, tries, attempt, not_before, polled, said[4], refused;
-    uint8_t up, roaming_said, count;
+    uint8_t up, roaming_said, count, ours;
     struct mbim_name stored[3];
     uint32_t parts, part, filled;
     uint8_t whole[4096];

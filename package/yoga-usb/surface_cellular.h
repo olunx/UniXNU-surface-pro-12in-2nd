@@ -10,4 +10,6 @@ uint32_t surface_cellular_take(uint8_t *frame, uint32_t room);      // the next 
 void surface_cellular_sleep(uint32_t us);                           // until there is one, or so long
 void surface_cellular_give(const uint8_t header[14], const uint8_t *packet, uint32_t bytes);
 void surface_cellular_flush(void);                                  // after some of these
+int surface_cellular_set(int what, int value);                      // SurfaceModem.cpp: the owner's switches, see there
+uint64_t surface_cellular_get(int what);
 }
