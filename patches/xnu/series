@@ -18,3 +18,4 @@ surface-platform-sleep.patch
 surface-kill-reason.patch
 surface-brk-label.patch
 surface-addon-sbin-switch.patch
+surface-vm-refusal.patch

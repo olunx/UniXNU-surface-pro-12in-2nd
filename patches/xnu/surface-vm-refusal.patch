@@ -1,0 +1,27 @@
+diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
+index c4c0cc5..1270e3c 100644
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -4235,6 +4235,22 @@ BailOut:
+ 	if (result == KERN_SUCCESS) {
+ 		*address = vmsr_start(rsv);
+ 	}
++#if XNU_TARGET_OS_OSX
++	/* Surface: a large reservation that a process was refused, eight times a boot at most. Safari's page process ends in WebKit's
++	 * first step, Gigacage::ensureGigacage, which reserves address ranges of many GiB (boot 37 of 2026-12-23); the user address space
++	 * of this port is 512 GiB with parts of it taken. The line says who asked for how much, how aligned, and what the map holds. */
++	if (result != KERN_SUCCESS && map != kernel_map && size >= (1ULL << 30)) {
++		static uint32_t surface_vm_told;
++		if (surface_vm_told < 8) {
++			surface_vm_told++;
++			printf("Surface VM: %s was refused %llu MiB (alignment mask %llx, anywhere %d): %d; its map is %llu MiB of %llu\n",
++			    get_bsdtask_info(current_task()) ? proc_name_address(get_bsdtask_info(current_task())) : "?",
++			    (unsigned long long)(size >> 20), (unsigned long long)mask,
++			    (int)!vmk_flags.vmf_fixed, result, (unsigned long long)(map->size >> 20),
++			    (unsigned long long)((vm_map_max(map) - vm_map_min(map)) >> 20));
++		}
++	}
++#endif
+ 	vmlp_api_end(VM_MAP_ENTER, result);
+ 	return result;
+ 

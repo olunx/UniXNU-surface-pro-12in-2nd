@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "patches/xnu/series: changed in round 62 (2026-12-23; see gpu, diagnostics and packaging). Not built, not on the device.",
   "patches/xnu/surface-addon-sbin-switch.patch (round 56): the addon's sbin and lib are shown only with surface-sbin=1; 163 kernel patches apply in order (tests/kernel-patches.py).",
   "board.toml (round 53): platform-sleep=1 is a default argument after boot 31; see power.",
   ".github/workflows/stage1-kernel.yml: changed in round 51 after the owner's boots 23 to 27 (see diagnostics, gpu and power). Nothing else specific to this area changed.",
@@ -296,6 +297,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaAdrenoRuntime.cpp: changed in round 62 (2026-12-23; see gpu, diagnostics and packaging). Not built, not on the device.",
   "package/yoga-usb/SurfaceScale.h: changed in round 61 (2026-12-23; see display, power and packaging). Not built, not on the device.",
   "package/cell-menu/main.swift: changed in round 60 (2026-12-23; see network, audio, diagnostics and display for what and why). Not built, not on the device.",
   "package/yoga-usb/SurfaceBacklight.cpp: changed in round 58 (2026-12-22; see display, power and packaging for what and why). Not built, not on the device.",
@@ -393,6 +395,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 62 (2026-12-23): surface-gpu-opp defaults to 3, the clock moving between 410 and 760 MHz by load, as entry gpufast ran it in boot 11 of 2026-12-22 (the owner then: no broken picture, the case warm). surface-gpu-opp=1 is the 410 MHz of every boot until now. The owner asked for the optimisations to become defaults. Not built, not on the device as a default.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed in round 60 (2026-12-23; see network, audio, diagnostics and display for what and why). Not built, not on the device.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed in round 57 (2026-12-22; see display, input and diagnostics for what and why). Not built, not on the device.",
   "tools/build-surface-gpu-addon-ci.py (round 56): see network (Bluetooth's user side, the switch for the addon's sbin and lib) and audio (the bus vote).",
@@ -813,7 +816,7 @@ evidence = []
 id = "diagnostics"
 status = "planned"
 components = []
-paths = ["diagnostics/**", "tools/symbolize.py", "patches/xnu/surface-kill-reason.patch", "patches/xnu/surface-brk-label.patch", "tools/capture-surface-log.py", "tests/capture-log.py", "tests/usb-log*", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch", "patches/xnu/surface-log-after-console-off.patch", "package/yoga-usb/SurfaceProbe.cpp", "package/yoga-usb/SurfaceLogArchive.h", "tests/boot-logs.py"]
+paths = ["patches/xnu/surface-vm-refusal.patch", "tools/build-session-settings.py", "diagnostics/**", "tools/symbolize.py", "patches/xnu/surface-kill-reason.patch", "patches/xnu/surface-brk-label.patch", "tools/capture-surface-log.py", "tests/capture-log.py", "tests/usb-log*", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch", "patches/xnu/surface-log-after-console-off.patch", "package/yoga-usb/SurfaceProbe.cpp", "package/yoga-usb/SurfaceLogArchive.h", "tests/boot-logs.py"]
 inputs = [
   "Built-in panel through GOP. External USB stick.",
 ]
@@ -824,6 +827,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "Round 62 (2026-12-23; the patch applies in the series, nothing compiled or run), for Safari's page process ending in Gigacage::ensureGigacage(): (1) patches/xnu/surface-vm-refusal.patch: vm_map_enter prints, eight times a boot at most, a refused reservation of 1 GiB or more from a user process: 'Surface VM: <name> was refused N MiB (alignment mask, anywhere): error; its map is N MiB of N'. (2) tools/build-session-settings.py: a launchd agent in the Data volume's /Library/LaunchAgents runs 'launchctl setenv GIGACAGE_ENABLED 0' at login, which WebKit's allocator reads to go without the cage (bmalloc Gigacage.cpp, shouldBeEnabled); surface-gigacage=1 leaves it out. Not known: whether this macOS's WebKit still reads the variable and whether a page process started by launchd receives the session's variables. User processes here have 512 GiB of address space (yoga-macos-4k-va.patch) with the shared region, the GPU carve-out and the allocator's ranges at 455 to 512 GiB inside it.",
   "Device, boots 36 and 37, build 988b144 (2026-12-23): three pages of a report are kept and the faulting thread's frames are in the log. Safari's page process: EXC_BREAKPOINT in 'Gigacage::ensureGigacage()' (its call-once body, +588), called from 'WTF::initialize()' from WebKit's XPC service event handler: WebKit's first step, reserving its large caged address ranges, fails, in every page process. The location service: 'EXC_BAD_ACCESS', subtype 'EXC_ARM_PAC_FAIL', termination namespace PAC_EXCEPTION; its faulting frames are not in the pages kept. Next for Safari: how much address space a process gets on this kernel and why that reservation is refused.",
   "Device, boot 34, build 81d2cbc (2026-12-22): the crash report excerpt works again from the USB disk's write path: one report of Safari's page process, 'EXC_BREAKPOINT', codes 1 and the trap's address, signal SIGKILL, termination namespace FOUNDATION code 1, 'faultingThread 2'. The first page holds thread 0's frames only (a run loop waiting), so the function is still not known; no second report was written although the process ended 309 times. Round 60 (compile check only): three pages instead of one: the first, the first later one that holds '\"triggered\"', and the page written after that.",
   "Boot 33, build a53d4dc (2026-12-22): Safari's page process was ended 348 times at the same trap (brk 0xbb08) and ReportCrashService ran, yet no 'Surface crash' line was printed, and none had been since boot 20. Cause, by reading: the excerpt's hook (yogaDataPageWritten) is called from the store kept in memory (YogaDataOverlay.h); since Data lives on the USB disk's partition its pages go through yogaUsbDataIO, which never called it. Round 57, not on the device: yogaUsbDataIO calls the hook for every 4 KiB block written, under the I/O lock.",
@@ -891,6 +895,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "tools/build-local.sh (round 62): runs tools/build-session-settings.py and passes its output to the add-on as another --extra. patches/xnu/series: surface-vm-refusal.patch appended (164 patches).",
   "Branches (the owner, 2026-12-23): drivers is no longer used; work goes to dev alone and main follows the last build that ran on the device. dev and drivers were the same commit (b8c23e8) when the change was made.",
   "boot-menu.toml (round 61): key 5 is btsleep (surface-on=bt:2 surface-sbin=1 on the main entry, sleep on); the entry sound is gone. Branch main was moved forward to 988b144, the build of boots 36 and 37 (it was an ancestor, so the history is kept as it is).",
   "boot-menu.toml (round 60): entries 7 to 9 are scale200 (surface-looks=0), scale175 (1254) and scale125 (1756); the main entry's size is 1464 points and macOS may change it while running. tools/build-cell-menu.py: two compile attempts (with -D DISPLAY_SIZES and sizes.swift, then main.swift alone).",

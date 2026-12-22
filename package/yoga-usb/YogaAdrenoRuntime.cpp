@@ -1899,10 +1899,12 @@ static struct {
 } gSurfaceClock;
 
 void surfaceChoosePoints(SurfaceGmuArena &arena) {
-    unsigned want = 1u, acd = 1u;
+    // Up to 760 MHz since round 62: boot 11 of 2026-12-22 ran entry gpufast (surface-gpu-opp=3) with the clock moving between 410 and
+    // 760 MHz by load, and the owner asked for the optimisations to be made defaults (2026-12-23). surface-gpu-opp=1 is 410 MHz always.
+    unsigned want = 3u, acd = 1u;
     PE_parse_boot_argn("surface-gpu-opp", &want, sizeof(want));
     PE_parse_boot_argn("surface-gpu-acd", &acd, sizeof(acd));
-    if (want > 4u) want = 1u;
+    if (want > 4u) want = 3u;
     int told = 0;
     if (want > 1u && acd) {
         told = surface_aoss_send("{class: gpu, res: acd, val: 1}");
