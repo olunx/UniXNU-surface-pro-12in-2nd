@@ -170,13 +170,26 @@ bool coverOutput(void *, void *client, const uint8_t *bytes, uint32_t length)
 }
 void *coverAttach(void *, uint32_t instance, uint32_t vendor, uint32_t product, const uint8_t *descriptor, uint32_t length)
 {
+    if (instance == 3) {
+        static const surface_trackpad_io io = {
+            [](void *, uint8_t id, uint8_t *bytes, uint32_t room, uint32_t *got) {
+                const int n = sam_get_feature(&gCover->controller, 3, id, bytes, room);
+                *got = n > 0 ? static_cast<uint32_t>(n) : 0;
+                return n > 0 ? 0 : 1;
+            },
+            [](void *, const uint8_t *bytes, uint32_t length) { return sam_set_feature(&gCover->controller, 3, bytes, length); }, nullptr};
+        if (void *pad = surface_trackpad_open(&io, descriptor, length)) return pad;
+    }
     return surface_hid_publish(instance == 1 ? "Surface Keyboard" : instance == 3 ? "Surface Touchpad" : "Surface Cover", vendor, product,
                                0x20000000u | instance << 4, descriptor, length, usb_hid_input_length(descriptor, length), coverOutput, gCover);
 }
 void coverInput(void *, void *client, const uint8_t *bytes, uint32_t length)
 {
     static uint32_t told;
-    const bool taken = surface_hid_report(client, bytes, length);
+    const bool pad = surface_trackpad_is(client);
+    if (pad) surface_trackpad_input(bytes, length, microseconds());
+    else surface_trackpad_key(microseconds());
+    const bool taken = pad || surface_hid_report(client, bytes, length);
     if (told < 6) {                                         // by length only: a report's bytes can be keystrokes
         ++told;
         IOLog("Surface cover: report %u, %u bytes, taken=%u\n", told, length, unsigned(taken));
@@ -187,6 +200,7 @@ void coverDetach(void *, void *client)
     IOLockLock(gCover->lock);
     if (gCover->output.client == client) gCover->output.client = nullptr;
     IOLockUnlock(gCover->lock);
+    if (surface_trackpad_is(client)) { surface_trackpad_close(); return; }
     surface_hid_withdraw(client);
 }
 void coverLog(void *, const char *what, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { IOLog("Surface cover: %s: %x %x %x %x\n", what, a, b, c, d); }
@@ -250,8 +264,9 @@ void coverThread(void *, wait_result_t)
             gCover->output.client = nullptr;
         }
         IOLockUnlock(gCover->lock);
+        const bool busy = surface_trackpad_tick(microseconds());
         if (next.client) (void)sam_set_report(&gCover->controller, next.client, 2, next.bytes, next.length);
-        else pause(us);
+        else pause(busy ? 500 : us);
     }
     gCoverState = -7;
     IOLog("Surface cover: register fault at %x, given up\n", gCover->uart.faultAt);
@@ -463,7 +478,7 @@ void bluetoothThread(void *, wait_result_t)
 
 void begin(const char *argument, void (*body)(void *, wait_result_t), volatile int &state)
 {
-    if (surfaceSwitch(argument, argument[0] == 't') != 1) return;     // touch has shown that it works: on unless switched off
+    if (surfaceSwitch(argument, argument[0] != 'b') != 1) return;     // touch and cover have shown that they work: on unless switched off
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else state = -1;
@@ -485,6 +500,7 @@ extern "C" void surface_input_report(void)
         IOLog("Surface cover: state=%d cover=%u reports=%llu/%llu frames=%llu broken=%llu repeated=%llu resent=%llu line errors=%llu\n", gCoverState, s.cover,
               s.device[0].reports, s.device[1].reports, s.count.frames, s.count.bad, s.count.repeated, s.count.resent, gCover->line.errors);
         const sam_battery &b = s.battery;
+        surface_trackpad_report();
         if (b.fresh) IOLog("Surface battery: state=%x rate=%u remaining=%u of %u (new %u) mV=%u\n", b.state, b.rate, b.remaining, b.full, b.design, b.voltage);
     }
     if (gTouchState && gTouch) {

@@ -5,7 +5,7 @@
 /* A message: AA 55, a frame {type, length (2), sequence}, the frame's CRC, the payload, the payload's CRC. */
 enum { DATA_SEQ = 0x80, DATA_NSQ = 0x00, ACK = 0x40, NAK = 0x04, COMMAND = 0x80, OVERHEAD = 10, HEAD = 8 };
 enum { TC_SAM = 0x01, TC_BAT = 0x02, TC_KIP = 0x0e, TC_HID = 0x15, TC_REG = 0x21, SAM_TARGET = 1, KIP_TARGET = 2, EVENTS = 38 };
-enum { HID_INPUT = 0, HID_OUTPUT = 1, HID_SET_FEATURE = 3, HID_DESCRIPTOR = 4, KIP_CONNECTION = 0x2c };
+enum { HID_INPUT = 0, HID_OUTPUT = 1, HID_GET_FEATURE = 2, HID_SET_FEATURE = 3, HID_DESCRIPTOR = 4, KIP_CONNECTION = 0x2c };
 
 static uint16_t le16(const uint8_t *b) { return (uint16_t)(b[0] | b[1] << 8); }
 static uint32_t le32(const uint8_t *b) { return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
@@ -369,4 +369,14 @@ int sam_set_report(struct sam *s, void *client, uint32_t type, const uint8_t *by
         if (client && s->device[n].client == client)
             return sam_command(s, TC_HID, s->device[n].target, s->device[n].instance, type == 3 ? HID_SET_FEATURE : HID_OUTPUT, bytes, length, NULL, 0);
     return SAM_REFUSED;
+}
+
+int sam_get_feature(struct sam *s, uint32_t instance, uint8_t id, uint8_t *bytes, uint32_t room)
+{
+    return sam_command(s, TC_HID, KIP_TARGET, (uint8_t)instance, HID_GET_FEATURE, &id, 1, bytes, room);
+}
+
+int sam_set_feature(struct sam *s, uint32_t instance, const uint8_t *bytes, uint32_t length)
+{
+    return sam_command(s, TC_HID, KIP_TARGET, (uint8_t)instance, HID_SET_FEATURE, bytes, length, NULL, 0);
 }

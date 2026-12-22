@@ -1,0 +1,16 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 9361604..2f807a9 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6194,7 +6194,10 @@ static void fillBaseLimits(id device);
+ - (void)initGPUFamilySupport {}
+ - (void)initWorkarounds {}
+ - (NSString *)productName {return gName;}
+-- (NSString *)vendorName {char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);return [NSString stringWithUTF8String:name];}
++/* Apple's OpenGL on Metal (AppleMetalOpenGLRenderer, GLDDeviceRec::initWithDisplayMask) looks for a vendor it knows in this name and ends the process
++ * when there is none: Safari at its start, through CGLQueryRendererInfo. With NVIDIA in it, it takes its general table. Found by NativeMetal
++ * (UniXNU), which names itself so. The name people see is productName. */
++- (NSString *)vendorName {char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);return [NSString stringWithFormat:@"%s (NVIDIA-compat)",name];}
+ - (MTLSize)maxThreadsPerThreadgroup {
+  uint64_t s[3]={};if(!nmb_device_max_threads_per_threadgroup(gDevice,s))NBLOG(@"native-metal: maxThreadsPerThreadgroup: %@",lastError());
+  return MTLSizeMake(s[0],s[1],s[2]);

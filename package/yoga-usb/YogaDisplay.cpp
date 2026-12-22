@@ -56,6 +56,7 @@ extern void yoga_software_aes_probe(void);
 extern void yoga_ethernet_probe(void);
 extern void surface_usb_input_probe(void);
 extern void surface_input_probe(void);
+extern void surface_clock_probe(void);
 extern void surface_perf_probe(void);
 extern void surface_probe_probe(void);
 extern void surface_wifi_probe(void);
@@ -158,6 +159,7 @@ void native_legacy_display_late_probe(void) {
     yoga_software_aes_probe();
     yoga_ethernet_probe();
     surface_usb_input_probe();
+    surface_clock_probe();
     surface_input_probe();
     surface_perf_probe();
     surface_probe_probe();

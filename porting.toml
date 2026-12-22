@@ -78,7 +78,7 @@ evidence = [
 id = "firmware"
 status = "device-verified"
 components = ["DarwinBoot"]
-paths = ["proprietary-files.txt", "dts/**", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py"]
+paths = ["proprietary-files.txt", "dts/**", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "package/yoga-usb/SurfaceClock.cpp", "tests/firmware-clock.py"]
 inputs = [
   "Stock Surface UEFI 10.5150.155 (2026-11-05) with GOP and an external USB ESP. Secure Boot is enabled and the Windows volume is BitLocker-protected.",
 ]
@@ -89,6 +89,7 @@ procedure = [
   "Build DarwinBoot.efi with tools/patch-darwinboot-el2.py and boot the plain Stage 1 ESP with Secure Boot off.",
 ]
 findings = [
+  "The calendar starts in 1970 on this device: no driver for the clock chip. Round 41, not yet built: DarwinBoot asks the firmware for the time and appends rtc=SECONDS (the time at counter 0) to the kernel's line; SurfaceClock.cpp sets the calendar from it when it is older than 2026. The chip is not written. If Windows left local time in it, the clock is off by the time zone until the network's time comes. Host test tests/firmware-clock.py.",
   "tools/pack-stage1-esp.py: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",
   "tools/pack-stage1-esp.py: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
@@ -218,6 +219,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "package/yoga-usb/YogaDisplay.cpp: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry all: the owner switched resolutions in System Settings while running; both ways of showing them work.",
   "Owner, 2026-12-22, round 38 bundle (drivers afc5c7f), entry gputest: the desktop comes up.",
   "Round 39, branch drivers, not yet built or run (2026-12-22): the menu bar was never missing. The owner reports it as shifted down, and the photo of boot 33 shows it: as tall as a MacBook Pro's camera housing, with the black pill in the middle. The OS profile's Mac17,11 description says so (partially-occluded-display in /product). YogaDisplay.cpp takes that property out before user space starts; surface-notch=1 (entry notch) keeps it, surface-notch=2 (entry flatbar) also takes out artwork-device-subtype. That this property is what decides is inferred from its name and place, not read anywhere. MobileGestalt caches its answers on the Data volume by build and platform UUID, so the first boot may still show the old ones until that file is deleted. No Apple binary is changed; the way of Snapdragon-Hackintosh (patching MenuBarAgent) is not taken.",
@@ -267,6 +269,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/snap-touchpad/LICENSE: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry ufs: the internal storage can be read. 124966912 blocks of 4096 (511 GB), partition table with four entries, 64 MiB at 1971 MB/s, no error. Nothing was written.",
   "package/yoga-usb/YogaDisplay.cpp: changed in round 39 for the menu bar's height (see display). Nothing else specific to this area changed.",
   "Round 38, branch drivers, not yet built or run (2026-12-22): read-only test of the internal storage, surface-ufs=1, menu entry ufs, not part of the entry all. It uses the UFS host controller only if the firmware left it running, replaces its command list, and reads capacity, the partition table and 64 MiB for speed. surface_ufs.c refuses every SCSI command but test ready, sense, inquiry, capacity, read(10) and report units before it reaches the controller (tests/surface-ufs.c tries all 256), and writes only the list base, run and doorbell registers. No macOS disk is published; no names, serial numbers or contents are logged. The owner asked for this step on 2026-12-22.",
@@ -332,7 +335,7 @@ evidence = [
 id = "gpu"
 status = "planned"
 components = ["Adreno740", "AdrenoMetal", "ArmSmmu4K", "AdrenoPM4", "AdrenoFirmware", "Sm8550Platform"]
-paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/SurfaceGpuGmu.h", "package/yoga-usb/SurfaceGpuX2Tables.h", "patches/adreno740/0001-gen8-backend.patch", "patches/adreno-metal/0001-surface-port.patch", "patches/mesa-surface/x2-45.patch", "tools/build-surface-gpu-addon-ci.py", "tools/gen-surface-gpu-x2-tables.py", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*", "patches/adreno740/0002-import-maintenance-switch.patch", "patches/adreno740/0003-submit-phase-timing.patch"]
+paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/SurfaceGpuGmu.h", "package/yoga-usb/SurfaceGpuX2Tables.h", "patches/adreno740/0001-gen8-backend.patch", "patches/adreno-metal/**", "patches/adreno-metal/0001-surface-port.patch", "patches/mesa-surface/x2-45.patch", "tools/build-surface-gpu-addon-ci.py", "tools/gen-surface-gpu-x2-tables.py", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*", "patches/adreno740/0002-import-maintenance-switch.patch", "patches/adreno740/0003-submit-phase-timing.patch"]
 inputs = [
   "Adreno X2-45 (ACPI QCOM0FF5).",
 ]
@@ -343,6 +346,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Device, round 40 (2026-12-22): Safari ends at its start in GLDDeviceRec::initWithDisplayMask (MTLReleaseAssertionFailure) below CGLQueryRendererInfo: Apple's OpenGL on Metal knows no vendor in the device's vendorName. patches/adreno-metal/0002 adds NVIDIA-compat to it, as UniXNU's NativeMetal does for the same system. Not yet built.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry gputest: the hang made on purpose was seen after 2.5 s and the GPU went on 10 ms later (restarts=1, fence 9 of 9).",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
@@ -510,7 +514,7 @@ evidence = [
 id = "input"
 status = "planned"
 components = []
-paths = ["package/*Input*", "tests/usb-hid.c", "tests/usb-hid.sh", "package/snap-i2c/**", "package/yoga-usb/surface_geni.*", "package/yoga-usb/surface_sam.*", "package/yoga-usb/surface_touch.*", "tests/surface-sam.c", "tests/surface-touch.c"]
+paths = ["package/*Input*", "tests/usb-hid.c", "tests/usb-hid.sh", "package/snap-i2c/**", "package/yoga-usb/surface_geni.*", "package/yoga-usb/surface_sam.*", "package/yoga-usb/surface_touch.*", "package/snap-touchpad/**", "package/yoga-usb/SurfaceTrackpad.cpp", "tests/surface-trackpad.*", "tests/surface-sam.c", "tests/surface-touch.c"]
 inputs = [
   "Type cover and Surface controller through the Surface Aggregator Module on a UART (ACPI SSH on UR23). Touchscreen HID over I2C (ACPI ITCH on I2C9).",
 ]
@@ -521,6 +525,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 40 on the device (owner, 2026-12-22): the cover's keyboard types and its touchpad moves and clicks; no scrolling and no Trackpad pane, as the pad was shown as the mouse it plays. Round 41, not yet built: SurfaceTrackpad.cpp switches it to Precision Touchpad reports (package/snap-touchpad, Snapintosh's MIT code as changed by Snapdragon-Hackintosh) and shows them as an Apple multitouch device (05ac:0002, which the personality Trackpad HID Bridge - MT of AppleTopCaseHIDEventDriver takes; that kext and AppleMultitouchDriver are among the pinned prelink roots). A plain mouse with a wheel is fed from the same fingers until WindowServer reads the frames, and if it never does. surface-trackpad=0 is the old way (menu entry mousepad), 2 the mouse with the wheel only. The cover's driver is on by default now. Host test tests/surface-trackpad.sh.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry all: the touchscreen works (owner). The keyboard cover, its touchpad and the battery did not: 54 bytes sent and 30 received in each of five tries, no line error, no frame. Round 40, branch drivers, not yet built or run (2026-12-22): the cause: surface_geni.c set the FIFO packing for I2C (0x7f8fe, highest bit first) where a serial line wants 0x4380e, the value the firmware had left and the log shows. The 30 bytes were three refusals of mirrored messages. tests/surface-sam.c reads the packing registers now and fails with the old values. The touchscreen is on without a switch; surface-touch=0 turns it off.",
   "package/yoga-usb/SurfaceInput.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): touchscreen. HID over I2C at 0x00a80000, address 0x41 or 0x16, polled (package/snap-i2c, copied from Snapintosh's SnapI2CHID, MIT, its LICENSE beside it). Its supply and reset pins 49, 38 and 48 are raised in the order of the ACPI power table LIXC. macOS on the Mac has no touchscreen input, so surface_touch.c turns the first contact into an absolute pointer: tap, drag, two fingers scroll, a long press is the right button. The direction of the axes is not known; surface-touch-map corrects it without a rebuild. Switch surface-touch=1, menu entry touch. Host test tests/surface-touch.c.",
@@ -595,6 +600,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 40 on the device (2026-12-22), entry modem: no en1 after five minutes (en0 is the port's own interface); the log is to say how far the modem came.",
   "Host tests, PASS 2026-12-22 under address and undefined-behaviour checks: tests/surface-mhi.c (simulated modem, 4000 transfers, full rings, crash), surface-mbim.c (looking only, connecting, roaming, refusals, no SIM, PIN, lost session, 600000 broken messages), surface-lan.c (every last octet, DHCP, ARP, 500000 broken packets), surface-pcie.c (both ports, a fault at each read). Not known until it runs: whether the firmware leaves this port's lanes set up and the modem powered, and whether the operator or Microsoft wants an unlock step first.",
   "Round 40, branch drivers, not yet built or run (2026-12-22): what it may do: surface-5g=1 link and identity, 2 asks for SIM, registration and signal, 3 connects in the home network only, 4 when roaming, too. Every entry says which. It never sends a PIN, never asks for device or subscriber numbers, and logs no number, name or address. Refused connections back off to one round in five minutes.",
   "Round 40, branch drivers, not yet built or run (2026-12-22): surface_mhi.c is the MHI host (contexts, six event rings, channels 12/13 and 100/101 as in Linux's entry for 17cb:0308), surface_mbim.c the MBIM 1.0 control protocol and the NTB-16 packet blocks, surface_lan.c an Ethernet side with ARP, IPv6 neighbours and a DHCP server, so that macOS configures the interface by itself. The interface is a second instance of YogaEthernet. The six virtual calls into IONetworkingFamily were compared with the collection's fixture: slot and signature agree. Polled, always awake.",
@@ -656,6 +662,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 40 on the device (owner, 2026-12-22): the menu bar shows the battery's level (100 %) and that it is being charged.",
   "Owner, 2026-12-22, round 38 bundle (drivers afc5c7f), entry gputest: shutting down from the Apple menu switches the machine off by itself. Boot 34's hang at the last step did not come back. Restarting from the menu is not tried yet.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): battery. Capacity, voltage, rate, cycles and external power come from the Surface controller every 30 s and are published as an IOPMPowerSource (SurfaceBattery.cpp; the keys are those of UniXNU-sheng's ShengBattery.cpp), which powerd and the menu bar read. Part of surface-cover=1. Charging stays with the controller's firmware.",
@@ -703,6 +710,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tools/patch-darwinboot-el2.py: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceProbe.cpp: changed in round 40 (see cellular, input and network). Nothing else specific to this area changed.",
   "2026-12-22, owner's Mac: --dump-log X.zip ended with 'Invalid argument'. The tool read 8 bytes of a raw disk, and macOS reads those in whole sectors only; Linux files do not mind, so the test had passed. read_at widens every read to sectors now and tests/boot-logs.py refuses anything else. The logs on the disk were not affected.",
   "Round 38, branch drivers, not yet built or run (2026-12-22): a log for each boot. YogaBootLog.cpp takes surface-logs=<sector>,<count>,<identity> and uses the region after the newest of 64 on partition 4 (SurfaceLogArchive.h); --update-loader keeps them, --dump-log X.zip writes all as text with the entry's name, --clear-logs drops them. Kernels of older bundles get the old arguments and the single region. Host test tests/boot-logs.py on a sparse 500 GB image.",
@@ -755,6 +763,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "boot-menu.toml: changed in round 40 (see cellular, input and network). Nothing else specific to this area changed.",
   "2026-12-22, owner's Mac: --dump-log X.zip ended with 'Invalid argument'. The tool read 8 bytes of a raw disk, and macOS reads those in whole sectors only; Linux files do not mind, so the test had passed. read_at widens every read to sectors now and tests/boot-logs.py refuses anything else. The logs on the disk were not affected.",
   "boot-menu.toml: changed in round 39 for the menu bar's height (see display). Nothing else specific to this area changed.",

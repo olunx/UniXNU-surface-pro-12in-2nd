@@ -18,6 +18,44 @@ VOID EFIAPI DarwinEnter (UINT64 Args, UINT64 Entry, UINT64 Memory, UINT64 Size,
                          UINT64 VideoBase, UINT64 VideoBytes, UINT64 Yellow, UINT64 RowBytes, UINT64 ApssArmed);"""
 
 READ_FILE_DECL = "STATIC\nEFI_STATUS\nReadFile ("
+# The kernel has no driver for this machine's clock chip. The firmware's time goes to it as rtc=SECONDS, the time (1970 = 0) at which the
+# processor's counter stood at 0, if the line has room for it; SurfaceClock.cpp sets the calendar from it.
+CLOCK = r"""// 0: the firmware has no clock, or one that nobody has set.
+STATIC
+UINT64
+SurfaceClock (VOID)
+{
+  EFI_TIME  Time;
+  INT64     Year, Era, Day, Seconds;
+
+  if (EFI_ERROR (gST->RuntimeServices->GetTime (&Time, NULL)) || (Time.Year < 2026) || (Time.Year > 2099) ||
+      (Time.Month < 1) || (Time.Month > 12) || (Time.Day < 1) || (Time.Day > 31)) {
+    return 0;
+  }
+  // Days since 1970 of a date, years counted from March.
+  Year    = (INT64)Time.Year - ((Time.Month <= 2) ? 1 : 0);
+  Era     = Year / 400;
+  Day     = (153 * ((INT64)Time.Month + ((Time.Month > 2) ? -3 : 9)) + 2) / 5 + Time.Day - 1;
+  Day    += (Year - Era * 400) * 365 + (Year - Era * 400) / 4 - (Year - Era * 400) / 100 + Era * 146097 - 719468;
+  Seconds = Day * 86400 + (INT64)Time.Hour * 3600 + Time.Minute * 60 + Time.Second;
+  // 2047: local time of an unnamed zone, as Windows keeps it. Taken as it is; the network's time puts it right.
+  if (Time.TimeZone != 2047) { Seconds += (INT64)Time.TimeZone * 60; }
+  return (UINT64)Seconds - READ_SYSREG (cntpct_el0) / READ_SYSREG (cntfrq_el0);
+}
+
+STATIC
+VOID
+SurfaceAddClock (CHAR8 *Line, UINTN Size)
+{
+  UINT64  Zero   = SurfaceClock ();
+  UINTN   Length = AsciiStrLen (Line);
+
+  if ((Zero != 0) && (Length + 16 <= Size)) { AsciiSPrint (Line + Length, Size - Length, " rtc=%Lu", Zero); }
+}
+
+"""
+CLOCK_OLD = "  CopyMem (Args->CommandLine, CommandLine, sizeof (CommandLine));"
+CLOCK_NEW = "  SurfaceAddClock (CommandLine, sizeof (CommandLine));\n" + CLOCK_OLD
 BOOT_LOG = r"""// Append to the volume that supplied the selected boot entry, while Boot Services are active.
 STATIC
 EFI_STATUS
@@ -702,7 +740,8 @@ def main():
     for old, new in (
         (ENTER_DECL, ENTER_DECL_YOGA),
         (DARWINBOOT_C_OLD, DARWINBOOT_C_NEW),
-        (READ_FILE_DECL, BOOT_LOG + READ_FILE_DECL),
+        (READ_FILE_DECL, BOOT_LOG + CLOCK + READ_FILE_DECL),
+        (CLOCK_OLD, CLOCK_NEW),
         ('ReadFile (Root, TreePath, SIZE_128MB, &Policies, &PolicySize)',
          'ReadFile (Root, TreePath, 144 * SIZE_1MB, &Policies, &PolicySize)'),
         (BOOT_ARGS_END, WATCHDOG_TEST),

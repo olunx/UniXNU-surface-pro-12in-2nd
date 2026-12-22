@@ -8,37 +8,39 @@
 
 timeout = 8
 
-# Branch "drivers", round 40 (2026-12-22). The main entry has what has shown on the device that it works: desktop, touchscreen, saved data. What is new is
+# Branch "drivers", round 41 (2026-12-22). The main entry has what has shown on the device that it works: desktop, touchscreen, keyboard cover, battery,
+# saved data; and, new, the touchpad as one of Apple's with scrolling and gestures, and the time of day from the firmware. What is new is
 # in entry 2 all at once, and by itself in the ones after it, so that one that stops the system says which it was. The entries after 9 have no
 # number key: up/down and Enter, or tools/make-surface-usb-disk.py --update-loader --entry ID.
 
-# Keyboard cover with its touchpad and the battery, both wireless chips started, the modem asked for its state. Nothing connects.
+# Both wireless chips started, the modem asked for its state. Nothing connects.
 [[variant]]
 id = "all"
-title = "2  Everything new: keyboard cover, battery, Wi-Fi, Bluetooth, 5G (look)"
-add = ["surface-on=touch,cover,wifi:3,bt,5g:2,probe"]
+title = "2  Everything new: Wi-Fi, Bluetooth, 5G (look)"
+add = ["surface-on=wifi:3,bt,5g:2,probe"]
 
 # A data connection as an Ethernet interface. It uses the SIM's data plan. In the home network only; "modemroam" is for the others.
 [[variant]]
 id = "modem"
 title = "3  5G data connection (uses your data plan, not when roaming)"
-add = ["surface-on=touch,cover,5g:3"]
+add = ["surface-on=5g:3"]
 
+# The touchpad as in round 40: it plays a mouse, moves and clicks, no scrolling. For the case that the new way stops it or the system.
 [[variant]]
-id = "cover"
-title = "4  Keyboard cover, touchpad and battery only"
-add = ["surface-on=touch,cover"]
+id = "mousepad"
+title = "4  Touchpad as a plain mouse (as before)"
+add = ["surface-trackpad=0"]
 
 [[variant]]
 id = "modemlook"
 title = "5  5G modem only: SIM and signal, no connection"
-add = ["surface-on=touch,5g:2"]
+add = ["surface-on=5g:2"]
 
 # The wireless card: both halves get their firmware and are started; Bluetooth counts what advertises nearby. No network and no Bluetooth in macOS yet.
 [[variant]]
 id = "wifi"
 title = "6  Wireless card only: start its firmware, no network yet"
-add = ["surface-on=touch,wifi:3,bt"]
+add = ["surface-on=wifi:3,bt"]
 
 # 572 MHz. Boot 31 hung with it, but with the 14 GiB window, which fails by itself at times: to be tried with 6 GiB, now that the GPU
 # comes back after a hang (round 38's test).
@@ -104,7 +106,7 @@ add = ["surface-fb-scale=0"]
 [[variant]]
 id = "ufs"
 title = "-  Internal storage: read-only test"
-add = ["surface-on=touch,ufs"]
+add = ["surface-on=ufs"]
 
 # The GPU is hung on purpose once, before any program uses it, to see it come back. It did on 2026-12-22.
 [[variant]]
@@ -115,7 +117,13 @@ add = ["surface-gpu-hang-test=1"]
 [[variant]]
 id = "modemroam"
 title = "-  5G data connection, when roaming, too (can cost a lot)"
-add = ["surface-on=touch,cover,5g:4"]
+add = ["surface-on=5g:4"]
+
+# Without the keyboard cover's driver and the battery, should they keep the system from starting.
+[[variant]]
+id = "nocover"
+title = "-  No keyboard cover, no battery"
+add = ["surface-cover=0"]
 
 # Without the touchscreen's driver, should it keep the system from starting.
 [[variant]]

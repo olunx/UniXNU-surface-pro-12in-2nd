@@ -7,6 +7,7 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include "SurfaceInput.h"
 #include "SurfaceUsb3.h"
+#include "../snap-touchpad/hid-mt2.h"
 #include "usb_hid.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOCommandGate.h>
@@ -59,6 +60,8 @@ class SurfaceUsbHid : public IOHIDDevice {
     uint32_t descriptorLength = 0, longest = 0, vendor = 0, product = 0, location = 0;
     char name[48] = {};
     bool gateAdded = false, stopping = false, reporting = false;
+    hid_mt2 *apple = nullptr;                            // a touchpad shown as one of Apple's own (surface_trackpad_publish)
+    uint8_t query = 0;
     surface_hid_output_t output = nullptr;               // where output reports go; none: to the USB controller's thread
     void *outputContext = nullptr;
 
@@ -108,13 +111,22 @@ public:
         strlcpy(name, title, sizeof(name));
         return longest != 0;
     }
+    bool describe(const hid_mt2 *geometry, uint32_t place)
+    {
+        uint32_t length = 0;
+        const uint8_t *bytes = hid_mt2_report_descriptor(&length);
+        apple = static_cast<hid_mt2 *>(IOMalloc(sizeof(hid_mt2)));
+        if (!apple) return false;
+        *apple = *geometry;
+        return describe("Surface Touchpad", HID_MT2_VENDOR, HID_MT2_PRODUCT, place, bytes, length, HID_MT2_MAX_REPORT, nullptr, nullptr);
+    }
     IOReturn submit(const uint8_t *bytes, uint32_t length)
     {
         return gate ? gate->runAction(&SurfaceUsbHid::submitAction, const_cast<uint8_t *>(bytes),
                                       reinterpret_cast<void *>(uintptr_t(length))) : kIOReturnNotReady;
     }
     IOWorkLoop *getWorkLoop() const override { return inputLoop; }
-    OSString *newTransportString() const override { return OSString::withCString("USB"); }
+    OSString *newTransportString() const override { return OSString::withCString(apple ? "I2C" : "USB"); }
     OSString *newProductString() const override { return OSString::withCString(name); }
     OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(vendor, 32); }
     OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(product, 32); }
@@ -125,10 +137,28 @@ public:
         *out = IOBufferMemoryDescriptor::withBytes(descriptor, descriptorLength, kIODirectionNone);
         return *out ? kIOReturnSuccess : kIOReturnNoMemory;
     }
-    IOReturn getReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits) override { return kIOReturnUnsupported; }
+    // Only the questions of Apple's touchpad driver are answered, from memory, with the buffer's length set to the answer's: it reads that back.
+    IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override
+    {
+        if (!apple || !report || type != kIOHIDReportTypeFeature) return kIOReturnUnsupported;
+        uint8_t bytes[HID_MT2_MAX_FEATURE];
+        const uint32_t length = hid_mt2_feature(apple, static_cast<uint8_t>(options), __atomic_load_n(&query, __ATOMIC_RELAXED), bytes, sizeof(bytes));
+        if (!length) return kIOReturnUnsupported;
+        if (auto *buffer = OSDynamicCast(IOBufferMemoryDescriptor, report)) {
+            if (length > buffer->getCapacity()) return kIOReturnNoSpace;
+            buffer->setLength(length);
+        } else if (length > report->getLength()) return kIOReturnNoSpace;
+        return report->writeBytes(0, bytes, length) == length ? kIOReturnSuccess : kIOReturnNoSpace;
+    }
     IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override
     {
         const IOByteCount length = report ? report->getLength() : 0;
+        if (apple) {                                     // it is no Apple sensor: accepted and left alone, but for the question before a getReport
+            uint8_t bytes[2] = {};
+            if (type == kIOHIDReportTypeFeature && (options & 0xff) == 1 && length >= 2 && report->readBytes(0, bytes, 2) == 2)
+                __atomic_store_n(&query, bytes[0] == 1 ? bytes[1] : bytes[0], __ATOMIC_RELAXED);
+            return kIOReturnSuccess;
+        }
         if (outputContext || output) {
             uint8_t bytes[32];
             if (!output || type != kIOHIDReportTypeOutput || !length || length > sizeof(bytes)) return kIOReturnUnsupported;
@@ -152,6 +182,11 @@ public:
         if (!gate || inputLoop->addEventSource(gate) != kIOReturnSuccess) return false;
         gateAdded = true;
         inputReport = IOBufferMemoryDescriptor::withCapacity(longest, kIODirectionNone);
+        if (apple) {
+            setProperty("VersionNumber", HID_MT2_VERSION, 32);
+            setProperty("ReportInterval", 8000, 32);
+            return inputReport && setProperty("Built-In", true) && IOHIDDevice::start(provider);
+        }
         // The generic HID event personality, as for any USB mouse or keyboard.
         return inputReport && setProperty("HIDDefaultBehavior", true) && IOHIDDevice::start(provider);
     }
@@ -171,6 +206,8 @@ public:
         OSSafeReleaseNULL(inputLoop);
         if (descriptor) IOFree(descriptor, descriptorLength);
         descriptor = nullptr;
+        if (apple) IOFree(apple, sizeof(hid_mt2));
+        apple = nullptr;
         IOHIDDevice::free();
     }
 };
@@ -334,15 +371,14 @@ void worker(void *, wait_result_t)
 
 }  // namespace
 
-extern "C" void *surface_hid_publish(const char *name, uint32_t vendor, uint32_t product, uint32_t location, const uint8_t *descriptor,
-                                      uint32_t length, uint32_t longest, surface_hid_output_t output, void *context)
+template <typename Describe> static void *publish(const char *name, uint32_t vendor, uint32_t product, Describe describe)
 {
     if (!registerClass()) return nullptr;
     OSDictionary *match = IOService::serviceMatching("IOHIDResource");
     IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
     SurfaceUsbHid *device = resource ? new SurfaceUsbHid : nullptr;
     bool attached = false, started = false;
-    if (device && device->init() && device->describe(name, vendor, product, location, descriptor, length, longest, output, context)) {
+    if (device && device->init() && describe(device)) {
         attached = device->attach(resource);
         started = attached && device->start(resource);
     }
@@ -355,6 +391,42 @@ extern "C" void *surface_hid_publish(const char *name, uint32_t vendor, uint32_t
     OSSafeReleaseNULL(resource);
     OSSafeReleaseNULL(match);
     return device;
+}
+
+extern "C" void *surface_hid_publish(const char *name, uint32_t vendor, uint32_t product, uint32_t location, const uint8_t *descriptor,
+                                      uint32_t length, uint32_t longest, surface_hid_output_t output, void *context)
+{
+    return publish(name, vendor, product, [&](SurfaceUsbHid *d) { return d->describe(name, vendor, product, location, descriptor, length, longest, output, context); });
+}
+
+extern "C" void *surface_trackpad_publish(const hid_mt2 *geometry, uint32_t location)
+{
+    return publish("Surface Touchpad, as Apple's", HID_MT2_VENDOR, HID_MT2_PRODUCT, [&](SurfaceUsbHid *d) { return d->describe(geometry, location); });
+}
+
+// What the system has built on the device, by class name (the classes are Apple's, not linked): after Snapdragon-Hackintosh's
+// SnapI2CHID/multitouch.cpp (MIT). Bits: 1 an interface, 2 Apple's touchpad driver, 4 another driver, 8 its device, 16 somebody reads the touches.
+static void above(IORegistryEntry *entry, unsigned depth, uint32_t &bits)
+{
+    OSIterator *children = entry->getChildIterator(gIOServicePlane);
+    if (!children) return;
+    while (OSObject *o = children->getNextObject()) {
+        IORegistryEntry *child = OSDynamicCast(IORegistryEntry, o);
+        if (!child) continue;
+        const char *name = child->getMetaClass()->getClassName();
+        if (!depth) bits |= 1;
+        else if (depth == 1) bits |= strncmp(name, "AppleMultitouch", 15) ? 4 : 2;
+        else if (!strcmp(name, "AppleMultitouchDevice")) bits |= 8;
+        else if (!strcmp(name, "AppleMultitouchDeviceUserClient")) bits |= 16;
+        if (depth < 3) above(child, depth + 1, bits);
+    }
+    children->release();
+}
+extern "C" uint32_t surface_trackpad_stack(void *client)
+{
+    uint32_t bits = 0;
+    above(static_cast<SurfaceUsbHid *>(client), 0, bits);
+    return bits;
 }
 
 extern "C" bool surface_hid_report(void *client, const uint8_t *bytes, uint32_t length)

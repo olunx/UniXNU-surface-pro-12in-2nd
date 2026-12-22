@@ -63,6 +63,9 @@ int sam_open(struct sam *s);
 uint32_t sam_run(struct sam *s);
 /* An output (type 2) or feature (type 3) report of one device, its identifier first. On the servicing thread only. */
 int sam_set_report(struct sam *s, void *client, uint32_t type, const uint8_t *bytes, uint32_t length);
+/* The same for a device of the cover by its instance, which `attach` may already use: a feature report read (its length, or an error) and written. */
+int sam_get_feature(struct sam *s, uint32_t instance, uint8_t id, uint8_t *bytes, uint32_t room);
+int sam_set_feature(struct sam *s, uint32_t instance, const uint8_t *bytes, uint32_t length);
 
 #ifdef __cplusplus
 }
