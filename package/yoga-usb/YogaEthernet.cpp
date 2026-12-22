@@ -68,6 +68,7 @@ public:
     static int queue(mbuf_t packet);
     void give(const uint8_t header[14], const uint8_t *packet, uint32_t bytes);
     void flush() { if (interface) interface->flushInputQueue(); }
+    int unit() { ifnet_t ifp = interface ? interface->getIfnet() : nullptr; return ifp ? static_cast<int>(ifnet_unit(ifp)) : -1; }
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
     // Avoid waiting for IOBSD while attached to IOResources (prevents boot deadlock).
@@ -114,7 +115,11 @@ bool YogaEthernet::start(IOService *provider)
     OSSafeReleaseNULL(auto1g);
     OSSafeReleaseNULL(media);
     if (!ok || !medium || !setSelectedMedium(medium)) return false;
-    setProperty("IOBuiltin", !cellular);
+    // The modem's interface was not built-in until round 45, to keep it from being taken for the machine's first interface. In boot 15 of
+    // 2026-12-22 the modem connected and this interface was published, but the system gave it no name (no en1; out=0 for minutes),
+    // while the built-in one of this same class was named within seconds in every boot. The modem is soldered to the board: built-in is
+    // also what it is. surface-cellbuiltin=0: as before.
+    setProperty("IOBuiltin", !cellular || surfaceSwitch("cellbuiltin", 1) == 1);
     if (!attachInterface(reinterpret_cast<IONetworkInterface **>(&interface), true)) return false;
     return true;
 }
@@ -248,6 +253,13 @@ extern "C" int surface_cellular_attach(uint8_t mac[6])
     }
     OSSafeReleaseNULL(controller);
     return failed;
+}
+
+// The number in the name the system gave the modem's interface (1 for en1), -1 while it has none, -2 without an interface.
+extern "C" int surface_cellular_unit(void)
+{
+    YogaEthernet *c = gCellular;
+    return c ? c->unit() : -2;
 }
 
 extern "C" void surface_cellular_link(int up)

@@ -39,9 +39,12 @@ extern "C" {
 extern int armcpu_sleep_register(const struct armcpu_sleep_board *board);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 extern volatile int32_t armcpu_sleep_last_cpu_off_rc;
+extern volatile uint32_t armcpu_quiesce_calls, armcpu_halt_calls;   // ArmCpu.cpp: cores the kernel asked to stop, cores that got as far as stopping
+extern boolean_t ml_is_quiescing(void);
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern volatile uint64_t surface_slept_ticks;               // YogaUsbTransport.cpp: left out of the disk driver's time
 void surface_sleep_probe(void);
+void surface_sleep_report(void);
 }
 
 namespace {
@@ -77,7 +80,8 @@ volatile uint32_t gReason, gLast;                           // what asks for the
 bool gCoverClosed, gTouchReady, gKeyUp, gLightOff;          // as the wait began, or since
 uint32_t gLightWas;
 uint64_t gBegan;
-volatile uint32_t gSleeping, gSleeps;
+volatile uint32_t gSleeping, gSleeps, gHaltsBefore, gQuiescesBefore;
+volatile uint64_t gAsked;
 uint64_t gWoke;                                             // ms
 
 uint64_t ticks() { uint64_t t = 0; __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(t)); return t; }
@@ -178,6 +182,9 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
     switch (message) {
     case kIOMessageSystemWillSleep:
         gSleeping = 1;
+        gAsked = milliseconds();
+        gHaltsBefore = armcpu_halt_calls;
+        gQuiescesBefore = armcpu_quiesce_calls;
         before = gSleeps;
         gLast = Nothing;
         IOLog("Surface sleep: going to sleep, cover %s, touch pin %s\n", high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
@@ -249,6 +256,22 @@ void body(void *, wait_result_t)
     }
 }
 }  // namespace
+
+// Called with the other status lines, every few seconds (YogaUsbTransport.cpp). Says nothing unless a sleep was announced and has neither
+// happened nor been called off after ten seconds: boot 13 of 2026-12-22 stayed in the kernel's IOCPUSleepKernel for half a minute with
+// the screen off, until the owner cut the power, and nothing in the log said how far it had got. Stopped cores are counted by the CPU
+// driver: "asked" is IOCPUSleepKernel's haltCPU per core (0: it is still in the drivers' sleep actions before the first core),
+// "got there" is the core itself reaching quiesceCPU on its way off.
+extern "C" void surface_sleep_report(void)
+{
+    if (!gSleeping) return;
+    const uint64_t waited = milliseconds() - gAsked;
+    if (waited < 10000) return;
+    const volatile struct armcpu_sleep_stats &s = ::armcpu_sleep_stats;
+    IOLog("Surface sleep: announced %llu s ago and not asleep: kernel stopping cores %u, cores asked %u, got there %u, would not go off %u (%d), phase %u\n",
+          static_cast<unsigned long long>(waited / 1000), unsigned(ml_is_quiescing()), armcpu_halt_calls - gHaltsBefore, armcpu_quiesce_calls - gQuiescesBefore,
+          s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, s.phase);
+}
 
 extern "C" void surface_sleep_probe(void)
 {

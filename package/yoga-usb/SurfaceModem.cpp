@@ -183,9 +183,9 @@ int openWindow()
 void status()
 {
     const Modem &m = *gModem;
-    IOLog("Surface 5G: status: SIM=%x radio=%x/%x registered=%x packet=%x session=%x signal=%u classes=%x up=%u in=%u out=%u kept=%u broken=%u busy=%u events=%u odd=%u errors=%u stage=%u state=%u dead=%u\n",
+    IOLog("Surface 5G: status: SIM=%x radio=%x/%x registered=%x packet=%x session=%x signal=%u classes=%x up=%u name=%d in=%u out=%u kept=%u broken=%u busy=%u events=%u odd=%u errors=%u stage=%u state=%u dead=%u\n",
           m.control.ready, m.control.radio_hardware, m.control.radio_software, m.control.registered, m.control.packet, m.control.active, m.control.signal, m.control.classes,
-          m.control.up, m.packetsIn, m.packetsOut, m.network.kept, m.broken, m.busy, m.bus.events, m.bus.odd, m.bus.errors, m.bus.stage, m.bus.state, m.bus.dead);
+          m.control.up, m.attached ? surface_cellular_unit() : -2, m.packetsIn, m.packetsOut, m.network.kept, m.broken, m.busy, m.bus.events, m.bus.odd, m.bus.errors, m.bus.stage, m.bus.state, m.bus.dead);
 }
 
 // Until the modem stops by itself.

@@ -23,6 +23,8 @@ extern "C" void surface_perf_report(void);
 #include "SurfaceUsb3.h"
 extern "C" void surface_gpu_live_report(void);
 extern "C" void yoga_cdc_start(void);
+extern "C" void surface_sleep_report(void);
+extern "C" void surface_busy_report(unsigned report);
 extern "C" void surface_gpu_rows_report(void);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 
@@ -918,6 +920,8 @@ void yogaSampleReport()
     if (current >= 20 && current % 10 == 0) surface_gpu_live_report();
     if (current >= 20 && current % 4 == 0) surface_gpu_rows_report();
     surface_vm_report();
+    surface_sleep_report();
+    surface_busy_report(static_cast<unsigned>(current));
     if (current < 20 || current % 4 == 0) { surface_usb_input_report(); surface_input_report(); surface_perf_report(); }
     yogaCrashReport();
     yogaSampleProgress(current, 2);

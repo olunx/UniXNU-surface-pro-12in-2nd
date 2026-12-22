@@ -95,6 +95,13 @@ id = "oldclick"
 title = "-  Touchpad press reported as before (frame only)"
 add = ["surface-padclick=0"]
 
+# Round 46. The modem's network interface is built-in (surface-cellbuiltin, on by default): in boot 15 it was published and never named.
+# cellold: as before, to compare.
+[[variant]]
+id = "cellold"
+title = "-  5G data connection (uses your data plan, not when roaming), interface as before"
+add = ["surface-on=5g:3,cellbuiltin:0"]
+
 # Round 44. The log leaves over a cable while the system runs: the port without the system disk turns from a USB host into a serial device
 # (surface-ulog=1), a Mac at the other end stores it with tools/capture-surface-log.py. That port takes no mouse, keyboard or dock in this entry.
 [[variant]]

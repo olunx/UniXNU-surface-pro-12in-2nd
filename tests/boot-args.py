@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert ask(entry['all'], *names) == ['0', '4', '2', '0', '0', '3'] and ask(entry['modem'], *names) == ['0', '0', '0', '0', '0', '3']
     # A data connection, and one when roaming, only where the entry's title says so.
     for name, line in entry.items():
-        assert ask(line, '5g')[0] == {'all': '3', 'modem': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
+        assert ask(line, '5g')[0] == {'all': '3', 'modem': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
     assert ask(entry['ufs'], *names) == ['0', '0', '0', '0', '1', '0'] and ask('-v', *names) == ['0'] * 6
     names = ('cover', 'touch', 'perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     assert ask('surface-on=covers,cov,wifi:x,perf:2 surface-bt=1 surface-touch=0', *names) == ['0', '0', '2', '0', '1', '0', '0', '0']

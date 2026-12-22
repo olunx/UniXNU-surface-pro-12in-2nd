@@ -45,8 +45,10 @@ void wr(uint64_t at, uint32_t v)
     }
 }
 extern "C" { volatile uint64_t surface_slept_ticks; volatile int32_t armcpu_sleep_last_cpu_off_rc; bool yoga_safe_mmio_rd32(const volatile uint32_t *, uint32_t *v, uint64_t *) { *v = 0; return true; } }
+typedef int boolean_t;
 #include "sleep.h"
 volatile struct armcpu_sleep_stats armcpu_sleep_stats;
+extern "C" { volatile uint32_t armcpu_quiesce_calls, armcpu_halt_calls; boolean_t ml_is_quiescing(void) { return armcpu_halt_calls != 0; } }
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
 
 void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }
@@ -80,6 +82,9 @@ int main()
     uint64_t at = 0;
     auto after = [&](std::vector<std::pair<unsigned, std::function<void()>>> what) { at = now; world = [what, &at] { for (auto &w : what) if (now - at >= w.first * second / 10) w.second(); }; };
     sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+    surface_sleep_report(); assert(!strstr(lines, "not asleep"));                                       // just announced: nothing to say
+    now += 12 * second; armcpu_halt_calls = armcpu_halt_calls + 2; armcpu_quiesce_calls = armcpu_quiesce_calls + 1;
+    surface_sleep_report(); assert(strstr(lines, "announced 12 s ago and not asleep: kernel stopping cores 1, cores asked 2, got there 1,"));
     after({}); assert(sleepFor(60) == 60 && gLast == Nothing);                                          // nothing happens
     after({{35, [] { press(true); }}, {37, [] { press(false); }}}); assert(sleepFor(60) == 3 && gLast == Key);
     press(true); after({{20, [] { press(false); }}, {50, [] { press(true); }}}); assert(sleepFor(60) == 5 && gLast == Key); press(false);   // still down from before
