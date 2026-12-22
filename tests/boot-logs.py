@@ -15,6 +15,11 @@ import zlib
 
 root = Path(__file__).resolve().parents[1]
 disk = runpy.run_path(str(root / 'tools/make-surface-usb-disk.py'))
+# A raw disk on macOS answers anything but whole sectors with 'Invalid argument'.
+plain_read, plain_write = os.pread, os.pwrite
+def strict_read(fd, size, at): assert not (size % 512 or at % 512), ('read', size, at); return plain_read(fd, size, at)
+def strict_write(fd, data, at): assert not (len(data) % 512 or at % 512), ('write', len(data), at); return plain_write(fd, data, at)
+os.pread, os.pwrite = strict_read, strict_write
 BLOCK, REGION, BOOTS = 4096, disk['LOG_BLOCKS'] * 4096, disk['LOG_BOOTS']
 CHOOSER = r'''
 #include "SurfaceLogArchive.h"

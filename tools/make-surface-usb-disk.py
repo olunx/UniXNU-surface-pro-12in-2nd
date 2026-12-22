@@ -340,6 +340,10 @@ def write_at(fd, offset, data):
 
 
 def read_at(fd, offset, size):
+    """macOS reads a raw disk in whole sectors only, so what is asked for is widened to that and cut out again."""
+    lead, wanted = offset % SECTOR, size
+    offset -= lead
+    size = (lead + size + SECTOR - 1) // SECTOR * SECTOR
     parts = []
     while size:
         block = os.pread(fd, size, offset)
@@ -348,7 +352,7 @@ def read_at(fd, offset, size):
         parts.append(block)
         offset += len(block)
         size -= len(block)
-    return b''.join(parts)
+    return b''.join(parts)[lead:lead + wanted]
 
 
 def write_root(fd, base, placed, header, total):
