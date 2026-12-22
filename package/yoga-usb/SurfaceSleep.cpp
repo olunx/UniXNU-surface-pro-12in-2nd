@@ -84,6 +84,7 @@ bool gCoverClosed, gTouchReady, gKeyUp, gLightOff;          // as the wait began
 uint32_t gLightWas;
 uint64_t gBegan;
 volatile uint32_t gSleeping, gSleeps, gHaltsBefore, gQuiescesBefore;
+volatile uint32_t gDark, gLightDue;                         // the cores are back and macOS has not said it is fully awake; the light is still off
 volatile uint64_t gAsked;
 uint64_t gWoke;                                             // ms
 
@@ -91,6 +92,7 @@ uint64_t ticks() { uint64_t t = 0; __asm__ volatile("isb\n mrs %0, cntvct_el0" :
 uint64_t rate() { uint64_t hz = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz)); return hz; }
 uint64_t milliseconds() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000; }
 bool high(uint32_t pin) { return gPins.read(pin * 0x1000 + 4) & 1; }
+void lightOn() { if (gLightDue) { gPins.write(kLight * 0x1000 + 4, gLightWas | 2u); gLightDue = 0; } }
 
 // One byte of the power chip through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
 int powerKey()
@@ -153,13 +155,16 @@ void prepare()
     unsigned light = 1;
     PE_parse_boot_argn("surface-sleep-light", &light, sizeof(light));
     gLightOff = light && (gPins.read(kLight * 0x1000) & 0x23c) == 0x200 && (gLightWas & 2);
-    if (gLightOff) gPins.write(kLight * 0x1000 + 4, gLightWas & ~2u);
+    if (gLightOff) { gPins.write(kLight * 0x1000 + 4, gLightWas & ~2u); gLightDue = 1; }
 }
 int shouldWake(uint32_t) { return gReason != Nothing; }
 void restore()
 {
-    if (gLightOff) gPins.write(kLight * 0x1000 + 4, gLightWas | 2u);
+    // The light comes back at once only when a person ended the sleep. macOS also wakes by itself for a moment now and then ("Maintenance
+    // Sleep" in the log) and draws nothing then: the lit panel showed the old picture (boot 32). For those the light waits for afterWake().
+    if (gReason != Nothing) lightOn();
     gLast = gReason;
+    gDark = 1;
     surface_slept_ticks = surface_slept_ticks + (ticks() - gBegan);
     gSleeps = gSleeps + 1;
 }
@@ -185,6 +190,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
     switch (message) {
     case kIOMessageSystemWillSleep:
         gSleeping = 1;
+        gDark = 0;
         gAsked = milliseconds();
         gHaltsBefore = armcpu_halt_calls;
         gQuiescesBefore = armcpu_quiesce_calls;
@@ -200,6 +206,8 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
     case kIOMessageSystemHasPoweredOn: {
         const volatile struct armcpu_sleep_stats &s = ::armcpu_sleep_stats;
         gSleeping = 0;
+        gDark = 0;
+        lightOn();
         gWoke = milliseconds();
         const uint64_t hz = rate();
         IOLog("Surface sleep: %s by %s%s after %llu s; phase %u, reason %u, looks %u, cores that would not go off %u (%d), light %u\n",
@@ -213,6 +221,58 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         break;
     }
     return kIOReturnSuccess;
+}
+
+// macOS comes back from sleep "dark": drivers run, nothing is drawn, and the kernel's own clients (this file's sleepWake) hear of the
+// wake only when it becomes a full one (IOPMrootDomain::willEnterFullWake: kernel clients on the first transition to full wake). It
+// becomes one when the power daemon is told a person is there. Nothing told it here, so after the power key or the cover the old
+// picture stood on the lit panel and the pointer did not move until the pad's button, an ordinary input event, did the telling (the
+// owner, 2026-12-22, boot 32 and again with build 81d2cbc; the log's 'full wake request (reason 1) 10696 ms' is his press, ten seconds after the cover).
+// Left alone the system also went back to sleep by itself after half a minute. So this driver does the telling, from its own thread as
+// soon as the cores are back, twice a second until macOS says it is awake or ten seconds have passed. In a wake nobody asked for, a
+// press of the power key or the cover opening does the same.
+struct After { uint32_t seen, why, asks; uint64_t until, next; bool keyUp, shut, gaveUp; } gAfter;
+
+void wakeFully(uint32_t why, unsigned n)
+{
+    IOPMrootDomain *root = IOService::getPMRootDomain();
+    if (!root) return;
+    lightOn();
+    if (n == 1) {
+        root->claimSystemWakeEvent(root, kWakeEvent, kNames[why & 3]);
+        surface_trackpad_woke();
+        IOLog("Surface sleep: back, by the %s; telling macOS a person is here\n", kNames[why & 3]);
+    }
+    root->requestUserActive(root, "surface wake");
+}
+
+void afterWake(uint64_t now)
+{
+    After &d = gAfter;
+    if (gSleeps != d.seen) {                                // the cores have been off since the last look
+        d = After{gSleeps, gLast, 0, 0, 0, false, !high(kCover), false};
+        if (d.why != Nothing) { d.until = now + 10000; d.next = now; }
+    }
+    if (!gSleeping) { lightOn(); return; }
+    if (!gDark) return;                                     // announced, not yet asleep
+    if (!d.until) {
+        const int key = powerKey();
+        if (!key) d.keyUp = true;
+        else if (key > 0 && d.keyUp) d.why = Key;
+        const bool shut = !high(kCover);
+        if (shut) d.shut = true;
+        else if (d.shut) d.why = Cover;
+        if (d.why != Nothing) { d.until = now + 10000; d.next = now; }
+    }
+    if (d.until && now >= d.next) {
+        if (now < d.until) {
+            wakeFully(d.why, ++d.asks);
+            d.next = now + 500;
+        } else if (!d.gaveUp) {
+            d.gaveUp = true;
+            IOLog("Surface sleep: macOS has not said it is fully awake ten seconds after the %s (%u times told)\n", kNames[d.why & 3], d.asks);
+        }
+    }
 }
 
 void sleepNow(const char *why)
@@ -244,6 +304,7 @@ void body(void *, wait_result_t)
     for (;;) {
         IOSleep(25);
         const uint64_t now = milliseconds();
+        afterWake(now);
         if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; continue; }
         const int key = powerKey();
         if (key > 0 && !wasDown) down = now;
@@ -269,7 +330,7 @@ void body(void *, wait_result_t)
 // "got there" is the core itself reaching quiesceCPU on its way off.
 extern "C" void surface_sleep_report(void)
 {
-    if (!gSleeping) return;
+    if (!gSleeping || gDark) return;                        // not announced, or already slept and back
     const uint64_t waited = milliseconds() - gAsked;
     if (waited < 10000) return;
     const volatile struct armcpu_sleep_stats &s = ::armcpu_sleep_stats;

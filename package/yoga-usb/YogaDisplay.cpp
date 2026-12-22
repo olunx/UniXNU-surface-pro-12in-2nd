@@ -145,6 +145,7 @@ void native_legacy_display_late_probe(void) {
         if (v.v_width == 2196 && v.v_height == 1464) {
             uint32_t dpi = 220, points = 0, scaling = 1, toldWidth = 0, toldHeight = 0;
             PE_parse_boot_argn("surface-dpi", &dpi, sizeof(dpi));
+            points = surfaceScale::looksUsual(uint32_t(v.v_width), uint32_t(v.v_height));
             PE_parse_boot_argn("surface-looks", &points, sizeof(points));
             PE_parse_boot_argn("surface-fb-scale", &scaling, sizeof(scaling));
             const bool given = dpi >= 72 && dpi <= 600;

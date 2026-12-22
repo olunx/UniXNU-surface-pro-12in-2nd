@@ -61,6 +61,8 @@ int main() {
     assert(looks(W, H, 1280, &tw, &th) && tw == 2560 && th == 1706);
     assert(looks(W, H, 1440, &tw, &th) && tw == 2880 && th == 1920 && looks(W, H, 2046, &tw, &th) && tw == 4092 && th == 2728);
     assert(looks(W, H, 1100, &tw, &th) && tw == 2200 && th == 1466);
+    assert(surfaceScale::looksUsual(W, H) == 1280 && !surfaceScale::looksUsual(2944, 1840) && !surfaceScale::looksUsual(W, 1465));
+    assert(looks(W, H, 1152, &tw, &th) && tw == 2304 && th == 1536 && looks(W, H, 1600, &tw, &th) && tw == 3200 && th == 2134);
     tw = th = 7;
     assert(!looks(W, H, 1098, &tw, &th) && !looks(W, H, 0, &tw, &th) && !looks(W, H, 1281, &tw, &th) && !looks(W, H, 2198, &tw, &th) &&
            !looks(0, H, 1280, &tw, &th) && !looks(W, 0, 1280, &tw, &th) && !looks(16000, 9000, 8200, &tw, &th) && !looks(W, H, 2196, &tw, &th) &&

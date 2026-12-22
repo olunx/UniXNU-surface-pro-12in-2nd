@@ -113,6 +113,10 @@ inline bool looks(uint32_t panelWidth, uint32_t panelHeight, uint32_t points, ui
     return true;
 }
 
+// Without the argument: 1280 points across on the Surface's panel, which the owner found sharp and the right size on the machine
+// (2026-12-22, build 81d2cbc, entry looks). surface-looks=0 is the panel's own size. No other panel is changed.
+inline uint32_t looksUsual(uint32_t panelWidth, uint32_t panelHeight) { return panelWidth == 2196 && panelHeight == 1464 ? 1280 : 0; }
+
 // A rectangle of the size macOS was told, as the part of the panel it covers (edges outwards). False if it does not lie in that size.
 inline bool onPanel(const uint32_t in[4], uint32_t toldWidth, uint32_t toldHeight, uint32_t panelWidth, uint32_t panelHeight, uint32_t out[4])
 {

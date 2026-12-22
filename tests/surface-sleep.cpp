@@ -65,7 +65,7 @@ unsigned sleepFor(unsigned most)
     for (; s < most; ++s) { const uint64_t t = now; kBoard.tick(); assert(now - t < 19200000); if (kBoard.should_wake(1023)) break; now = t + 19200000; }
     const uint64_t slept = surface_slept_ticks;
     kBoard.restore();
-    assert(lit() && now - began - (surface_slept_ticks - slept) < 2000);
+    assert(lit() == (gLast != Nothing) && gDark && now - began - (surface_slept_ticks - slept) < 2000);   // lit at once only for a person
     return s;
 }
 int main()
@@ -87,6 +87,23 @@ int main()
     now += 12 * second; armcpu_halt_calls = armcpu_halt_calls + 2; armcpu_quiesce_calls = armcpu_quiesce_calls + 1;
     surface_sleep_report(); assert(strstr(lines, "announced 12 s ago and not asleep: kernel stopping cores 1, cores asked 2, got there 1,"));
     after({}); assert(sleepFor(60) == 60 && gLast == Nothing);                                          // nothing happens
+    // Back with nobody there: dark, nothing told. Then the key (it has to be seen up first), and macOS is told until it says it is awake.
+    world = [] {}; uint64_t ms = 100000; claims.clear(); active = 0; padWoke = 0;
+    auto steps = [&](unsigned n) { for (unsigned i = 0; i < n; ++i) { ms += 25; afterWake(ms); } };
+    steps(80); assert(!lit() && !active && claims.empty() && !strstr(lines, "telling macOS"));
+    { const size_t had = strlen(lines); surface_sleep_report(); assert(strlen(lines) == had); }       // back from sleep: no "not asleep" line
+    press(true); steps(1); assert(lit() && active == 1 && claims.size() == 1 && claims[0] == "power key" && padWoke == 1); press(false);
+    steps(60); assert(active == 4 && claims.size() == 1 && padWoke == 1);                               // twice a second
+    sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); const unsigned told = active; steps(40); assert(active == told && !gDark && lit());
+    // Back by the cover: told at once. macOS never answering ends the telling after ten seconds, with a line.
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); steps(4); assert(active == told);                        // announced, not asleep
+    pin(2, false); after({{42, [] { pin(2, true); }}}); assert(sleepFor(60) == 4 && gLast == Cover && lit()); world = [] {};
+    claims.clear(); active = 0; steps(1); assert(active == 1 && claims.size() == 1 && claims[0] == "cover" && padWoke == 3);   // the pad: at the key, at macOS's own notice, now
+    steps(500); assert(active == 20 && strstr(lines, "has not said it is fully awake ten seconds after the cover (20 times told)"));
+    // Dark again by itself, cover closed meanwhile: opening it tells.
+    pin(2, false); after({}); assert(sleepFor(3) == 3 && gLast == Nothing && !lit()); active = 0; steps(10); assert(!active); pin(2, true); steps(1); assert(active == 1 && lit());
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); claims.clear(); active = 0; lines[0] = 0;
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
     after({{35, [] { press(true); }}, {37, [] { press(false); }}}); assert(sleepFor(60) == 3 && gLast == Key);
     press(true); after({{20, [] { press(false); }}, {50, [] { press(true); }}}); assert(sleepFor(60) == 5 && gLast == Key); press(false);   // still down from before
     after({{24, [] { press(true); }}, {25, [] { press(false); }}}); assert(sleepFor(60) == 2 && gLast == Key);                             // a tap of a tenth of a second

@@ -289,7 +289,7 @@ body = once(body, '            if(!native_legacy_fill_pixels(reinterpret_cast<vo
             '            if(surface_display_blank() && !native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {')
 # Surface: a panel that looks like another size (surface-looks=<points across>, SurfaceScale.h says why). macOS is told the larger size in
 # every place it learns the panel's: the family's own dimensions, the display attributes, the timing and the EDID. The copy keeps to
-# the real panel. Without the argument nothing changes. Not with the display hardware reading the surface itself (directOn), which this
+# the real panel. Without the argument the Surface's panel looks 1280 points across (looksUsual, round 58) and no other panel changes; 0 is off. Not with the display hardware reading the surface itself (directOn), which this
 # machine does not use.
 body = once(body, 'static bool surfaceScaling() {',
             'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;\nstatic bool surfaceScaling() {')
@@ -308,7 +308,7 @@ body = once(body, """            installBootDimensions((uint32_t)video.v_width,(
             valid=width==video.v_width && height==video.v_height;
 """, """            uint32_t toldWidth=(uint32_t)video.v_width,toldHeight=(uint32_t)video.v_height;
             {
-                unsigned points=0;PE_parse_boot_argn("surface-looks",&points,sizeof(points));
+                unsigned points=surfaceScale::looksUsual(toldWidth,toldHeight);PE_parse_boot_argn("surface-looks",&points,sizeof(points));
                 gSurfacePanel[0]=toldWidth;gSurfacePanel[1]=toldHeight;
                 gSurfaceLooks=points && surfaceScaling() && surfaceScale::looks(gSurfacePanel[0],gSurfacePanel[1],points,&toldWidth,&toldHeight);
                 gSurfaceTold[0]=toldWidth;gSurfaceTold[1]=toldHeight;

@@ -282,7 +282,7 @@ extern "C" int surface_backlight_ask(int percent)
 
 extern "C" void surface_backlight_probe(void)
 {
-    gLevel = surfaceSwitch("backlight");
+    gLevel = surfaceSwitch("backlight", 3);                 // on since round 58: slider and keys worked on the device (owner, 2026-12-22, build 81d2cbc)
     if (!gLevel || !(gLock = IOLockAlloc())) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
