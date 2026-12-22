@@ -62,8 +62,8 @@ with tempfile.TemporaryDirectory() as temp:
             text = f'[5us] Surface boot: entry={entry} log={region + 1}\n[{number * 1000000}us] line\n'.encode()
             head = struct.pack('<8sQQIIII', b'YOGASNP1', number, len(text), len(text), zlib.crc32(text), panic, 0)
             at = base + region * REGION + (1 + ((number - 1) & 1) * 513) * BLOCK
-            os.pwrite(fd, text, at + BLOCK)
-            os.pwrite(fd, head, at)
+            plain_write(fd, text, at + BLOCK)
+            plain_write(fd, head, at)
         return region
 
     assert choose()[0] == 0                                   # nothing prepared: the kernel falls back to the single region
@@ -87,13 +87,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert archive.namelist()[-2] == f'{BOOTS:02d}-n{BOOTS + 4}.txt'
     torn = base + choose()[2] * REGION                        # a region whose text does not match its sum is passed on as it is
     for block in (2, 515):
-        os.pwrite(fd, b'?', torn + block * BLOCK)
+        plain_write(fd, b'?', torn + block * BLOCK)
     disk['pack_boots'](boots(fd, parts), work / 'logs.zip')
     with zipfile.ZipFile(work / 'logs.zip') as archive:
         assert archive.namelist()[0] == '01-damaged.bin'
     fresh, kept = prepare(fd, parts, True)
     assert fresh != identity and kept == 0 and choose() == [1, BOOTS, 0, 1] and not boots(fd, parts)
-    os.pwrite(fd, bytes(8), base + 7 * REGION)                # a damaged header ends the row there for the kernel; the tool makes it anew
+    plain_write(fd, bytes(8), base + 7 * REGION)                # a damaged header ends the row there for the kernel; the tool makes it anew
     assert choose()[1] == 7 and prepare(fd, parts, False)[0] != fresh and choose()[1] == BOOTS
     data = b'SURFFW01' + os.urandom(3 * 4096 - 8)              # the wireless firmware lies behind the logs and touches none of them
     (work / 'wireless-fw.img').write_bytes(data)
@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory() as temp:
     where = base + disk['FW_OFFSET']
     assert disk['FW_OFFSET'] == 1 << 30
     assert where >= base + BOOTS * REGION and where + disk['FW_LIMIT'] <= (parts[4][0] + parts[4][1]) * 512
-    assert os.pread(fd, len(data), where) == data and boots(fd, parts) == kept and disk['write_firmware'](fd, parts, work, {'sha256': {}}) is False
+    assert plain_read(fd, len(data), where) == data and boots(fd, parts) == kept and disk['write_firmware'](fd, parts, work, {'sha256': {}}) is False
     try:
         disk['write_firmware'](fd, parts, work, {'sha256': {'wireless-fw.img': '0' * 64}})
         raise AssertionError('accepted')
