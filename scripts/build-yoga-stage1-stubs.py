@@ -14,8 +14,7 @@ STUB_SOURCE = """#include <stdint.h>
 
 extern "C" {
 
-/* ArmCpu writes &armcpuPlatformSleep when sleep=1; Stage 1 provides the global slot. */
-void (*arm64_platform_sleep_hook)(int boot_cpu) = 0;
+/* arm64_platform_sleep_hook, which ArmCpu names, was a slot here until the kernel got its own (patches/xnu/surface-platform-sleep.patch). */
 
 /* macos-droidvm-k27-parity.patch checks if native_exit_trace is non-null on exit(). */
 void native_exit_trace(int pid, const char *name, int status) {

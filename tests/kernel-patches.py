@@ -28,4 +28,15 @@ with tempfile.TemporaryDirectory() as work:
     for path in selected:
         if subprocess.run(['git', '-C', work, 'apply', str(path)]).returncode:
             raise SystemExit(f'FAIL: {path.name}')
-print(f'PASS: {len(selected)} kernel patches apply in order')
+    # A name the placeholder file gives the kernel (scripts/build-yoga-stage1-stubs.py) must not also be defined by the patched kernel: the link
+    # then stops on a duplicate symbol, after everything has compiled (the owner's build of 2026-12-22, arm64_platform_sleep_hook).
+    import re
+    stubs = (device / 'scripts/build-yoga-stage1-stubs.py').read_text().split('STUB_SOURCE = """')[1].split('"""')[0]
+    stubs = re.sub(r'/\*.*?\*/', '', stubs, flags=re.S)
+    names = re.findall(r'^\w[\w \t\*]*?\(?\*?(\w+)\)?\(', stubs, re.M)
+    for name in names:
+        found = subprocess.run(['git', '-C', work, 'grep', '-n', '-E', rf'^[A-Za-z_].*\b{name}\b', '--', '*.c', '*.cpp'], stdout=subprocess.PIPE, text=True).stdout
+        twice = [line for line in found.splitlines() if 'extern' not in line.split(':', 2)[2]]
+        if twice:
+            raise SystemExit(f'FAIL: {name} is defined by the placeholder file and by the kernel: {twice[0]}')
+print(f'PASS: {len(selected)} kernel patches apply in order; the placeholder file defines {", ".join(names) or "nothing"} alone')
