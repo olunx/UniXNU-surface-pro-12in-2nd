@@ -8,8 +8,8 @@ An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 1
 
 | | |
 | --- | --- |
-| Last build run on the device | `988b144` (branches `drivers` and `main`) |
-| Newest code | branch `drivers`; what it adds over that build is marked 🧪 below |
+| Last build run on the device | `988b144` (branch `main`) |
+| Newest code | branch `dev`; what it adds over that build is marked 🧪 below |
 | Verified machines | one: the owner's model 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Internal disk | not used and not written; Windows stays as it is |
 

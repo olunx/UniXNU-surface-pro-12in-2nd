@@ -891,6 +891,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "Branches (the owner, 2026-12-23): drivers is no longer used; work goes to dev alone and main follows the last build that ran on the device. dev and drivers were the same commit (b8c23e8) when the change was made.",
   "boot-menu.toml (round 61): key 5 is btsleep (surface-on=bt:2 surface-sbin=1 on the main entry, sleep on); the entry sound is gone. Branch main was moved forward to 988b144, the build of boots 36 and 37 (it was an ancestor, so the history is kept as it is).",
   "boot-menu.toml (round 60): entries 7 to 9 are scale200 (surface-looks=0), scale175 (1254) and scale125 (1756); the main entry's size is 1464 points and macOS may change it while running. tools/build-cell-menu.py: two compile attempts (with -D DISPLAY_SIZES and sizes.swift, then main.swift alone).",
   "boot-menu.toml (round 59): entries 7 to 9 renamed scale200, scale150 and scale125 with surface-looks=0, 1464 and 1756 (were larger, smaller, smallest with 1152, 1440, 1600). Nine entries as before.",
