@@ -5,244 +5,63 @@
 # and --args adds arguments to every entry.
 #
 # remove names arguments of board.toml payload.kernel_args to leave out; add appends arguments.
+#
+# Round 55 (2026-12-22), at the owner's wish: only the entries in use. The main entry (no key) is what runs every day: desktop,
+# keyboard cover, touchpad, touchscreen, battery, saved data, sleep. The others are 5G for use, the bundle of drivers under test with
+# two of them alone, and two ways back. Twenty-six trial entries are gone from the menu; every switch they set is still in the code
+# and can be tried without a rebuild through --update-loader --args "...":
+#   GPU            surface-gpu-live-at=12 (start a minute in), surface-gpu-opp=2|3|4 (up to 572, 760, 915 MHz), surface-gpu-hang-test=1,
+#                  surface-fbwait=0, and tu-debug left out (tile memory)
+#   display        surface-fb-scale=0 (native resolution only), surface-notch=1, surface-on=backlight:1|2 (look; sysctl only)
+#   input          surface-trackpad=0 (plain mouse), surface-padclick=0, surface-cover=0, surface-touch=0, surface-usb-input left out
+#   radios         surface-on=wifi:3|4, bt:2, 5g:2 (look) | 4 (also when roaming), cellbuiltin:0
+#   storage        surface-usb3=1|2, surface-on=ufs (internal disk, read-only test), surface-data-off=1 (data in memory only)
+#   memory, log    window-auto left out with vm_compression_limit=262144 (14 GiB), surface-ulog=1, platform-sleep-wake-after=300
+# The entries that start a radio or the audio processor leave sleep out: their drivers do not yet know about it.
 
 timeout = 8
 
-# Branch "drivers", rounds 41 to 43 (2026-12-22). The main entry has what has shown on the device that it works: desktop, touchscreen, keyboard cover, battery,
-# saved data; and, new, the touchpad as one of Apple's with scrolling and gestures, and the time of day from the firmware. What is new is
-# by itself in an entry of its own, so that one that stops the system says which it was. The entries after 9 have no
-# number key: up/down and Enter, or tools/make-surface-usb-disk.py --update-loader --entry ID.
-
-# Round 51. The GPU starts early by default now (board.toml). This entry holds it back to a minute in, as it was from boot 26 on:
-# the first WindowServer instance then ends and a second one renders the panel's own size.
-[[variant]]
-id = "late"
-title = "2  GPU started a minute in, as before round 51"
-add = ["surface-gpu-live-at=12"]
-
-# The four that need no hand on the machine, in one boot instead of four: Wi-Fi's whole driver, a 5G data connection (home network only), Bluetooth
-# given to macOS, the audio processor started. Each also has an entry of its own (6, 8, 9 and "modem"), for when this one stops and the log does not say why.
-# Round 54, at the owner's wish for fewer boots: the audio processor with its entry in the I/O memory unit (audio:3, which ran alone in boot 30 and
-# ended by itself) and the panel's brightness (backlight:3, entry 4 alone) are in here too. None of them touches another's hardware.
-[[variant]]
-id = "all"
-title = "3  Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound, brightness: all at once"
-remove = ["exec-log", "metal-rows", "platform-sleep"]
-add = ["surface-on=wifi:4,bt:2,5g:3,audio:3,backlight:3"]
-
-# Round 52. The panel's brightness (SurfaceBacklight.cpp): the power chip's pulse-width output as the firmware left it, set through
-# sysctl kern.surface_brightness (0 to 100) and published for macOS, so that the slider in Control Centre and the keys change it.
-# Never below a hundredth of the range. "brightset": without the part for macOS; "brightlook": one log line, nothing written.
-[[variant]]
-id = "brightness"
-title = "4  Screen brightness (slider, keys; or sysctl kern.surface_brightness)"
-add = ["surface-on=backlight:3"]
-
-# System sleep (SurfaceSleep.cpp): Apple menu, short press of the power key, or closing the cover. Woken by the power key, a touch or opening the
-# cover; after five minutes in any case, so that a wake source that does not work can be told from a wake that does not. Two arguments that only
-# add to the log are left out here and in entry 3: the line has 1023 characters, and the boot program's clock (rtc=) is dropped when it does not fit.
-[[variant]]
-id = "sleep"
-title = "5  Sleep (wakes by itself after 5 minutes)"
-remove = ["exec-log", "metal-rows"]
-add = ["platform-sleep-wake-after=300"]
-
-[[variant]]
-id = "wifi"
-title = "6  Wi-Fi only"
-remove = ["platform-sleep"]
-add = ["surface-on=wifi:4"]
-
-# The GPU's clock follows the work, 410 to 760 MHz, with the adaptive clock distribution Linux uses from 572 MHz up. Less when it gets hot; after a hang
-# one step less for the rest of the boot. Boot 31 hung at 572 MHz without that, and with the 14 GiB window.
-[[variant]]
-id = "gpufast"
-title = "7  GPU up to 760 MHz"
-add = ["surface-gpu-opp=3"]
-
-# Bluetooth given to macOS as the serial device its own service opens (SurfaceInput.cpp). A first look: the log says which commands the service sends.
-[[variant]]
-id = "bluetooth"
-title = "8  Bluetooth for macOS (first look)"
-remove = ["platform-sleep"]
-add = ["surface-on=bt:2"]
-
-# The audio processor (SurfaceAudio.cpp): started with the owner's own firmware files and asked what it can do. Nothing is played yet.
-[[variant]]
-id = "sound"
-title = "9  Audio processor (started, no sound yet)"
-remove = ["platform-sleep"]
-add = ["surface-on=audio:3"]
-
-# A data connection as an Ethernet interface. It uses the SIM's data plan. In the home network only; "modemroam" is for the others.
+# A data connection as an Ethernet interface, for use. It uses the SIM's data plan, in the home network only; the menu bar tool "5G" switches
+# data and roaming while the system runs (administrator password).
 [[variant]]
 id = "modem"
-title = "-  5G data connection (uses your data plan, not when roaming)"
+title = "2  5G data connection (uses your data plan, not when roaming)"
 remove = ["platform-sleep"]
 add = ["surface-on=5g:3"]
 
-# Round 52 also tells macOS the panel's density (220 dots per inch, YogaDisplay.cpp), so that it uses the 2x mode by default and offers
-# the high-density sizes. nodpi: without, as before; the saved choice of resolution may then no longer be offered.
+# The drivers under test, in one boot: Wi-Fi's whole driver, a 5G data connection (home network only), Bluetooth given to macOS, the audio
+# processor with its entry in the I/O memory unit (it ran alone in boot 30 and ended by itself), the panel's brightness. None of them touches
+# another's hardware. Two arguments that only add to the log are left out for the line's length (1023 characters).
 [[variant]]
-id = "nodpi"
-title = "-  Screen without its physical size (as before round 52)"
-add = ["surface-dpi=0"]
+id = "all"
+title = "3  Under test: Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound, brightness"
+remove = ["exec-log", "metal-rows", "platform-sleep"]
+add = ["surface-on=wifi:4,bt:2,5g:3,audio:3,backlight:3"]
 
-# Round 53: sleep is part of the main entry, and the scheduler is told that all six cores are there (ArmCpu, surface-cpudone). nosleep: as before.
+# The panel's brightness alone (SurfaceBacklight.cpp): the power chip's pulse-width output as the firmware left it, set through
+# sysctl kern.surface_brightness (0 to 100) and published for macOS, so that the slider in Control Centre and the keys change it.
+# Never below a hundredth of the range. For when entry 3 stops and the log does not say which driver it was.
+[[variant]]
+id = "brightness"
+title = "4  Under test, alone: screen brightness"
+add = ["surface-on=backlight:3"]
+
+# The audio processor alone (SurfaceAudio.cpp): started with the owner's own firmware files and asked what it can do. Nothing is played yet.
+[[variant]]
+id = "sound"
+title = "5  Under test, alone: audio processor (no sound yet)"
+remove = ["platform-sleep"]
+add = ["surface-on=audio:3"]
+
+# Ways back, for a main entry that does not start as it should. Sleep and the scheduler being told of all six cores (ArmCpu,
+# surface-cpudone) are defaults since round 53; the panel's density (220 dots per inch, YogaDisplay.cpp) since round 52.
 [[variant]]
 id = "nosleep"
-title = "-  No sleep, scheduler not told of the cores (as before round 53)"
+title = "6  Way back: no sleep (as before round 53)"
 remove = ["platform-sleep"]
 add = ["surface-cpudone=0"]
 
 [[variant]]
-id = "brightset"
-title = "-  Screen brightness by sysctl only, nothing for macOS"
-add = ["surface-on=backlight:2"]
-
-[[variant]]
-id = "brightlook"
-title = "-  Screen brightness: look only"
-add = ["surface-on=backlight:1"]
-
-# The touchpad as in round 40: it plays a mouse, moves and clicks, no scrolling. For the case that the new way stops it or the system.
-# It had key 4 until round 52; the new way has worked on the machine since boot 23.
-[[variant]]
-id = "mousepad"
-title = "-  Touchpad as a plain mouse (as before)"
-add = ["surface-trackpad=0"]
-
-[[variant]]
-id = "opp572"
-title = "-  GPU up to 572 MHz"
-add = ["surface-gpu-opp=2"]
-
-[[variant]]
-id = "opp915"
-title = "-  GPU up to 915 MHz (warmer)"
-add = ["surface-gpu-opp=4"]
-
-[[variant]]
-id = "modemlook"
-title = "-  5G modem only: SIM and signal, no connection"
-remove = ["platform-sleep"]
-add = ["surface-on=5g:2"]
-
-# Round 45. A press of the cover's pad is also button 1 of the mouse header of the report macOS reads (surface-padclick, on by default):
-# on the machine a press did nothing while taps worked. oldclick: as before.
-[[variant]]
-id = "oldclick"
-title = "-  Touchpad press reported as before (frame only)"
-add = ["surface-padclick=0"]
-
-# Round 46. The modem's network interface is built-in (surface-cellbuiltin, on by default): in boot 15 it was published and never named.
-# cellold: as before, to compare.
-[[variant]]
-id = "cellold"
-title = "-  5G data connection (uses your data plan, not when roaming), interface as before"
-remove = ["platform-sleep"]
-add = ["surface-on=5g:3,cellbuiltin:0"]
-
-# SuperSpeed for the system disk: the lanes of its port with the supplies Windows turns on for them, one way round and then the other. Without a link
-# the disk starts on USB 2 as always, some five seconds later. The cable has to have the fast wires; a charging cable has none.
-[[variant]]
-id = "usb3"
-title = "-  USB 3 for the system disk (T7; did not link in two rounds)"
-add = ["surface-usb3=1"]
-
-# Round 44. The log leaves over a cable while the system runs: the port without the system disk turns from a USB host into a serial device
-# (surface-ulog=1), a Mac at the other end stores it with tools/capture-surface-log.py. That port takes no mouse, keyboard or dock in this entry.
-[[variant]]
-id = "ulog"
-title = "-  Live log over a cable to a Mac (second USB-C port: no mouse or dock)"
-add = ["surface-ulog=1"]
-
-# Round 41. Every entry waits for the GPU before it shows a frame, against the flashing of the whole screen. nowait: as before, to compare.
-[[variant]]
-id = "nowait"
-title = "-  Show frames without waiting for the GPU (as before, may flash)"
-add = ["surface-fbwait=0"]
-
-# macOS is told that this panel has no camera housing and no Mac's artwork (YogaDisplay.cpp), so the menu bar has its normal height and no black
-# pill. That was entry 9 of round 40 and is in every entry now. notch: the MacBook Pro's description as it was, should the change do harm.
-[[variant]]
-id = "notch"
-title = "-  Menu bar as on a MacBook Pro with a notch"
-add = ["surface-notch=1"]
-
-# Turnip renders through tile memory again. Boot 22 showed misplaced tiles with it; the GPU's unit counters tell what it saves.
-[[variant]]
-id = "tiles"
-title = "-  GPU tile memory (faster? may show misplaced tiles)"
-remove = ["tu-debug"]
-
-# The 14 GiB window. vm_compression_limit keeps the compressor's address range small: this kernel has 48 GiB of addresses for
-# itself, and the default left too little for the rest (boots 28 and 29). Gave a picture once and failed once.
-[[variant]]
-id = "mem14g"
-title = "-  14 GiB window (unreliable)"
-remove = ["window-auto"]
-add = ["vm_compression_limit=262144"]
-
-# Without the USB input driver, should it keep the system from starting.
-[[variant]]
-id = "nousb"
-title = "-  No USB input"
-remove = ["surface-usb-input"]
-
-# Data in memory only, as before round 34, should the Data partition keep the system from starting. Nothing is kept, and the
-# partition is not touched.
-[[variant]]
-id = "ramdata"
-title = "-  Data in memory only (nothing is saved)"
-add = ["surface-data-off=1"]
-
-# SuperSpeed on the port that does not carry the system disk. Boot 35: the lanes start, no link in either orientation, and the mouse
-# waits 14 s for it. Not in the main entry any more.
-[[variant]]
-id = "usb3dock"
-title = "-  USB 3 trial on the dock's port"
-add = ["surface-usb3=2"]
-
-# Round 35. Only the panel's own resolution, should a scaled one that macOS has saved keep the picture from appearing.
-[[variant]]
-id = "nativeres"
-title = "-  Native resolution only"
-add = ["surface-fb-scale=0"]
-
-# The internal storage, reading only (size, partition table, speed); every writing command is refused in the driver. Read well on 2026-12-22.
-[[variant]]
-id = "ufs"
-title = "-  Internal storage: read-only test"
-add = ["surface-on=ufs"]
-
-# The GPU is hung on purpose once, before any program uses it, to see it come back. It did on 2026-12-22.
-[[variant]]
-id = "gputest"
-title = "-  GPU recovery test"
-add = ["surface-gpu-hang-test=1"]
-
-[[variant]]
-id = "modemroam"
-title = "-  5G data connection, when roaming, too (can cost a lot)"
-remove = ["platform-sleep"]
-add = ["surface-on=5g:4"]
-
-# The Wi-Fi radio's firmware alone, as in round 40, should the driver not come up.
-[[variant]]
-id = "wififw"
-title = "-  Wi-Fi: only start the firmware"
-remove = ["platform-sleep"]
-add = ["surface-on=wifi:3"]
-
-# Without the keyboard cover's driver and the battery, should they keep the system from starting.
-[[variant]]
-id = "nocover"
-title = "-  No keyboard cover, no battery"
-add = ["surface-cover=0"]
-
-# Without the touchscreen's driver, should it keep the system from starting.
-[[variant]]
-id = "notouch"
-title = "-  No touchscreen"
-add = ["surface-touch=0"]
+id = "nodpi"
+title = "7  Way back: screen without its physical size (as before round 52)"
+add = ["surface-dpi=0"]

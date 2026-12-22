@@ -61,7 +61,7 @@ Whether the hardware does its basic job under macOS at all.
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
 | Battery | Through SAM | ✅ | Charge level and charging state in the menu bar |
 | Shutdown, restart | | ✅ | From the Apple menu |
-| Sleep | | ✅ | Sleeps from the Apple menu and wakes by the power key (menu entry 5). Part of the main entry from the newest code 🧪. Waking by the cover or a touch is not confirmed |
+| Sleep | | ✅ | Sleeps from the Apple menu and wakes by the power key (seen in the sleep entry of build `06f67b8`). Part of the main entry from the newest code 🧪. Waking by the cover or a touch is not confirmed |
 | Clock | Firmware clock | ✅ | Time is right after boot; the time zone is chosen by hand once |
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
@@ -78,7 +78,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Item | Status | Where it stands |
 | --- | :-: | --- |
 | GPU from the start of boot | ✅ | Desktop after about 55 s instead of about 86 s; no more "WindowServer quit unexpectedly" dialog. The default |
-| GPU frequency | 🟡 | 410 MHz by default. 410 to 760 MHz by load passed its test (menu entry 7: no hang, 70 °C at most); not yet the default |
+| GPU frequency | 🟡 | 410 MHz by default. 410 to 760 MHz by load passed its test (`surface-gpu-opp=3`: no hang, 70 °C at most); not yet the default |
 | GPU hang recovery | ✅ | Restart within 3 seconds, the desktop stays |
 | Whole-screen flashing with several windows | ✅ | Gone |
 | Sharpness of scaled resolutions | 🟡 | A lower resolution is drawn at its own size and stretched. The high-density modes of layer 1 replace that; the sizes between 1x and 2x are scaled down by the CPU on every frame |
@@ -169,17 +169,15 @@ A number key starts an entry at once. With no key, the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Main: everything that has been shown to work |
-| 2 | GPU started a minute into the boot, as before |
-| 3 | Wi‑Fi, 5G, Bluetooth, sound and brightness together (**uses the SIM's data plan**) |
-| 4 | Screen brightness |
-| 5 | Sleep with a wake by itself after 5 minutes |
-| 6 | Wi‑Fi only |
-| 7 | GPU up to 760 MHz |
-| 8 | Bluetooth |
-| 9 | Audio processor |
+| none | Main: everything that has been shown to work, sleep included |
+| 2 | Main with a 5G data connection (**uses the SIM's data plan**) |
+| 3 | Under test: Wi‑Fi, 5G, Bluetooth, sound and brightness together (**uses the SIM's data plan**) |
+| 4 | Under test, alone: screen brightness |
+| 5 | Under test, alone: audio processor |
+| 6 | Way back: no sleep |
+| 7 | Way back: screen without its physical size |
 
-Further entries without a key (other GPU frequencies, the 14 GiB window, the read-only internal disk test, single drivers switched off) are in [boot-menu.toml](boot-menu.toml). Each new driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`, so a failing one can be left out without a rebuild.
+The menu holds only what is in use. Every other switch is still in the code and can be tried without a rebuild: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds arguments to every entry; [boot-menu.toml](boot-menu.toml) lists them. Each driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`.
 
 ## Known problems
 
