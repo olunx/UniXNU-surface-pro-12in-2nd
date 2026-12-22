@@ -49,18 +49,18 @@ id = "opp572"
 title = "7  GPU at 572 MHz (experiment)"
 add = ["surface-gpu-opp=2"]
 
-# Round 39. In every other entry macOS is told that this panel has no camera housing (YogaDisplay.cpp), for a menu bar of normal height without
-# the black pill. notch: as before, the MacBook Pro's description, should the new one do harm. flatbar: also without the panel geometry the artwork
-# is chosen by, should the first property not be enough. MobileGestalt keeps its answers on the Data volume, so a change may need its cache deleted.
+# macOS is told that this panel has no camera housing and no Mac's artwork (YogaDisplay.cpp), so the menu bar has its normal height and no black
+# pill. That was entry 9 of round 40 and is in every entry now. notch: the MacBook Pro's description as it was, should the change do harm.
 [[variant]]
 id = "notch"
 title = "8  Menu bar as on a MacBook Pro with a notch"
 add = ["surface-notch=1"]
 
+# Round 41. Every entry waits for the GPU before it shows a frame, against the flashing of the whole screen. nowait: as before, to compare.
 [[variant]]
-id = "flatbar"
-title = "9  Menu bar: second way to drop the notch"
-add = ["surface-notch=2"]
+id = "nowait"
+title = "9  Show frames without waiting for the GPU (as before, may flash)"
+add = ["surface-fbwait=0"]
 
 # Turnip renders through tile memory again. Boot 22 showed misplaced tiles with it; the GPU's unit counters tell what it saves.
 [[variant]]

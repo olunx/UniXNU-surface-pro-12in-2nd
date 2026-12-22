@@ -23,6 +23,8 @@ PE_Video panel;
 unsigned offered, retired, copied, rejected, faults, clients, stage, lastHz;
 unsigned opens, validated, invalidSurfaces, powerEvents, vsyncs, missed;
 unsigned lastPower = UINT32_MAX;
+unsigned gaveUp, blanks, blanksKept;
+uint64_t lastFrame;
 bool valid(const PE_Video &v) {
     return v.v_baseAddr && v.v_width && v.v_height && v.v_depth == 32 &&
            !v.v_rotate && v.v_width <= 16384 && v.v_height <= 16384 &&
@@ -34,10 +36,11 @@ unsigned sample(const unsigned &counter) { return __atomic_load_n(&counter, __AT
 
 // The OS profile describes the panel of Mac17,11, which has a camera housing in it: macOS makes the menu bar as tall as that and draws a black pill at
 // its middle. This panel has none, so the property that says so is taken out before user space starts (MobileGestalt reads IODeviceTree:/product).
-// surface-notch=1 leaves the Mac's description alone; 2 also takes out the panel geometry the artwork is chosen by.
+// That alone was not enough (round 40); without the panel geometry the artwork is chosen by, too, the menu bar is right (menu entry 9, owner, 2026-12-22).
+// surface-notch=1 leaves the Mac's description alone.
 void describePanel()
 {
-    const unsigned mode = surfaceSwitch("notch");
+    const unsigned mode = surfaceSwitch("notch", 2);
     auto *product = IORegistryEntry::fromPath("/product", gIODTPlane);
     if (!product) { IOLog("Surface panel: no /product\n"); return; }
     const bool had = product->getProperty("partially-occluded-display") != nullptr;
@@ -52,6 +55,8 @@ extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern volatile int native_iogpu_load_status;
+extern bool yoga_gpu_live_is_active(void);
+extern volatile uint32_t native_legacy_direct[14];
 extern void yoga_software_aes_probe(void);
 extern void yoga_ethernet_probe(void);
 extern void surface_usb_input_probe(void);
@@ -184,6 +189,24 @@ bool native_legacy_gpu_offer(void *, IOMemoryDescriptor *mem, uint64_t stride,
     // Never acknowledge a GPU handoff without a mapped surface and a completion path.
     return false;
 }
+// What scripts/build-yoga-display.py adds to the driver: is the GPU to be waited for before a frame is copied (not before it runs)?
+bool surface_display_waits(void)
+{
+    static int on = -1;
+    if (on < 0) on = surfaceSwitch("fbwait", 1) != 0;
+    return on && yoga_gpu_live_is_active();
+}
+void surface_display_gave_up(void) { count(gaveUp); }
+// A swap without a picture: black, unless a frame was shown in the half second before it.
+bool surface_display_blank(void)
+{
+    uint64_t passed = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - __atomic_load_n(&lastFrame, __ATOMIC_RELAXED), &passed);
+    count(blanks);
+    if (passed >= 500000000ull) return true;
+    count(blanksKept);
+    return false;
+}
 void native_legacy_transfer_observed(IOReturn rc, const void *, uint64_t bytes) {
     if (rc || !bytes) {
         if (count(faults) <= 3) IOLog("Yoga FB: transfer=%x bytes=%llu\n", (unsigned)rc, bytes);
@@ -219,6 +242,7 @@ void native_legacy_surface_rejected(uint64_t w, uint64_t h, uint32_t fmt, uint32
 // How long each frame's copy into the scanout took (counter ticks from the driver), for the report below.
 static uint64_t copyTicksTotal, copyTicksWindow, copyTicksMax, copyCountWindow, copyCountTotal;
 void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t) {
+    __atomic_store_n(&lastFrame, mach_absolute_time(), __ATOMIC_RELAXED);
     __atomic_add_fetch(&copyTicksTotal, ticks, __ATOMIC_RELAXED);
     __atomic_add_fetch(&copyTicksWindow, ticks, __ATOMIC_RELAXED);
     __atomic_add_fetch(&copyCountWindow, 1, __ATOMIC_RELAXED);
@@ -248,6 +272,8 @@ void yoga_display_report(void) {
           sample(clients),sample(offered),sample(copied),sample(retired),sample(rejected),sample(faults),sample(stage),sample(lastHz));
     IOLog("Yoga FB: requests=%u power=%u vsync=%u late=%u validated=%u invalidSurfaces=%u\n",
           sample(opens),sample(lastPower),sample(vsyncs),sample(missed),sample(validated),sample(invalidSurfaces));
+    IOLog("Surface display: frames held for the GPU=%u us=%u longest=%u gave up=%u blank=%u not shown=%u\n", native_legacy_direct[9], native_legacy_direct[10],
+          native_legacy_direct[11], sample(gaveUp), sample(blanks), sample(blanksKept));
     // Copy cost since the previous report and over the whole boot; the window's maximum is cleared with it.
     uint64_t hz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));

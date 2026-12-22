@@ -219,6 +219,8 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "The whole screen flashes with two windows open (owner, 2026-12-22, in all rounds so far). Cause by reading: WindowServer submits a swap when the GPU has been given the frame; the pinned GopFramebuffer waits for the GPU's fence only for direct scanout, and this port's copy read the surface at once, so an unfinished frame was shown. Round 41, not yet built: the same wait before the copy (scripts/build-yoga-display.py, 400 ms at most, only while the GPU runs, surface-fbwait=0 as before, menu entry nowait); a swap without a picture within half a second of a frame is not painted black; the report counts both. The OPPO Pad port cured the same flicker by the same wait; no code copied. The patched driver compiles against the 26C5035r fixture and the XNU headers on Linux.",
+  "Device, round 40, entry flatbar (owner, 2026-12-22): with artwork-device-subtype taken out as well the menu bar has its normal height and the black pill is gone. It is the default from round 41 on (surface-notch=1 for the old description).",
   "package/yoga-usb/YogaDisplay.cpp: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry all: the owner switched resolutions in System Settings while running; both ways of showing them work.",
   "Owner, 2026-12-22, round 38 bundle (drivers afc5c7f), entry gputest: the desktop comes up.",
@@ -269,6 +271,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaDisplay.cpp: changed for round 41 (the wait before a frame is shown and the menu bar, see display). Nothing else specific to this area changed.",
   "package/snap-touchpad/LICENSE: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry ufs: the internal storage can be read. 124966912 blocks of 4096 (511 GB), partition table with four entries, 64 MiB at 1971 MB/s, no error. Nothing was written.",
   "package/yoga-usb/YogaDisplay.cpp: changed in round 39 for the menu bar's height (see display). Nothing else specific to this area changed.",
@@ -763,6 +766,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed for round 41 (the wait before a frame is shown and the menu bar, see display). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "boot-menu.toml: changed in round 40 (see cellular, input and network). Nothing else specific to this area changed.",
   "2026-12-22, owner's Mac: --dump-log X.zip ended with 'Invalid argument'. The tool read 8 bytes of a raw disk, and macOS reads those in whole sectors only; Linux files do not mind, so the test had passed. read_at widens every read to sectors now and tests/boot-logs.py refuses anything else. The logs on the disk were not affected.",

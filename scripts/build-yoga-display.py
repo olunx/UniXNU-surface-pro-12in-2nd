@@ -254,6 +254,39 @@ body = once(body, """        if(xr10) {
 body = once(body, 'putNumber(source,"MaxSrcRectWidth",8192)', 'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*width:width)')
 body = once(body, 'putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumber(scaling,"RGBLayer_MaxScale",4)',
             'putNumber(scaling,"RGBLayer_MinScaleFraction",surfaceScaling()?2:1) || !putNumber(scaling,"RGBLayer_MaxScale",surfaceScaling()?4:1)')
+# Surface: wait for the GPU before a frame is copied. The compositor submits a swap when the GPU has been given the frame, not when it has drawn it. The
+# pinned driver waits for that only when the display hardware reads the surface itself; the copy read it at once, so a frame that took the GPU
+# longer than usual was shown half drawn and the whole screen flashed (owner, 2026-12-22, with two windows open). The same wait now comes before
+# the copy, 400 ms at most, so a hung GPU cannot stop the picture. The OPPO Pad port (nansi00/OPPO-Pad-Mini-macOS-Release) met and cured the same
+# flicker this way. surface-fbwait=0: as before.
+body = once(body, 'class NativeLegacyDisplay;\nstatic NativeLegacyDisplay *gDirectDisplay=nullptr;', '''extern "C" bool surface_display_waits(void);
+extern "C" void surface_display_gave_up(void);
+extern "C" bool surface_display_blank(void);
+class NativeLegacyDisplay;
+static NativeLegacyDisplay *gDirectDisplay=nullptr;''')
+body = once(body, '        if(loop->addEventSource(timer)!=kIOReturnSuccess){timer->release();return;}\n        nanoseconds_to_absolutetime(1000000000ull/hz,&vsyncInterval);',
+            '''        if(loop->addEventSource(timer)!=kIOReturnSuccess){timer->release();return;}
+        if(!fenceTimer) {
+            fenceTimer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired);
+            if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)OSSafeReleaseNULL(fenceTimer);
+        }
+        nanoseconds_to_absolutetime(1000000000ull/hz,&vsyncInterval);''')
+body = once(body, '''        if(snapshotPin.deferFallbackKickIfActive())return;
+        directToBoot();
+        noteScanTaken(request,&scanBlank);
+        stat(7);''', '''        if(!directOn && !gpuBypass && fenceTimer && surface_display_waits() && !gpuWrote(request)) {
+            uint64_t waited=0;
+            if(fenceSince)absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&waited);
+            if(waited<400000000ull) {transferred=true;return;}     // fenceFired comes back for it
+            fenceTimer->cancelTimeout();fenceFor=nullptr;surface_display_gave_up();
+        }
+        if(snapshotPin.deferFallbackKickIfActive())return;
+        directToBoot();
+        noteScanTaken(request,&scanBlank);
+        stat(7);''')
+# A swap with no picture in it is shown as black. One that comes between two frames is not: it would be a black flash.
+body = once(body, '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {',
+            '            if(surface_display_blank() && !native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {')
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
               f'sys.path.insert(0, {str(driver.parent)!r})\nfrom kernel_target import')
