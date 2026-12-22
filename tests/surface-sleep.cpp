@@ -83,6 +83,7 @@ int main()
     after({}); assert(sleepFor(60) == 60 && gLast == Nothing);                                          // nothing happens
     after({{35, [] { press(true); }}, {37, [] { press(false); }}}); assert(sleepFor(60) == 3 && gLast == Key);
     press(true); after({{20, [] { press(false); }}, {50, [] { press(true); }}}); assert(sleepFor(60) == 5 && gLast == Key); press(false);   // still down from before
+    after({{24, [] { press(true); }}, {25, [] { press(false); }}}); assert(sleepFor(60) == 2 && gLast == Key);                             // a tap of a tenth of a second
     pin(2, false); after({{42, [] { pin(2, true); }}}); assert(sleepFor(60) == 4 && gLast == Cover);    // slept by closing it
     after({{20, [] { pin(2, false); }}, {80, [] { pin(2, true); }}}); assert(sleepFor(60) == 8 && gLast == Cover);                          // closing alone does not wake
     after({{11, [] { pin(43, false); }}}); assert(sleepFor(60) == 1 && gLast == Touch);

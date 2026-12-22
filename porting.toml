@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "Review of round 43 (2026-12-22): tests/boot-args.py counts the boot program's rtc= argument; with it the entries sleep and all were over 1023 characters and would have started without the firmware's time. Both leave out exec-log and metal-rows. Entry all (key 3) is now the four hands-off trials at once: wifi:4, bt:2, 5g:3, audio:2; modem alone has no number key.",
   ".github/workflows/stage1-kernel.yml: changed for round 43 (sleep, GPU clock, USB 3; see power, gpu and storage). Nothing else specific to this area changed.",
   "patches/xnu/series: the kernel patch for launchd jobs is gone (see packaging). Nothing else specific to this area changed.",
   "patches/xnu/series: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
@@ -281,6 +282,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Review of round 43 before its first build (2026-12-22): the SuperSpeed wait records which link states each root port went through ('link states seen', one bit a state), so one failed trial tells no receiver (RxDetect only: cable or orientation) from a receiver that does not train (Polling, compliance: lane settings).",
   "Round 43 (2026-12-22, written and simulated, not built or run): menu entry usb3 (surface-usb3=1) tries SuperSpeed on the system disk's own port. Before the lanes start, SurfaceRails.cpp asks the always-on processor for the supplies of the machine's ACPI power table for USB0/USB1 in D0: L2F_E0 936 mV, L4H_E0 1200 mV, L3F_E0 912 mV (port 0) or L1H_E0 936 mV (port 1), clock output C6A_E0. Boot 35's trial had none of these votes and was on the dock's port; the dock may have no SuperSpeed lanes of its own. At hand-off the firmware had the lanes of both ports running and saw no SuperSpeed device on either, so the cable of the T7 is a candidate as well. Falls back to USB 2.",
   "package/yoga-usb/SurfaceAudio.cpp: changed for the audio processor of round 42 (see audio). Nothing else specific to this area changed.",
   "package/qbt/LICENSE: changed for the Bluetooth trial of round 42 on dev (see network). Nothing else specific to this area changed.",
@@ -363,6 +365,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Review of round 43 before its first build (2026-12-22): the bus table has one row for each different bandwidth and a point names its row, as Linux's a6xx_gmu_build_bw_table (572 and 760 MHz share one); the heat limit reads sensors 1 to 14 of block 7 and, since the table is a larger chip's, also the hottest of all eight blocks (one step back above 95 C anywhere).",
   "Round 43 (2026-12-22, written and simulated, not built or run): surface-gpu-opp=2/3/4 gives the GMU all points from 410 MHz up to 572, 760 or 915 MHz with their bus votes, and turns on the adaptive clock distribution as Linux does (a6xx_gmu_acd_probe, a6xx_hfi_enable_acd): AOSS message {class: gpu, res: acd, val: 1}, feature 12, table 7 with the words of glymur.dtsi; without the AOSS's answer it stays at 410 MHz. A thread votes by the busy counter 0x1fca0 (up above 60 %, down a step after 0.5 s below 25 %), goes back a step above 85 C on tsens7 and does not run without a valid sensor; after a hang the top step is gone for the boot. Entries gpufast (key 7), opp572, opp915. The table is Glymur's, this part's own is not known. tests/surface-gpu-gmu.sh: PASS.",
   "tools/build-surface-gpu-addon-ci.py: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
   "Device, round 40 (2026-12-22): Safari ends at its start in GLDDeviceRec::initWithDisplayMask (MTLReleaseAssertionFailure) below CGLQueryRendererInfo: Apple's OpenGL on Metal knows no vendor in the device's vendorName. patches/adreno-metal/0002 adds NVIDIA-compat to it, as UniXNU's NativeMetal does for the same system. Not yet built.",
@@ -545,6 +548,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceUsbInput.cpp: changed in the review of round 43 (see gpu, power, storage and configuration). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceInput.cpp: changed for the Bluetooth trial of round 42 on dev (see network). Nothing else specific to this area changed.",
   "Round 40 on the device (owner, 2026-12-22): the cover's keyboard types and its touchpad moves and clicks; no scrolling and no Trackpad pane, as the pad was shown as the mouse it plays. Round 41, not yet built: SurfaceTrackpad.cpp switches it to Precision Touchpad reports (package/snap-touchpad, Snapintosh's MIT code as changed by Snapdragon-Hackintosh) and shows them as an Apple multitouch device (05ac:0002, which the personality Trackpad HID Bridge - MT of AppleTopCaseHIDEventDriver takes; that kext and AppleMultitouchDriver are among the pinned prelink roots). A plain mouse with a wheel is fed from the same fingers until WindowServer reads the frames, and if it never does. surface-trackpad=0 is the old way (menu entry mousepad), 2 the mouse with the wheel only. The cover's driver is on by default now. Host test tests/surface-trackpad.sh.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry all: the touchscreen works (owner). The keyboard cover, its touchpad and the battery did not: 54 bytes sent and 30 received in each of five tries, no line error, no frame. Round 40, branch drivers, not yet built or run (2026-12-22): the cause: surface_geni.c set the FIFO packing for I2C (0x7f8fe, highest bit first) where a serial line wants 0x4380e, the value the firmware had left and the log shows. The 30 bytes were three refusals of mirrored messages. tests/surface-sam.c reads the packing registers now and fails with the old values. The touchscreen is on without a switch; surface-touch=0 turns it off.",
@@ -692,6 +696,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Review of round 43 before its first build (2026-12-22): asleep, the pins and the power key are looked at every 20 ms instead of 180 (a tap on the key can be shorter), awake every 25 ms. Wi-Fi is polled and has no interrupt of its own, so nothing unmasked is left to keep the waiting core busy.",
   "Host test tests/surface-sleep.sh UNIXNU_SHENG_CHECKOUT: what ends a sleep and what does not, the light, the key's channel, supplies and mailbox: PASS on Linux, 2026-12-22. The kernel patch series (160) applies in order; the two C files give the same compiler messages with and without the patch against partial headers.",
   "Round 43 (2026-12-22, written and simulated, not built or run): system sleep, only with platform-sleep=1 (menu entry sleep). patches/xnu/surface-platform-sleep.patch, after UniXNU-sheng 70a7880, calls the pinned ArmCpu's platform sleep: the other cores PSCI CPU_OFF, the boot core in WFI, back through arm_init_cpu. patches/armcpu/surface-sleep-poll.patch lets the board's one-second tick end the wait. package/yoga-usb/SurfaceSleep.cpp looks five times a second at TLMM 2 (cover), TLMM 43 (touch, low) and the PMK8850 power key (block 0x13, status 0x1310 bit 7, read through the version 8 arbiter's observer channel of execution environment 0); it turns the panel's light off (TLMM 18) only while the core really waits, asks for sleep on a short key press and two seconds after the cover closes, and claims the wake. xhci_now_us leaves the sleep out. platform-sleep-wake-after=300 in the entry. No deep state: USB, memory, GPU and radios stay powered.",
   "Round 40 on the device (owner, 2026-12-22): the menu bar shows the battery's level (100 %) and that it is being charged.",
@@ -798,6 +803,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed in the review of round 43 (see gpu, power, storage and configuration). Nothing else specific to this area changed.",
   ".github/workflows/stage1-kernel.yml: changed for round 43 (sleep, GPU clock, USB 3; see power, gpu and storage). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for the audio processor of round 42 (see audio). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for the Bluetooth trial of round 42 on dev (see network). Nothing else specific to this area changed.",

@@ -258,8 +258,8 @@ bool yogaUsbStart(const char **reason)
             fast = !yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
             yoga_usb_msc_fast_ms = 0;
             surface_usb3_describe(diskController, fast ? "disk started" : "no link");
-            if (!fast) printf("Surface USB3: disk start: xHCI step %u, storage step %u, portsc=0x%x 0x%x\n", storage.controller.stats.init_step,
-                              storage.step, xhci_portsc(&storage.controller, 1), xhci_portsc(&storage.controller, 2));
+            if (!fast) printf("Surface USB3: disk start: xHCI step %u, storage step %u, portsc=0x%x 0x%x, link states seen %x %x\n", storage.controller.stats.init_step,
+                              storage.step, xhci_portsc(&storage.controller, 1), xhci_portsc(&storage.controller, 2), xhci_link_seen[0], xhci_link_seen[1]);
         }
         if (!fast) surface_usb3_stop(diskController);
         printf("Surface USB3: the system disk runs at %s speed\n", fast ? "SuperSpeed" : "USB 2");

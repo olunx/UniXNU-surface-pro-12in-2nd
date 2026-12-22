@@ -1892,10 +1892,10 @@ static const SurfaceGmuArena::Point kSurfacePoints[] = {
 };
 extern "C" int surface_aoss_send(const char *text);     // SurfaceRails.cpp
 static struct {
-    uint32_t points, now, limit, votes, failed, hot, cooled, dropped, busy;
+    uint32_t points, now, limit, votes, failed, hot, chipHot, cooled, dropped, busy;
     uint32_t khz[SurfaceGmuArena::kMaxPoints + 1u];
     uint64_t spent[SurfaceGmuArena::kMaxPoints + 1u];   // ms at each point
-    volatile uint32_t *sensors;
+    volatile uint32_t *sensors[8];                      // the chip's eight sensor blocks; the GPU's are in the last
 } gSurfaceClock;
 
 void surfaceChoosePoints(SurfaceGmuArena &arena) {
@@ -1922,22 +1922,28 @@ void surfaceChoosePoints(SurfaceGmuArena &arena) {
           want < 2u ? "not needed" : acd ? "on" : "left out", told);
 }
 
-// The hottest of the GPU's own sensors in tenths of a degree (tsens7, 1 to 9 in glymur.dtsi), 0 if none is valid.
-uint32_t surfaceGpuHeat() {
-    int32_t top = 0;
-    for (uint32_t n = 1; gSurfaceClock.sensors && n < 10u; ++n) {
-        uint32_t v = 0;
-        uint64_t esr = 0;
-        if (!yoga_safe_mmio_rd32(gSurfaceClock.sensors + (0xa0u + 4u * n) / 4u, &v, &esr)) { gSurfaceClock.sensors = nullptr; return 0; }
-        const int32_t t = static_cast<int32_t>(v << 20) >> 20;
-        if ((v >> 21 & 1u) && t > top && t < 1500) top = t;
+// Tenths of a degree, 0 if no sensor is valid: the hottest of the GPU's own sensors (block 7, sensors 1 to 14 in glymur.dtsi), and of all the chip's.
+// This part is a smaller chip than the table was written for, so the second is watched as well: whatever the first sits on, the chip does not get hot.
+uint32_t surfaceGpuHeat(uint32_t *chip) {
+    int32_t own = 0, all = 0;
+    for (uint32_t block = 0; block < 8u; ++block) {
+        for (uint32_t n = 0; gSurfaceClock.sensors[block] && n < 16u; ++n) {
+            uint32_t v = 0;
+            uint64_t esr = 0;
+            if (!yoga_safe_mmio_rd32(gSurfaceClock.sensors[block] + (0xa0u + 4u * n) / 4u, &v, &esr)) { gSurfaceClock.sensors[block] = nullptr; break; }
+            const int32_t t = static_cast<int32_t>(v << 20) >> 20;
+            if (!(v >> 21 & 1u) || t <= 0 || t >= 1500) continue;
+            if (t > all) all = t;
+            if (block == 7u && n >= 1u && n <= 14u && t > own) own = t;
+        }
     }
-    return static_cast<uint32_t>(top);
+    *chip = static_cast<uint32_t>(all);
+    return static_cast<uint32_t>(own ? own : all);
 }
 
 bool surfaceVote(uint32_t point) {
-    const uint32_t vote[3] = {1u, point, point};
     SurfaceGmuReport &rep = gSurfaceGmuRep;
+    const uint32_t vote[3] = {1u, point, rep.bwIndex[point]};
     const int32_t r = SurfaceGpuGmu::hfiMessage(
         gGmuMisc.va + 0x8000u, 30u, vote, 3u, [](uint32_t dw) { return gpuRd(dw); }, [](uint32_t dw, uint32_t v) { gpuWr(dw, v); },
         [](const void *va, size_t len) { cleanVa(va, len); }, [](unsigned us) { if (us >= 1000u) IOSleep(us / 1000u); else IODelay(us); }, rep);
@@ -1984,10 +1990,12 @@ void surfaceClockThread(void *, wait_result_t) {
         }
         if (now - looked >= 2000u) {
             looked = now;
-            const uint32_t heat = surfaceGpuHeat();
+            uint32_t chip = 0;
+            const uint32_t heat = surfaceGpuHeat(&chip);
             if (heat > gSurfaceClock.hot) gSurfaceClock.hot = heat;
-            if ((!heat || heat > 850u) && gSurfaceClock.limit > 1u) { gSurfaceClock.limit -= 1u; ++gSurfaceClock.cooled; }
-            else if (heat && heat < 750u && gSurfaceClock.limit < ceiling) gSurfaceClock.limit += 1u;
+            if (chip > gSurfaceClock.chipHot) gSurfaceClock.chipHot = chip;
+            if ((!heat || heat > 850u || chip > 950u) && gSurfaceClock.limit > 1u) { gSurfaceClock.limit -= 1u; ++gSurfaceClock.cooled; }
+            else if (heat && heat < 750u && chip < 850u && gSurfaceClock.limit < ceiling) gSurfaceClock.limit += 1u;
         }
         uint32_t want = gSurfaceClock.now;
         if (share > 25u) idleSince = now;
@@ -2002,10 +2010,14 @@ void surfaceClockThread(void *, wait_result_t) {
 
 void surfaceStartClock() {
     if (gSurfaceClock.points < 2u) return;
-    IOMemoryMap *map = mapRange(0x0c233000u, 0x1000u, kIOMapInhibitCache, kIOMapReadOnly);
-    gSurfaceClock.sensors = map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
-    const uint32_t heat = surfaceGpuHeat();
-    IOLog("Surface GPU clock: its sensors say %u.%u C%s\n", heat / 10u, heat % 10u, heat ? "" : ": none valid, staying at the first step");
+    for (uint32_t block = 0; block < 8u; ++block) {
+        IOMemoryMap *map = mapRange(0x0c22c000u + 0x1000u * block, 0x1000u, kIOMapInhibitCache, kIOMapReadOnly);
+        gSurfaceClock.sensors[block] = map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
+    }
+    uint32_t chip = 0;
+    const uint32_t heat = surfaceGpuHeat(&chip);
+    IOLog("Surface GPU clock: its sensors say %u.%u C, the chip's hottest %u.%u C%s\n", heat / 10u, heat % 10u, chip / 10u, chip % 10u,
+          heat ? "" : ": none valid, staying at the first step");
     if (!heat) return;                                      // nothing would stop it from getting too hot
     thread_t thread = nullptr;
     if (kernel_thread_start(surfaceClockThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
@@ -2111,7 +2123,7 @@ bool surfaceLiveBringup() {
           rep.hfiLastErr, rep.oobG2h, rep.gxPwrStatus, unsigned(rep.gxOn), rep.rbbmStatus, rep.sliceMask);
     for (uint32_t n = 1; n <= arena.points; ++n) {
         IOLog("Surface GPU live votes %u: gx=%x/%x dep=%x cx=%x bw=%x/%x/%x\n", n, rep.gxVote[0], rep.gxVote[n], rep.depVote[n], rep.cxVote[1],
-              rep.bwVote[n][0], rep.bwVote[n][1], rep.bwVote[n][2]);
+              rep.bwVote[rep.bwIndex[n]][0], rep.bwVote[rep.bwIndex[n]][1], rep.bwVote[rep.bwIndex[n]][2]);
     }
     for (unsigned i = 0; i < rep.faultCount && i < 6u; ++i) {
         IOLog("Surface GPU live GMU FAULT[%u]: step=%u region=%u off=0x%x %s esr=0x%llx\n", i, unsigned(rep.faults[i].step),
@@ -2389,8 +2401,8 @@ extern "C" void surface_gpu_live_report(void) {
     if (gSurface && __atomic_load_n(&gLiveActive, __ATOMIC_ACQUIRE)) yoga_gpu_live_status_report();
     if (gSurfaceClock.points > 1u) {
         const auto &c = gSurfaceClock;
-        IOLog("Surface GPU clock: now %u MHz, limit %u, busy %u%%, votes %u (%u refused), %u.%u C at most, held back %u times, hangs %u; s at 410/572/760/915: %llu/%llu/%llu/%llu\n",
-              c.khz[c.now] / 1000u, c.khz[c.limit] / 1000u, c.busy, c.votes, c.failed, c.hot / 10u, c.hot % 10u, c.cooled, c.dropped,
+        IOLog("Surface GPU clock: now %u MHz, limit %u, busy %u%%, votes %u (%u refused), %u.%u C at most (chip %u.%u), held back %u times, hangs %u; s at 410/572/760/915: %llu/%llu/%llu/%llu\n",
+              c.khz[c.now] / 1000u, c.khz[c.limit] / 1000u, c.busy, c.votes, c.failed, c.hot / 10u, c.hot % 10u, c.chipHot / 10u, c.chipHot % 10u, c.cooled, c.dropped,
               c.spent[1] / 1000u, c.spent[2] / 1000u, c.spent[3] / 1000u, c.spent[4] / 1000u);
     }
 }

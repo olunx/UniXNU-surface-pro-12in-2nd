@@ -79,6 +79,7 @@ struct SurfaceGmuReport {
     uint32_t gfxCount = 0, secCount = 0, mxCount = 0, cxCount = 0, gbxCount = 0;
     uint32_t gxVote[8] = {}, depVote[8] = {}, cxVote[2] = {};
     uint32_t bcmAddr[4] = {}, bcmUnit[3] = {}, bcmWidthVcd[3] = {}, bwVote[8][3] = {}, ddrWait = 0;
+    uint32_t bwLevels = 0, bwIndex[8] = {};   // bus rows besides "off"; the row of each operating point (several points can share one)
     uint32_t hfiStepMask = 0, hfiRxId = 0, hfiRxWords[4] = {}, hfiErrCode = 0, hfiErrPayload[2] = {};
     int32_t hfiLastErr = 0;
     uint32_t hfiSequence = 0;     // of the last message to the GMU; later ones go on from here
@@ -891,12 +892,21 @@ struct SurfaceGpuGmu {
             stopGmu();
             return;
         }
+        // One bus row for each different bandwidth, as Linux's a6xx_gmu_build_bw_table; a point names its row.
+        uint32_t rowKbps[SurfaceGmuArena::kMaxPoints + 1u] = {};
+        rep.bwLevels = 0;
+        for (uint32_t n = 1; n <= points; ++n) {
+            uint32_t row = 1;
+            while (row <= rep.bwLevels && rowKbps[row] != arena.point[n - 1u].kbps) ++row;
+            if (row > rep.bwLevels) rowKbps[rep.bwLevels = row] = arena.point[n - 1u].kbps;
+            rep.bwIndex[n] = row;
+        }
         for (unsigned i = 0; i < 3u; ++i) {
             const bool commit = i == 2u || ((rep.bcmWidthVcd[i] >> 16) & 0xffu) != ((rep.bcmWidthVcd[i + 1u] >> 16) & 0xffu);
             rep.bwVote[0][i] = YogaGpuBringup::bcmCmd(commit, false, 0u, 0u);
             if (commit) rep.ddrWait |= 1u << i;
-            for (uint32_t n = 1; n <= points; ++n) {
-                const uint32_t kbps = arena.point[n - 1u].kbps;
+            for (uint32_t n = 1; n <= rep.bwLevels; ++n) {
+                const uint32_t kbps = rowKbps[n];
                 if (i == 2u) {
                     rep.bwVote[n][i] = YogaGpuBringup::bcmCmd(commit, true, 0u, kbps >= kAcvPerfModeBw ? kAcvPerfMode : 0u);
                     continue;
@@ -935,7 +945,7 @@ struct SurfaceGpuGmu {
         // a6xx_hfi_msg_bw_table without its header: 5 counts and masks, 6 + 2*6 CNOC words, 8 + 16*8 DDR words.
         // Boot 11 sent 158 words and the GMU answered error 3 (invalid parameter).
         uint32_t bw[159] = {};
-        bw[0] = points + 1u;     // bw_level_num: one for each operating point
+        bw[0] = rep.bwLevels + 1u;   // bw_level_num
         bw[1] = 1u;              // cnoc_cmds_num
         bw[2] = 3u;              // ddr_cmds_num
         bw[3] = 1u;              // cnoc_wait_bitmask
@@ -945,7 +955,7 @@ struct SurfaceGpuGmu {
         bw[17] = YogaGpuBringup::bcmCmd(true, true, 0u, 1u);
         for (unsigned i = 0; i < 3u; ++i) {
             bw[23u + i] = rep.bcmAddr[i];
-            for (uint32_t n = 0; n <= points; ++n) bw[31u + 8u * n + i] = rep.bwVote[n][i];
+            for (uint32_t n = 0; n <= rep.bwLevels; ++n) bw[31u + 8u * n + i] = rep.bwVote[n][i];
         }
         // a6xx_hfi_enable_acd: the feature on (HFI_FEATURE_ACD 12), then its table without the header: version, the points that have a
         // word (bit n for perf index n), stride, count, 32 words. Only if a point needs it; the caller has told the AOSS before.
@@ -957,7 +967,7 @@ struct SurfaceGpuGmu {
             acd[4u + acd[3]++] = arena.point[n - 1u].acd;
         }
         const uint32_t zero[2] = {0u, 0u};
-        const uint32_t vote[3] = {1u, arena.start, arena.start};   // ack_type blocking, perf index, bus index
+        const uint32_t vote[3] = {1u, arena.start, rep.bwIndex[arena.start]};   // ack_type blocking, perf index, bus index
         const bool started = step(0u, "hfi-perf-fail", 15u, perf, perfWords) && step(1u, "hfi-bw-fail", 3u, bw, 159u) &&
                              (!acd[3] || (step(5u, "hfi-acd-feature-fail", 11u, acdOn, 3u) && step(6u, "hfi-acd-fail", 7u, acd, 36u))) &&
                              step(2u, "hfi-cfw-fail", 14u, zero, 1u) && step(3u, "hfi-start-fail", 10u, nullptr, 0u) &&

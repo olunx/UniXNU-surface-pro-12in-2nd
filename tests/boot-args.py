@@ -13,7 +13,7 @@ root = Path(__file__).resolve().parents[1]
 disk = runpy.run_path(str(root / 'tools/make-surface-usb-disk.py'))
 main = ' '.join(tomllib.loads((root / 'board.toml').read_text())['payload']['kernel_args']) + ' native-source-storage=1 yoga-usb-root=1'
 big = {n: (10 ** 9 - 1, 10 ** 9 - 1) for n in range(1, 6)}                    # nine digits, more than a 400 GB offset has
-added = len(' ' + disk['storage_arguments'](big, (10 ** 9 - 1) * 512, '0' * 32))
+added = len(' ' + disk['storage_arguments'](big, (10 ** 9 - 1) * 512, '0' * 32)) + len(' rtc=1798000000')   # the boot program's (patch-darwinboot-el2.py), dropped without room
 longest = (0, '')
 # The packing refuses an id that is no identifier, at the end of the build; the menu's number keys count the entries, the main one first.
 for number, variant in enumerate(tomllib.loads((root / 'boot-menu.toml').read_text())['variant'], 2):
@@ -50,10 +50,10 @@ with tempfile.TemporaryDirectory() as temp:
 
     entry = {v['id']: ' '.join(v.get('add', [])) for v in tomllib.loads((root / 'boot-menu.toml').read_text())['variant']}
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
-    assert ask(entry['all'], *names) == ['0', '4', '1', '1', '0', '2'] and ask(entry['modem'], *names) == ['0', '0', '0', '0', '0', '3']
+    assert ask(entry['all'], *names) == ['0', '4', '2', '0', '0', '3'] and ask(entry['modem'], *names) == ['0', '0', '0', '0', '0', '3']
     # A data connection, and one when roaming, only where the entry's title says so.
     for name, line in entry.items():
-        assert ask(line, '5g')[0] == {'all': '2', 'modem': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
+        assert ask(line, '5g')[0] == {'all': '3', 'modem': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
     assert ask(entry['ufs'], *names) == ['0', '0', '0', '0', '1', '0'] and ask('-v', *names) == ['0'] * 6
     names = ('cover', 'touch', 'perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     assert ask('surface-on=covers,cov,wifi:x,perf:2 surface-bt=1 surface-touch=0', *names) == ['0', '0', '2', '0', '1', '0', '0', '0']

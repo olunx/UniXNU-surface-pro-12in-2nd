@@ -242,13 +242,15 @@ int main(int argc, char **argv) {
             const unsigned n2 = points ? points : 1;
             const auto &perf = *of(15), &bus = *of(3), &first = *of(30);
             assert(perf.size() == 1 + 4 + 3 * (n2 + 1) + 6 && perf[3] == n2 + 1 && perf[4] == 3 && perf[7] == 0 && perf[6] == 0xffffffff);
-            assert(bus.size() == 160 && bus[1] == n2 + 1 && first[1] == 1 && first[2] == 1 && first[3] == 1);
+            const unsigned rowOf[5] = {0, 1, 2, 2, 3}, rows = points ? rowOf[points] : 1;                  // 572 and 760 MHz share a bandwidth
+            assert(bus.size() == 160 && bus[1] == rows + 1 && rep.bwLevels == rows && first[1] == 1 && first[2] == 1 && first[3] == 1);
             static const uint32_t gfxLevel[5] = {0, 64, 128, 192, 256};
             for (unsigned k = 1; k <= n2; ++k) {
                 assert(perf[5 + 3 * k + 2] == (points ? table[k - 1].khz : 310000));
                 if (points) assert(perf[5 + 3 * k] >> 16 == gfxLevel[k]);
-                assert(bus[32 + 8 * k] == rep.bwVote[k][0] && (bus[32 + 8 * k] >> 29 & 1) && (k == 1 || (bus[32 + 8 * k] & 0x3fff) >= (bus[24 + 8 * k] & 0x3fff)));
-                assert(bus[34 + 8 * k] == ((points && k == 4) ? (rep.bwVote[1][2] | 4u) : rep.bwVote[1][2]));
+                const unsigned row = points ? rowOf[k] : 1;
+                assert(rep.bwIndex[k] == row && bus[32 + 8 * row] == rep.bwVote[row][0] && (bus[32 + 8 * row] >> 29 & 1) && (row == 1 || (bus[32 + 8 * row] & 0x3fff) >= (bus[24 + 8 * row] & 0x3fff)));
+                assert(bus[34 + 8 * row] == ((points && k == 4) ? (rep.bwVote[1][2] | 4u) : rep.bwVote[1][2]));
             }
             if (points > 1) {
                 const auto &on = *of(11), &acd = *of(7);
@@ -260,7 +262,7 @@ int main(int argc, char **argv) {
                 assert(iPerf < iAcd && iAcd < iStart);
                 // Later changes of the clock use the same queues, past their end and round again.
                 for (unsigned k = 0; k < 600; ++k) {
-                    const uint32_t vote[3] = {1, 1 + k % points, 1 + k % points};
+                    const uint32_t vote[3] = {1, 1 + k % points, rep.bwIndex[1 + k % points]};
                     const int32_t sent = G::hfiMessage(misc + 0x8000, 30, vote, 3, [](uint32_t dw) { return gpu[dw]; },
                         [](uint32_t dw, uint32_t v) { if (dw == G::kG2hIrqClr) gpu[G::kG2hIrqInfo] &= ~v; else if (dw == G::kH2gIrqSet) gmuService(); }, [](const void *, size_t) {}, [](unsigned) {}, rep);
                     assert(!sent && received.back().size() == 4 && received.back()[2] == vote[1] && received.back()[3] == vote[2]);

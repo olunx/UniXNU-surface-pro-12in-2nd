@@ -333,8 +333,8 @@ void tryLanes()
         const int init = xhci_init(&x, gUsb.base, gUsb.dma, gUsb.bus, gUsb.bytes);
         port = init ? 0 : xhci_wait_superspeed(&x, 3000);
         surface_usb3_describe(gIndex, port ? "link up" : "no link");
-        IOLog("Surface USB3: port %u, orientation %u: controller=%d link port=%u portsc=%x %x\n", gIndex, reversed, init, port,
-              init ? 0 : xhci_portsc(&x, 1), init ? 0 : xhci_portsc(&x, 2));
+        IOLog("Surface USB3: port %u, orientation %u: controller=%d link port=%u portsc=%x %x, link states seen %x %x\n", gIndex, reversed, init, port,
+              init ? 0 : xhci_portsc(&x, 1), init ? 0 : xhci_portsc(&x, 2), xhci_link_seen[0], xhci_link_seen[1]);
         xhci_stop(&x);
     }
     if (!port) surface_usb3_stop(gIndex);

@@ -89,6 +89,7 @@ int main() {
     x.event_cycle = 1;
     regs[0x40000400] = 0x20206e1 & ~0x200u; regs[0x40000410] = 0x20002a0;
     const uint64_t t = now; assert(xhci_wait_superspeed(&x, 900) == 0 && now - t >= 900000 && (regs[0x40000400] & 0x210) == 0x210);
-    regs[0x40000410] = 0x1203; assert(xhci_wait_superspeed(&x, 900) == 2);
+    assert((xhci_link_seen[1] & 0x20) && !(xhci_link_seen[1] & 0x81));                              // RxDetect only: no receiver
+    regs[0x40000410] = 0x1203; assert(xhci_wait_superspeed(&x, 900) == 2 && (xhci_link_seen[1] & 1));
     puts("PASS: lane PHY sequence on both ports, both ways round, warm and cold; SuperSpeed wait");
 }

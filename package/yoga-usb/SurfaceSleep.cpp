@@ -2,7 +2,7 @@
 // System sleep (boot argument platform-sleep=1). macOS puts its programs and drivers to sleep, the kernel turns five cores off and the CPU driver
 // lets the last one wait (ArmCpu's platform sleep, patches/xnu/surface-platform-sleep.patch). This file says what ends the wait, and puts the
 // panel's light out for its length: so a dark screen means that the machine really sleeps.
-// - The wait looks five times a second at the cover's magnet switch (pin 2, low when closed), the touchscreen's interrupt pin (43, low when it
+// - The wait looks fifty times a second (a tap on the key can be shorter than a tenth of a second) at the cover's magnet switch (pin 2, low when closed), the touchscreen's interrupt pin (43, low when it
 //   has something to say) and the power key (PMK8850, real-time status). No interrupt has to be set up for that. platform-sleep-wake-after=N
 //   ends it after N seconds in any case.
 // - Asleep is asked for from the Apple menu, by a short press of the power key, or by closing the cover.
@@ -156,11 +156,11 @@ void restore()
     surface_slept_ticks = surface_slept_ticks + (ticks() - gBegan);
     gSleeps = gSleeps + 1;
 }
-// Once a second for 0.9 seconds: a look, then the core waits for its own timer, five times. The CPU driver sets that timer again afterwards.
+// Once a second for 0.9 seconds: a look, then the core waits 20 ms for its own timer, 45 times. The CPU driver sets that timer again afterwards.
 void tick()
 {
-    const uint64_t step = rate() * 180 / 1000;
-    for (unsigned n = 0; n < 5; ++n) {
+    const uint64_t step = rate() / 50;
+    for (unsigned n = 0; n < 45; ++n) {
         look();
         if (gReason) return;
         const uint64_t until = ticks() + step, on = 1;
@@ -230,7 +230,7 @@ void body(void *, wait_result_t)
     bool wasDown = true, wasClosed = true, armed = false;
     uint64_t down = 0, closed = 0;
     for (;;) {
-        IOSleep(100);
+        IOSleep(25);
         const uint64_t now = milliseconds();
         if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; continue; }
         const int key = powerKey();

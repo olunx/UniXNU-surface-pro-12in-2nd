@@ -368,8 +368,13 @@ static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t co
     return 0;
 }
 
+/* Bit n: link state n was seen on that root port during the last wait (5 RxDetect: no receiver found; 7 Polling: one found, training;
+ * 10 compliance: training gave up; 0 U0: link). Tells a cable without the fast wires from lanes that do not train. */
+uint16_t xhci_link_seen[4];
+
 uint32_t xhci_wait_superspeed(struct xhci *x, uint32_t timeout_ms)
 {
+    for (uint32_t n = 0; n < 4; n++) xhci_link_seen[n] = 0;
     const uint64_t start = xhci_now_us(), length = (uint64_t)timeout_ms * 1000;
     struct xhci_event event;
     int nudged = 0;
@@ -381,6 +386,7 @@ uint32_t xhci_wait_superspeed(struct xhci *x, uint32_t timeout_ms)
         const uint64_t passed = xhci_now_us() - start;
         for (uint32_t n = 1; n <= x->max_ports; n++) {
             const uint32_t status = xhci_portsc(x, n);
+            if (n <= 4) xhci_link_seen[n - 1] |= (uint16_t)(1u << ((status >> 5) & 15));
             if (((status >> 10) & 15) >= 4 && (status & P_CCS) && (status & P_PED)) return n;
         }
         if (passed >= length) return 0;
