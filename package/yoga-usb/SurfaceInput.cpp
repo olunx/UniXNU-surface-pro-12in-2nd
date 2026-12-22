@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The Surface Pro 12-inch 2nd Edition's own input: the keyboard cover behind the Surface controller (surface_sam.c over the UART of
+// surface_geni.c) and the touchscreen (package/snap-i2c over I2C, surface_touch.c). Both are polled, each on its own thread; a fault
+// on a register ends that thread, not the system. Where things are: the ACPI tables of this machine (SSH on UR23, ITCH on I2C9) and
+// Linux's glymur.dtsi and gcc-glymur.c.
+#include "SurfaceInput.h"
+#include "surface_geni.h"
+#include "surface_sam.h"
+#include "surface_touch.h"
+#include "usb_hid.h"
+#include "../snap-i2c/i2c-hid.h"
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+
+extern "C" {
+extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
+extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
+}
+
+namespace {
+
+class Registers {
+    IOMemoryMap *map = nullptr;
+public:
+    volatile bool faulted = false;
+    uint32_t faultAt = 0;
+    bool open(uint64_t physical, uint32_t bytes)
+    {
+        IODeviceMemory *memory = IODeviceMemory::withRange(physical, bytes);
+        map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (memory) memory->release();
+        return map != nullptr;
+    }
+    uint32_t read(uint32_t at)
+    {
+        uint32_t value = 0;
+        uint64_t esr = 0;
+        if (faulted) return 0;
+        if (!yoga_safe_mmio_rd32(reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress() + at), &value, &esr)) {
+            faulted = true;
+            faultAt = at;
+            return 0;
+        }
+        return value;
+    }
+    void write(uint32_t at, uint32_t value)
+    {
+        uint64_t esr = 0;
+        if (faulted) return;
+        if (!yoga_safe_mmio_wr32(reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress() + at), value, &esr)) {
+            faulted = true;
+            faultAt = at;
+        }
+    }
+};
+
+uint64_t microseconds()
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000;
+}
+void pause(uint32_t us) { IOSleep(us < 1000 ? 1 : us / 1000); }
+
+// The clocks of one serial engine. Branches are switched on by votes (0x62018, 0x62020) shared with other engines of the wrapper, so
+// bits are only added. The rate is set only when it is not already right.
+struct Engine {
+    const char *name;
+    uint64_t registers, wrapper;
+    uint32_t vote18, vote20, branch, rate;                  // bits, the engine's branch, its rate generator
+    uint32_t cfg, m, n;                                     // the generator's setting: source and divider, and the fraction m/n
+};
+constexpr uint64_t kGcc = 0x00100000;
+constexpr uint32_t kGccBytes = 0xc6000;
+constexpr Engine kCoverEngine = {"cover", 0x00898000, 0x008c0000, 1u << 26 | 1u << 27 | 1u << 28 | 1u << 29, 1u << 4, 0xb451c, 0xb466c,
+                                 6u << 8 | 2u << 12 | 1u, 16, 75};                        // 300 MHz * 16 / 75 = 64 MHz = 16 * 4 Mbaud
+constexpr Engine kTouchEngine = {"touch", 0x00a80000, 0x00ac0000, 1u << 11 | 1u << 12 | 1u << 13 | 1u << 14 | 1u << 15, 0, 0xb3004, 0xb3014,
+                                 1u, 0, 0};                                              // the 19.2 MHz crystal
+
+bool clocks(const Engine &e, Registers &gcc)
+{
+    if (!gcc.open(kGcc, kGccBytes)) return false;
+    const uint32_t before[6] = {gcc.read(0x62018), gcc.read(0x62020), gcc.read(e.branch), gcc.read(e.rate + 4), gcc.read(e.rate + 8), gcc.read(e.rate + 12)};
+    IOLog("Surface %s: clocks as found: votes=%x/%x branch=%x cfg=%x m=%x n=%x\n", e.name, before[0], before[1], before[2], before[3], before[4], before[5]);
+    IOSleep(2200);                                          // this line reaches the disk's log before anything is changed
+    if ((before[0] & e.vote18) != e.vote18) gcc.write(0x62018, before[0] | e.vote18);
+    if ((before[1] & e.vote20) != e.vote20) gcc.write(0x62020, gcc.read(0x62020) | e.vote20);
+    const bool fraction = e.n != 0;
+    if ((before[3] & 0x371fu) != e.cfg || (fraction && (before[4] != e.m || (before[5] & 0xffffu) != (~(e.n - e.m) & 0xffffu)))) {
+        gcc.write(e.rate + 8, e.m);
+        gcc.write(e.rate + 12, fraction ? ~(e.n - e.m) & 0xffffu : 0);
+        gcc.write(e.rate + 16, fraction ? ~e.n & 0xffffu : 0);
+        gcc.write(e.rate + 4, e.cfg);
+        gcc.write(e.rate, gcc.read(e.rate) | 1u);
+        for (unsigned n = 0; n < 100 && (gcc.read(e.rate) & 1u); ++n) IODelay(10);
+    }
+    unsigned waited = 0;
+    while ((gcc.read(e.branch) >> 31) && waited < 100) { IODelay(10); ++waited; }
+    IOLog("Surface %s: clocks now: votes=%x/%x branch=%x rate=%x/%x fault=%u\n", e.name, gcc.read(0x62018), gcc.read(0x62020), gcc.read(e.branch),
+          gcc.read(e.rate), gcc.read(e.rate + 4), unsigned(gcc.faulted));
+    return !gcc.faulted && !(gcc.read(e.branch) >> 31);
+}
+
+uint32_t wrapperVersion(const Engine &e)
+{
+    Registers wrapper;
+    return wrapper.open(e.wrapper, 0x1000) ? wrapper.read(4) : 0;
+}
+
+// Pins (TLMM, 0x1000 a pin: configuration, then level). Numbers: the device tree this machine ran Linux with, whose authors took them
+// from its ACPI tables. Bits: 1:0 pull, 5:2 function, 8:6 strength, 9 output; level: 1 output, 0 input.
+constexpr uint64_t kPins = 0x0f100000;
+bool pinFunction(const char *name, Registers &pins, unsigned number, uint32_t function, uint32_t pull)
+{
+    const uint32_t at = number * 0x1000u, was = pins.read(at);
+    const bool right = (was >> 2 & 0xfu) == function;
+    if (!right) pins.write(at, (was & ~0x3ffu & ~(1u << 12)) | function << 2 | pull);
+    IOLog("Surface %s: pin %u: config=%x level=%x%s\n", name, number, was, pins.read(at + 4), right ? "" : ", function set");
+    return !pins.faulted;
+}
+// Returns whether the pin was not already driving that level.
+bool pinHigh(const char *name, Registers &pins, unsigned number)
+{
+    const uint32_t at = number * 0x1000u, was = pins.read(at), level = pins.read(at + 4);
+    const bool right = (was & 0x23cu) == 0x200u && (level & 2u);
+    if (!right) {
+        pins.write(at + 4, 2);
+        pins.write(at, (was & ~0x3ffu & ~(1u << 12)) | 1u << 9);
+    }
+    IOLog("Surface %s: pin %u: config=%x level=%x%s\n", name, number, was, level, right ? ", high already" : ", driven high");
+    return !right;
+}
+
+volatile int gCoverState, gTouchState;                      // 0 not asked for, 1 running, negative: why it ended
+
+// ---- The keyboard cover -----------------------------------------------------------------------------------------------------------
+
+struct Cover {
+    Registers gcc, uart;
+    geni_uart line;
+    sam controller;
+    IOLock *lock;
+    struct { void *client; uint32_t length; uint8_t bytes[32]; } output;
+};
+Cover *gCover;
+
+int coverSend(void *, const uint8_t *bytes, uint32_t length) { return gCover->uart.faulted ? -1 : geni_uart_send(&gCover->line, bytes, length); }
+uint32_t coverReceive(void *, uint8_t *bytes, uint32_t room) { return gCover->uart.faulted ? 0 : geni_uart_receive(&gCover->line, bytes, room); }
+uint64_t coverNow(void *) { return microseconds(); }
+void coverSleep(void *, uint32_t us) { pause(us); }
+bool coverOutput(void *, void *client, const uint8_t *bytes, uint32_t length)
+{
+    IOLockLock(gCover->lock);
+    const bool free = !gCover->output.client;
+    if (free) {
+        memcpy(gCover->output.bytes, bytes, length);
+        gCover->output.length = length;
+        gCover->output.client = client;
+    }
+    IOLockUnlock(gCover->lock);
+    return free;
+}
+void *coverAttach(void *, uint32_t instance, uint32_t vendor, uint32_t product, const uint8_t *descriptor, uint32_t length)
+{
+    return surface_hid_publish(instance == 1 ? "Surface Keyboard" : instance == 3 ? "Surface Touchpad" : "Surface Cover", vendor, product,
+                               0x20000000u | instance << 4, descriptor, length, usb_hid_input_length(descriptor, length), coverOutput, gCover);
+}
+void coverInput(void *, void *client, const uint8_t *bytes, uint32_t length)
+{
+    static uint32_t told;
+    const bool taken = surface_hid_report(client, bytes, length);
+    if (told < 6) {                                         // by length only: a report's bytes can be keystrokes
+        ++told;
+        IOLog("Surface cover: report %u, %u bytes, taken=%u\n", told, length, unsigned(taken));
+    }
+}
+void coverDetach(void *, void *client)
+{
+    IOLockLock(gCover->lock);
+    if (gCover->output.client == client) gCover->output.client = nullptr;
+    IOLockUnlock(gCover->lock);
+    surface_hid_withdraw(client);
+}
+void coverLog(void *, const char *what, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { IOLog("Surface cover: %s: %x %x %x %x\n", what, a, b, c, d); }
+
+int coverStart()
+{
+    gCover = static_cast<Cover *>(IOMallocZero(sizeof(Cover)));
+    if (!gCover) return -2;
+    gCover->lock = IOLockAlloc();
+    if (!gCover->lock) return -2;
+    Registers pins;
+    if (!pins.open(kPins, 0x5c000)) return -3;
+    for (unsigned n = 88; n < 90; ++n) IOLog("Surface cover: pin %u: config=%x level=%x (flow control, left as found)\n", n, pins.read(n * 0x1000u), pins.read(n * 0x1000u + 4));
+    if (!pinFunction("cover", pins, 90, 1, 0) || !pinFunction("cover", pins, 91, 1, 0)) return -3;
+    if (!clocks(kCoverEngine, gCover->gcc)) return -3;
+    if (!gCover->uart.open(kCoverEngine.registers, 0x4000)) return -4;
+    static const geni_uart_io io = {nullptr, [](void *, uint32_t at) { return gCover->uart.read(at); },
+                                    [](void *, uint32_t at, uint32_t v) { gCover->uart.write(at, v); }, [](void *, uint32_t us) { IODelay(us); }};
+    const int started = geni_uart_start(&gCover->line, &io, wrapperVersion(kCoverEngine), 1);
+    const geni_uart &u = gCover->line;
+    IOLog("Surface cover: UART %d: protocol=%u version=%x fifo=%u/%u found status=%x clk=%x/%x dma=%x gran=%x pack=%x tx=%x bits=%x fault=%u@%x\n",
+          started, u.protocol, u.version, u.tx_words, u.rx_words, u.found[0], u.found[1], u.found[2], u.found[3], u.found[4], u.found[5], u.found[6],
+          u.found[7], unsigned(gCover->uart.faulted), gCover->uart.faultAt);
+    if (started || gCover->uart.faulted) return -5;
+    static const sam_io link = {nullptr, coverSend, coverReceive, coverNow, coverSleep, coverAttach, coverInput, coverDetach, coverLog};
+    sam_init(&gCover->controller, &link);
+    for (unsigned attempt = 0; attempt < 5; ++attempt) {
+        const int opened = sam_open(&gCover->controller);
+        IOLog("Surface cover: controller %d, version=%x, sent=%llu received=%llu line errors=%llu frames=%llu broken=%llu irq=%x rx=%x\n", opened,
+              gCover->controller.version, u.sent, u.received, u.errors, gCover->controller.count.frames, gCover->controller.count.bad, u.last_irq, u.last_rx);
+        if (!opened) return 0;
+        if (attempt == 1 && !gCover->uart.faulted) {        // two pins of the flow control are not set up here: go on without it
+            gCover->uart.write(0x25c, gCover->uart.read(0x25c) | 2u);
+            IOLog("Surface cover: no answer so far, from here on without waiting for its flow control\n");
+        }
+        if (gCover->uart.faulted) break;
+        IOSleep(1000);
+    }
+    return -6;
+}
+
+void coverThread(void *, wait_result_t)
+{
+    const int failed = coverStart();
+    if (failed) {
+        gCoverState = failed;
+        IOLog("Surface cover: not started (%d)\n", failed);
+        thread_terminate(current_thread());
+    }
+    gCoverState = 1;
+    while (!gCover->uart.faulted) {
+        const uint64_t asked = gCover->controller.battery_at;
+        const uint32_t us = sam_run(&gCover->controller);
+        if (gCover->controller.battery_at != asked && gCover->controller.battery.fresh) surface_battery_update(&gCover->controller.battery);
+        struct { void *client; uint32_t length; uint8_t bytes[32]; } next = {};
+        IOLockLock(gCover->lock);
+        if (gCover->output.client) {
+            next.client = gCover->output.client;
+            next.length = gCover->output.length;
+            memcpy(next.bytes, gCover->output.bytes, sizeof(next.bytes));
+            gCover->output.client = nullptr;
+        }
+        IOLockUnlock(gCover->lock);
+        if (next.client) (void)sam_set_report(&gCover->controller, next.client, 2, next.bytes, next.length);
+        else pause(us);
+    }
+    gCoverState = -7;
+    IOLog("Surface cover: register fault at %x, given up\n", gCover->uart.faultAt);
+    thread_terminate(current_thread());
+}
+
+// ---- The touchscreen --------------------------------------------------------------------------------------------------------------
+
+struct Touch {
+    Registers gcc, i2c;
+    geni_i2c bus;
+    i2c_hid_dev device;
+    surface_touch pointer;
+    void *client;
+};
+Touch *gTouch;
+
+// The engine as Linux sets it up for 400 kHz from 19.2 MHz, where the firmware left something else.
+void touchEngine()
+{
+    Registers &r = gTouch->i2c;
+    static const struct { uint16_t at; uint32_t value; } set[] = {
+        {0xe18, 0}, {0x614, 0}, {0x644, 0}, {0x618, 0xffffffffu}, {0x648, 0xffffffffu}, {0xc44, 0xffffffffu}, {0xd44, 0xffffffffu},
+        {0x24, 0x7f}, {0x20, 1}, {0x254, 0}, {0x260, GENI_PACKING_CFG0}, {0x264, GENI_PACKING_CFG1}, {0x284, GENI_PACKING_CFG0}, {0x288, GENI_PACKING_CFG1},
+        {0x7c, 0}, {0x48, 2u << 4 | 1u}, {0x278, 5u << 20 | 11u << 10 | 22u}};
+    if (r.read(0x40) & 1u) {
+        r.write(0x604, 1u << 2);
+        IODelay(500);
+        if (r.read(0x40) & 1u) r.write(0x604, 1u << 1);
+        IODelay(500);
+    }
+    for (uint32_t words = r.read(0x804) & 0x1ffffffu; words && words < 256; --words) (void)r.read(0x780);
+    r.write(0x28, r.read(0x28) | 0x7fu);
+    r.write(0xe30, r.read(0xe30) | 0xfu);
+    r.write(0x258, r.read(0x258) & ~1u);
+    for (const auto &s : set) r.write(s.at, s.value);
+}
+
+void touchDeliver(void *, const uint8_t *report, uint32_t length) { surface_touch_report(&gTouch->pointer, report, length, microseconds()); }
+
+int touchStart()
+{
+    gTouch = static_cast<Touch *>(IOMallocZero(sizeof(Touch)));
+    if (!gTouch) return -2;
+    // The panel's supply and reset, in the order of its ACPI power table (LIXC, D0): 49, 38, 5 ms, 48, 150 ms.
+    Registers pins;
+    if (!pins.open(kPins, 0x32000)) return -3;
+    const bool first = pinHigh("touch", pins, 49), second = pinHigh("touch", pins, 38);
+    if (first || second) IOSleep(5);
+    if (pinHigh("touch", pins, 48) || first || second) IOSleep(150);
+    IOLog("Surface touch: pin 43 (interrupt, not used): config=%x level=%x\n", pins.read(43 * 0x1000u), pins.read(43 * 0x1000u + 4));
+    if (!pinFunction("touch", pins, 32, 1, 3) || !pinFunction("touch", pins, 33, 1, 3) || pins.faulted) return -3;
+    if (!clocks(kTouchEngine, gTouch->gcc)) return -3;
+    if (!gTouch->i2c.open(kTouchEngine.registers, 0x4000)) return -4;
+    Registers &r = gTouch->i2c;
+    IOLog("Surface touch: engine as found: protocol=%x status=%x clk=%x scl=%x dma=%x gran=%x pack=%x/%x ios=%x hw=%x/%x version=%x fault=%u\n",
+          r.read(0x68) >> 8 & 0xff, r.read(0x40), r.read(0x48), r.read(0x278), r.read(0x258), r.read(0x254), r.read(0x260), r.read(0x264), r.read(0x908),
+          r.read(0xe24), r.read(0xe28), wrapperVersion(kTouchEngine), unsigned(r.faulted));
+    if (r.faulted) return -5;
+    static const geni_i2c_io io = {nullptr, [](void *, uint32_t at) { return gTouch->i2c.read(at); },
+                                   [](void *, uint32_t at, uint32_t v) { gTouch->i2c.write(at, v); }, [](void *) { return microseconds(); },
+                                   [](void *, uint32_t us) { if (us >= 1000) IOSleep(us / 1000); else IODelay(us); }};
+    int started = geni_i2c_start(&gTouch->bus, &io, 400000, GENI_I2C_IRQ_MASKED);
+    if (started) {
+        IOLog("Surface touch: engine set up anew (%s)\n", geni_i2c_result_name(started));
+        touchEngine();
+        started = geni_i2c_start(&gTouch->bus, &io, 400000, GENI_I2C_IRQ_MASKED);
+    }
+    if (started || r.faulted) {
+        IOLog("Surface touch: engine not usable (%s)\n", geni_i2c_result_name(started));
+        return -6;
+    }
+    // The table names 0x41 and, for some boards of the family, 0x16.
+    static const uint8_t addresses[] = {0x41, 0x16};
+    for (unsigned n = 0; n < sizeof(addresses); ++n) {
+        i2c_hid_config config;
+        i2c_hid_default_config(&config, addresses[n], 1);
+        if (i2c_hid_begin(&gTouch->device, &gTouch->bus, &config, touchDeliver, nullptr) != 0) return -7;
+        while (gTouch->device.state != I2C_HID_S_READY && gTouch->device.state != I2C_HID_S_FAILED && !r.faulted) {
+            const uint32_t us = i2c_hid_step(&gTouch->device);
+            if (us != I2C_HID_NO_WAKE) pause(us);
+        }
+        const i2c_hid_dev &d = gTouch->device;
+        IOLog("Surface touch: address %x: %s (%s in %s, bus %s) %04x:%04x descriptor=%u input=%u nacks=%u irq=%x\n", addresses[n], i2c_hid_state_name(d.state),
+              i2c_hid_failure_name(d.failure), i2c_hid_state_name(d.failed_in), geni_i2c_result_name(d.last_result), d.desc.vendor_id, d.desc.product_id,
+              d.rdesc_len, d.desc.max_input, d.stats.nacks, gTouch->bus.last_status);
+        if (d.state == I2C_HID_S_READY) break;
+        if (r.faulted) return -8;
+    }
+    if (gTouch->device.state != I2C_HID_S_READY) return -9;
+    for (uint32_t at = 0; at < gTouch->device.rdesc_len && at < 1024; at += 32) {
+        char line[80];
+        int n = 0;
+        for (uint32_t k = at; k < at + 32 && k < gTouch->device.rdesc_len; ++k) n += snprintf(line + n, sizeof(line) - size_t(n), "%02x", gTouch->device.rdesc[k]);
+        IOLog("Surface touch: descriptor %03x %s\n", at, line);
+    }
+    surface_touch &p = gTouch->pointer;
+    if (!surface_touch_layout_find(gTouch->device.rdesc, gTouch->device.rdesc_len, &p.layout)) return -10;
+    PE_parse_boot_argn("surface-touch-map", &p.map, sizeof(p.map));
+    IOLog("Surface touch: report %x, %u contacts, x %d..%d, y %d..%d, map=%u\n", p.layout.report, p.layout.contacts, p.layout.x[0].low, p.layout.x[0].high,
+          p.layout.y[0].low, p.layout.y[0].high, p.map);
+    p.send = [](void *, const uint8_t report[SURFACE_POINTER_REPORT]) { if (gTouch->client) (void)surface_hid_report(gTouch->client, report, SURFACE_POINTER_REPORT); };
+    gTouch->client = surface_hid_publish("Surface Touchscreen", gTouch->device.desc.vendor_id, gTouch->device.desc.product_id, 0x30000010u,
+                                         surface_pointer_descriptor, surface_pointer_descriptor_length, SURFACE_POINTER_REPORT, nullptr, gTouch);
+    if (!gTouch->client) return -11;
+    return i2c_hid_run(&gTouch->device) ? -12 : 0;
+}
+
+void touchThread(void *, wait_result_t)
+{
+    const int failed = touchStart();
+    if (failed) {
+        gTouchState = failed;
+        IOLog("Surface touch: not started (%d)\n", failed);
+        thread_terminate(current_thread());
+    }
+    gTouchState = 1;
+    while (!gTouch->i2c.faulted && gTouch->device.state != I2C_HID_S_FAILED) {
+        const uint32_t us = i2c_hid_step(&gTouch->device);
+        surface_touch_tick(&gTouch->pointer, microseconds());
+        pause(us == I2C_HID_NO_WAKE ? 8000 : us);
+    }
+    gTouchState = -13;
+    IOLog("Surface touch: ended: %s fault=%u\n", i2c_hid_failure_name(gTouch->device.failure), unsigned(gTouch->i2c.faulted));
+    thread_terminate(current_thread());
+}
+
+void begin(const char *argument, void (*body)(void *, wait_result_t), volatile int &state)
+{
+    unsigned wanted = 0;
+    if (!PE_parse_boot_argn(argument, &wanted, sizeof(wanted)) || wanted != 1) return;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else state = -1;
+}
+
+}  // namespace
+
+extern "C" void surface_input_probe(void)
+{
+    begin("surface-cover", coverThread, gCoverState);
+    begin("surface-touch", touchThread, gTouchState);
+}
+
+extern "C" void surface_input_report(void)
+{
+    if (gCoverState && gCover) {
+        const sam &s = gCover->controller;
+        IOLog("Surface cover: state=%d cover=%u reports=%llu/%llu frames=%llu broken=%llu repeated=%llu resent=%llu line errors=%llu\n", gCoverState, s.cover,
+              s.device[0].reports, s.device[1].reports, s.count.frames, s.count.bad, s.count.repeated, s.count.resent, gCover->line.errors);
+        const sam_battery &b = s.battery;
+        if (b.fresh) IOLog("Surface battery: state=%x rate=%u remaining=%u of %u (new %u) mV=%u\n", b.state, b.rate, b.remaining, b.full, b.design, b.voltage);
+    }
+    if (gTouchState && gTouch) {
+        const i2c_hid_stats &s = gTouch->device.stats;
+        IOLog("Surface touch: state=%d polls=%u reports=%u errors=%u nacks=%u odd=%u frames=%llu\n", gTouchState, s.polls, s.reports, s.transfer_errors, s.nacks,
+              s.bad_length + s.unknown_id + s.wrong_size, gTouch->pointer.frames);
+    }
+}

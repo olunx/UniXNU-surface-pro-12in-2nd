@@ -8,57 +8,95 @@
 
 timeout = 8
 
-# Round 32 (2026-12-22). The main entry: boot 27's configuration (6 GiB window, six cores, GPU late and at 410 MHz, system-memory
-# rendering) with USB input on the second port.
+# Branch "drivers", round 37 (2026-12-22). The main entry is round 36's: none of the new drivers runs in it. Each has an entry of its own
+# (2 to 7), so that one that stops the system says which it was. The entries after 9 have no number key: up/down and Enter, or
+# tools/make-surface-usb-disk.py --update-loader --entry ID.
 
-# Turnip renders through tile memory again. Boot 22 showed misplaced tiles with it; the GPU's unit counters tell what it saves.
+# Round 36. The GPU is hung on purpose once, before any program uses it, to see it come back.
 [[variant]]
-id = "tiles"
-title = "2  GPU tile memory (faster? may show misplaced tiles)"
-remove = ["tu-debug"]
+id = "gputest"
+title = "2  GPU recovery test (adds a few seconds)"
+add = ["surface-gpu-hang-test=1"]
+
+# Keyboard cover with its touchpad, and the battery, all from the Surface controller on its serial line.
+[[variant]]
+id = "cover"
+title = "3  Keyboard cover, touchpad and battery"
+add = ["surface-cover=1"]
+
+# The touchscreen as a pointer: tap, drag, two fingers scroll, long press for the right button. surface-touch-map=1, 2, 4 (or their sum)
+# swaps the axes, mirrors x, mirrors y.
+[[variant]]
+id = "touch"
+title = "4  Touchscreen"
+add = ["surface-touch=1"]
+
+# The processor's sustained level, asked of its power controller; back to the firmware's when it gets hot.
+[[variant]]
+id = "perf"
+title = "5  Faster processor"
+add = ["surface-perf=1"]
+
+# The wireless card's PCIe link and identity. No network yet.
+[[variant]]
+id = "wifi"
+title = "6  Wi-Fi card: link only, no network yet"
+add = ["surface-wifi=1"]
+
+# Reads only: PCIe ports, internal storage controller, pins.
+[[variant]]
+id = "probe"
+title = "7  Look at parts without a driver (reads only)"
+add = ["surface-probe=1"]
+
+# To be used once the entries 3 to 5 have worked one by one.
+[[variant]]
+id = "drivers"
+title = "8  Cover, touchscreen and faster processor together"
+add = ["surface-cover=1", "surface-touch=1", "surface-perf=1"]
 
 # 572 MHz. Boot 31 hung with it, but with the 14 GiB window, which fails by itself at times: to be tried once with 6 GiB.
 [[variant]]
 id = "opp572"
-title = "3  GPU at 572 MHz (experiment)"
+title = "9  GPU at 572 MHz (experiment)"
 add = ["surface-gpu-opp=2"]
+
+# Turnip renders through tile memory again. Boot 22 showed misplaced tiles with it; the GPU's unit counters tell what it saves.
+[[variant]]
+id = "tiles"
+title = "-  GPU tile memory (faster? may show misplaced tiles)"
+remove = ["tu-debug"]
 
 # The 14 GiB window. vm_compression_limit keeps the compressor's address range small: this kernel has 48 GiB of addresses for
 # itself, and the default left too little for the rest (boots 28 and 29). Gave a picture once and failed once.
 [[variant]]
 id = "mem14g"
-title = "4  14 GiB window (unreliable)"
+title = "-  14 GiB window (unreliable)"
 remove = ["window-auto"]
 add = ["vm_compression_limit=262144"]
 
 # Without the USB input driver, should it keep the system from starting.
 [[variant]]
 id = "nousb"
-title = "5  No USB input"
+title = "-  No USB input"
 remove = ["surface-usb-input"]
 
 # Data in memory only, as before round 34, should the Data partition keep the system from starting. Nothing is kept, and the
 # partition is not touched.
 [[variant]]
 id = "ramdata"
-title = "6  Data in memory only (nothing is saved)"
+title = "-  Data in memory only (nothing is saved)"
 add = ["surface-data-off=1"]
-
-# Round 36. The GPU is hung on purpose once, before any program uses it, to see it come back.
-[[variant]]
-id = "gputest"
-title = "7  GPU recovery test (adds a few seconds)"
-add = ["surface-gpu-hang-test=1"]
 
 # SuperSpeed on the port that does not carry the system disk. Boot 35: the lanes start, no link in either orientation, and the mouse
 # waits 14 s for it. Not in the main entry any more.
 [[variant]]
 id = "usb3dock"
-title = "8  USB 3 trial on the dock's port"
+title = "-  USB 3 trial on the dock's port"
 add = ["surface-usb3=2"]
 
 # Round 35. Only the panel's own resolution, should a scaled one that macOS has saved keep the picture from appearing.
 [[variant]]
 id = "nativeres"
-title = "9  Native resolution only"
+title = "-  Native resolution only"
 add = ["surface-fb-scale=0"]

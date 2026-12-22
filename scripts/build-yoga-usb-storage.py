@@ -313,11 +313,13 @@ def main():
                adapted / 'SourceStorage.cpp', adapted / 'SourceRootPolicies.cpp',
                reference / 'SourceRootBinding.cpp', yoga / 'YogaUsbTransport.cpp', yoga / 'YogaBootLog.cpp', yoga / 'YogaKeyEvents.cpp', yoga / 'YogaWatchdog.cpp',
                cdc / 'YogaUsbConsole.cpp', cdc / 'qcom-dwc3.c',
-               yoga / 'xhci.c', yoga / 'usb_msc.c', yoga / 'usb_hid.c', yoga / 'SurfaceUsb3.cpp', yoga / 'SurfacePower.cpp', ROOT / 'kits/VerifiedRoot/src/verified_root.c',
+               yoga / 'xhci.c', yoga / 'usb_msc.c', yoga / 'usb_hid.c', yoga / 'SurfaceUsb3.cpp', yoga / 'SurfacePower.cpp', yoga / 'SurfaceInput.cpp',
+               yoga / 'SurfaceBattery.cpp', yoga / 'SurfacePerf.cpp', yoga / 'surface_scmi.c', yoga / 'SurfaceProbe.cpp', yoga / 'SurfaceWifi.cpp', yoga / 'surface_pcie.c', yoga / 'surface_geni.c', yoga / 'surface_sam.c', yoga / 'surface_touch.c', yoga.parent / 'snap-i2c/geni-i2c.c',
+               yoga.parent / 'snap-i2c/i2c-hid.c', yoga.parent / 'snap-i2c/hid-rdesc.c', ROOT / 'kits/VerifiedRoot/src/verified_root.c',
                ROOT / 'kits/VerifiedRoot/adapters/xnu_crypto.c', anchor]
     latency = None
 ''' + script[last:]
-    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp'):")
+    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'SurfaceBattery.cpp'):")
     script = replace(script, '        if source == base:\n',
                      "        if source in (base, adapted / 'NativeUfs.cpp'):\n")
     script = replace(script, "    (out / 'root-policies.bin').write_bytes(bundle)",

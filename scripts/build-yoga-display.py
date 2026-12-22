@@ -503,7 +503,7 @@ hid_late = hid_out / 'SurfaceUsbInput.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_SurfaceUsbInput.cpp', hid_out / 'SurfaceUsbInput.o', hid_late])
 extra_objects += [hid_late, *hid_bind_objs]
-extra_sources += [hid_abi_path, hid_src, device / 'package/yoga-usb/usb_hid.h', device / 'package/yoga-usb/xhci.h']
+extra_sources += [hid_abi_path, hid_src, device / 'package/yoga-usb/usb_hid.h', device / 'package/yoga-usb/SurfaceInput.h', device / 'package/yoga-usb/xhci.h']
 print(f'Surface USB input: {len(hid_used)} original bindings, {hid_vt} matches {len(hid_slots)} diversities')
 
 archive = out / 'libNativeLegacyDisplay.late.a'

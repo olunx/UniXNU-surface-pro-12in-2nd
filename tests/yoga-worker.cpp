@@ -20,6 +20,8 @@ void surface_gpu_live_report() {}
 void surface_gpu_rows_report() {}
 void surface_vm_report() {}
 void surface_usb_input_report() {}
+void surface_input_report() {}
+void surface_perf_report() {}
 unsigned surface_usb3_wanted(void) { return 0; }
 void surface_usb3_describe(unsigned, const char *) {}
 int surface_usb3_start(unsigned, unsigned) { abort(); }

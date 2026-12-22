@@ -5,6 +5,7 @@
 // public IOHIDFamily headers and bound to the family of the system's own collection by scripts/build-yoga-display.py, in the way
 // UniXNU-sheng's KeyboardCover.cpp is.
 #include <IOKit/hid/IOHIDDevice.h>
+#include "SurfaceInput.h"
 #include "SurfaceUsb3.h"
 #include "usb_hid.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -58,6 +59,8 @@ class SurfaceUsbHid : public IOHIDDevice {
     uint32_t descriptorLength = 0, longest = 0, vendor = 0, product = 0, location = 0;
     char name[48] = {};
     bool gateAdded = false, stopping = false, reporting = false;
+    surface_hid_output_t output = nullptr;               // where output reports go; none: to the USB controller's thread
+    void *outputContext = nullptr;
 
     static IOReturn submitAction(OSObject *owner, void *bytes, void *length, void *, void *)
     {
@@ -88,6 +91,23 @@ public:
         strlcpy(name, node->name[0] ? node->name : "USB input device", sizeof(name));
         return true;
     }
+    // A device that is not on USB: the keyboard cover, the touchscreen (SurfaceInput.cpp).
+    bool describe(const char *title, uint32_t vendorId, uint32_t productId, uint32_t place, const uint8_t *bytes, uint32_t length,
+                  uint32_t input, surface_hid_output_t sink, void *context)
+    {
+        descriptor = static_cast<uint8_t *>(IOMalloc(length));
+        if (!descriptor) return false;
+        descriptorLength = length;
+        memcpy(descriptor, bytes, length);
+        longest = input;
+        vendor = vendorId;
+        product = productId;
+        location = place;
+        output = sink;
+        outputContext = context;
+        strlcpy(name, title, sizeof(name));
+        return longest != 0;
+    }
     IOReturn submit(const uint8_t *bytes, uint32_t length)
     {
         return gate ? gate->runAction(&SurfaceUsbHid::submitAction, const_cast<uint8_t *>(bytes),
@@ -109,6 +129,12 @@ public:
     IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override
     {
         const IOByteCount length = report ? report->getLength() : 0;
+        if (outputContext || output) {
+            uint8_t bytes[32];
+            if (!output || type != kIOHIDReportTypeOutput || !length || length > sizeof(bytes)) return kIOReturnUnsupported;
+            if (report->readBytes(0, bytes, length) != length) return kIOReturnNoSpace;
+            return output(outputContext, this, bytes, static_cast<uint32_t>(length)) ? kIOReturnSuccess : kIOReturnBusy;
+        }
         if (type != kIOHIDReportTypeOutput || !length || length > sizeof(gOutput.bytes) || !gOutputLock) return kIOReturnUnsupported;
         IOLockLock(gOutputLock);
         const bool copied = report->readBytes(0, gOutput.bytes, length) == length;
@@ -154,6 +180,10 @@ namespace {
 
 bool registerClass()
 {
+    // Asked for by the USB, the cover's and the touchscreen's thread, whichever comes first.
+    static volatile int busy;
+    while (__sync_lock_test_and_set(&busy, 1)) IOSleep(5);
+    struct Leave { ~Leave() { __sync_lock_release(&busy); } } leave;
     if (gClassReady) return true;
     const kern_return_t loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     void *handle = loaded ? nullptr : OSMetaClass::preModLoad(g_kernel_kmod_info.name);
@@ -303,6 +333,41 @@ void worker(void *, wait_result_t)
 }
 
 }  // namespace
+
+extern "C" void *surface_hid_publish(const char *name, uint32_t vendor, uint32_t product, uint32_t location, const uint8_t *descriptor,
+                                      uint32_t length, uint32_t longest, surface_hid_output_t output, void *context)
+{
+    if (!registerClass()) return nullptr;
+    OSDictionary *match = IOService::serviceMatching("IOHIDResource");
+    IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
+    SurfaceUsbHid *device = resource ? new SurfaceUsbHid : nullptr;
+    bool attached = false, started = false;
+    if (device && device->init() && device->describe(name, vendor, product, location, descriptor, length, longest, output, context)) {
+        attached = device->attach(resource);
+        started = attached && device->start(resource);
+    }
+    IOLog("Surface input: \"%s\" %04x:%04x: resource=%u attached=%u started=%u\n", name, vendor, product, unsigned(resource != nullptr),
+          unsigned(attached), unsigned(started));
+    if (!started && device) {
+        if (attached) device->detach(resource);
+        OSSafeReleaseNULL(device);
+    }
+    OSSafeReleaseNULL(resource);
+    OSSafeReleaseNULL(match);
+    return device;
+}
+
+extern "C" bool surface_hid_report(void *client, const uint8_t *bytes, uint32_t length)
+{
+    return static_cast<SurfaceUsbHid *>(client)->submit(bytes, length) == kIOReturnSuccess;
+}
+
+extern "C" void surface_hid_withdraw(void *client)
+{
+    auto *device = static_cast<SurfaceUsbHid *>(client);
+    device->terminate();
+    device->release();
+}
 
 extern "C" void *usb_hid_attach(const usb_hid_node *node, const usb_hid_interface *interface, const uint8_t *bytes, uint32_t length)
 {
