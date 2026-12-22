@@ -63,6 +63,7 @@ int main() {
     assert(looks(W, H, 1100, &tw, &th) && tw == 2200 && th == 1466);
     assert(surfaceScale::looksUsual(W, H) == 1280 && !surfaceScale::looksUsual(2944, 1840) && !surfaceScale::looksUsual(W, 1465));
     assert(looks(W, H, 1152, &tw, &th) && tw == 2304 && th == 1536 && looks(W, H, 1600, &tw, &th) && tw == 3200 && th == 2134);
+    assert(looks(W, H, 1464, &tw, &th) && tw == 2928 && th == 1952 && looks(W, H, 1756, &tw, &th) && tw == 3512 && th == 2342 && looks(W, H, 1254, &tw, &th) && tw == 2508 && th == 1672);   // Windows at 150, 125, 175 percent
     tw = th = 7;
     assert(!looks(W, H, 1098, &tw, &th) && !looks(W, H, 0, &tw, &th) && !looks(W, H, 1281, &tw, &th) && !looks(W, H, 2198, &tw, &th) &&
            !looks(0, H, 1280, &tw, &th) && !looks(W, 0, 1280, &tw, &th) && !looks(16000, 9000, 8200, &tw, &th) && !looks(W, H, 2196, &tw, &th) &&

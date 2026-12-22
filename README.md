@@ -50,7 +50,7 @@ Whether the hardware does its basic job under macOS at all.
 | CPU | 6 Oryon cores | ✅ | All six cores run. Interrupt controller (GICv3/v4) and timer work |
 | Memory | 16 GB LPDDR5X | 🟡 | macOS uses a 6 GiB window of the 16 GiB |
 | Display | 12" 2196×1464 panel | ✅ | Picture through the firmware's frame buffer; other resolutions can be chosen in System Settings |
-| Sharp picture | 220 dots per inch | ✅ | macOS draws at two pixels a point. By default it is told a panel of 2560×1706, so everything looks like 1280×853, and the copy reduces each frame to the real 2196×1464 (sharp on the device, build `81d2cbc`; the default from the newest code 🧪). Menu entries 7 to 9 are a larger and two smaller sizes 🧪; a list of sharp sizes for System Settings is also installed, and whether macOS takes it is not known 🧪 |
+| Sharp picture | 220 dots per inch | ✅ | macOS draws at two pixels a point. By default it is told a panel of 2560×1706, so everything looks like 1280×853, and the copy reduces each frame to the real 2196×1464 (sharp on the device, build `81d2cbc`; the default from the newest code 🧪). Menu entries 7 to 9 are the sizes of Windows's 200, 150 and 125 percent 🧪 (the default lies next to its 175); a list of sharp sizes for System Settings is also installed, and whether macOS takes it is not known 🧪 |
 | Brightness | Backlight on the power chip's pulse-width output | ✅ | The slider in Control Centre and the keyboard cover's keys work (build `81d2cbc`, in the test entry). Part of the main entry from the newest code 🧪 |
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
@@ -175,9 +175,9 @@ A number key starts an entry at once. With no key, the first entry starts.
 | 4 | Way back: screen at its own size, no brightness control |
 | 5 | Under test, alone: audio processor |
 | 6 | Way back: no sleep |
-| 7 | Size: larger (looks like 1152×768) |
-| 8 | Size: smaller (looks like 1440×960) |
-| 9 | Size: smallest (looks like 1600×1067) |
+| 7 | Size as Windows at 200% (looks like 1098×732) |
+| 8 | Size as Windows at 150% (looks like 1464×976) |
+| 9 | Size as Windows at 125% (looks like 1756×1171) |
 
 The menu holds only what is in use. Every other switch is still in the code and can be tried without a rebuild: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds arguments to every entry; [boot-menu.toml](boot-menu.toml) lists them. Each driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`.
 

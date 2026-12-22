@@ -4,8 +4,8 @@
 
 macOS reads per-display overrides from /Library/Displays/Contents/Resources/Overrides/DisplayVendorID-<hex>/DisplayProductID-<hex>
 (a property list; the place third-party display tools write to). Its scale-resolutions array lists sizes to draw at, each
-four big-endian 32-bit words: width, height, 1 for "two pixels a point", 0x00200000. A size of 2880 x 1920 is then offered as
-"1440 x 960", drawn at 2880 x 1920; the display driver gets a frame larger than the panel and this port's copy reduces it
+four big-endian 32-bit words: width, height, 1 for "two pixels a point", 0x00200000. A size of 2928 x 1952 is then offered as
+"1464 x 976", drawn at 2928 x 1952; the display driver gets a frame larger than the panel and this port's copy reduces it
 (package/yoga-usb/SurfaceScale.h), as it does for the size macOS is told with surface-looks.
 
 Whether this macOS honours the file for this display is not known (round 58, 2026-12-22, not on the device): if it does not,
@@ -23,8 +23,10 @@ from pathlib import Path
 
 PANEL = (2196, 1464)
 VENDOR = 0x55d8
-# Points across; every one above half the panel (below that macOS's own 2x mode is sharper) and at most its width.
-POINTS = (1152, 1280, 1368, 1440, 1536, 1600, 1680, 1920)
+# Points across. Round 59, at the owner's wish: the sizes Windows gives this panel. Windows keeps the panel's 2196 x 1464 and scales
+# what is drawn by 200, 175, 150 or 125 percent, which is 1098, 1254, 1464 and 1756 points across (even numbers, as looks() wants);
+# 1280 is the size the owner chose on the machine and the port's default. At least half the panel's width, at most the whole.
+POINTS = (1098, 1254, 1280, 1464, 1756)
 
 
 def sizes(panel=PANEL, points=POINTS):
@@ -32,7 +34,7 @@ def sizes(panel=PANEL, points=POINTS):
     width, height = panel
     out = []
     for p in points:
-        if p % 2 or not width // 2 < p <= width:
+        if p % 2 or not width // 2 <= p <= width:
             raise SystemExit(f'{p} points across does not fit a panel of {width}')
         out.append((2 * p, 2 * ((p * height + width // 2) // width)))
     return out
