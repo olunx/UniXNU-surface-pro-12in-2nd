@@ -402,7 +402,7 @@ body = once(body, '            // Validated blank swap (all layers disabled over
             '            // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.\n'
             '            uint32_t surfaceMasks[2]={};memcpy(surfaceMasks,reinterpret_cast<const unsigned char *>(request)+kRequestMasks,sizeof(surfaceMasks));\n'
             '            const bool surfaceUnchanged=!surfaceMasks[0] && !surfaceMasks[1];   // Surface: nothing updated, nothing disabled\n'
-            '            if(surfaceUnchanged){static uint32_t told;if((++told&(told-1))==0)IOLog("Yoga FB: a swap that changes nothing (%u); the picture stays\\n",told);}\n')
+            '            if(surfaceUnchanged){static uint32_t told;++told;if((told&(told-1))==0)IOLog("Yoga FB: a swap that changes nothing (%u); the picture stays\\n",told);}\n')
 body = once(body, 'if(surface_display_blank() && !native_legacy_fill_pixels(', 'if(!surfaceUnchanged && surface_display_blank() && !native_legacy_fill_pixels(')
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
