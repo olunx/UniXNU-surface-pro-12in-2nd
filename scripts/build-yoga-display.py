@@ -390,6 +390,20 @@ body = once(body, """        if(colorID!=kDisplayColorID || timingID!=kDisplayTi
         }
         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
 """)
+# Surface, round 61: a swap that changes nothing. With the brightness service published, WindowServer sends one beside its request to
+# go dark when the display sleeps: no surface, no layer named as updated or disabled. The pinned check takes a swap without a surface
+# only if it disables layers, so this one was refused ('rejected swap reason=2', 'verify_swap failed', boot 36 of 2026-12-23, three
+# sleeps), and in that boot the power daemon then held every sleep for 28 to 30 s (boot 35, without the service: 5 s, no such swap).
+# It is accepted now and shows nothing new: what is on the panel stays.
+body = once(body, 'native_legacy_blank_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {\n                reason=5;accepted=true;',
+            '(native_legacy_blank_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8)) ||\n'
+            '                (!word(kRequestMasks) && !word(kRequestMasks+4)))) {\n                reason=5;accepted=true;')
+body = once(body, '            // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.\n',
+            '            // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.\n'
+            '            uint32_t surfaceMasks[2]={};memcpy(surfaceMasks,reinterpret_cast<const unsigned char *>(request)+kRequestMasks,sizeof(surfaceMasks));\n'
+            '            const bool surfaceUnchanged=!surfaceMasks[0] && !surfaceMasks[1];   // Surface: nothing updated, nothing disabled\n'
+            '            if(surfaceUnchanged){static uint32_t told;if((++told&(told-1))==0)IOLog("Yoga FB: a swap that changes nothing (%u); the picture stays\\n",told);}\n')
+body = once(body, 'if(surface_display_blank() && !native_legacy_fill_pixels(', 'if(!surfaceUnchanged && surface_display_blank() && !native_legacy_fill_pixels(')
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
               f'sys.path.insert(0, {str(driver.parent)!r})\nfrom kernel_target import')

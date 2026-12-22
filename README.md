@@ -4,11 +4,11 @@
 
 An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 12-inch 2nd Edition**, model 2150 (5G for Business), Snapdragon X2 Plus `X2P-42-100` (Kalambo), built on [UniXNU](https://github.com/UniXNU/UniXNU). The system runs on the machine itself: the stock Surface UEFI starts the UniXNU loader from an external USB disk, and the loader starts Apple's open-source XNU kernel. No virtual machine and no remote desktop are involved.
 
-**Where it stands (2026-12-22).** The machine boots to the macOS desktop in about 55 seconds with GPU acceleration, the keyboard cover, the touchpad, the touchscreen, the battery gauge, 5G data and sleep. Wi‑Fi, Bluetooth, sound and web pages in Safari do not work yet. **It is not usable for daily work, and it is not an installer.**
+**Where it stands (2026-12-23).** The machine boots to the macOS desktop in about 55 seconds with GPU acceleration, a sharp display at a choice of sizes, brightness control, the keyboard cover, the touchpad, the touchscreen, the battery gauge, 5G data and sleep; a Bluetooth mouse works in the test entry. Wi‑Fi, sound and web pages in Safari do not work yet. **It is not usable for daily work, and it is not an installer.**
 
 | | |
 | --- | --- |
-| Last build run on the device | `81d2cbc` (branch `drivers`) |
+| Last build run on the device | `988b144` (branches `drivers` and `main`) |
 | Newest code | branch `drivers`; what it adds over that build is marked 🧪 below |
 | Verified machines | one: the owner's model 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Internal disk | not used and not written; Windows stays as it is |
@@ -50,8 +50,8 @@ Whether the hardware does its basic job under macOS at all.
 | CPU | 6 Oryon cores | ✅ | All six cores run. Interrupt controller (GICv3/v4) and timer work |
 | Memory | 16 GB LPDDR5X | 🟡 | macOS uses a 6 GiB window of the 16 GiB |
 | Display | 12" 2196×1464 panel | ✅ | Picture through the firmware's frame buffer; other resolutions can be chosen in System Settings |
-| Sharp picture | 220 dots per inch | ✅ | macOS draws at two pixels a point for a panel larger than the real one, and the copy reduces each frame to 2196×1464 (sharp on the device at "looks like 1280×853", build `81d2cbc`). The newest code 🧪 starts at 1464×976, which is Windows's recommended 150% for this panel, and offers macOS five sizes to switch between while it runs (Windows's 200, 175, 150 and 125 percent, and 1280×853): in the menu bar tool and in System Settings |
-| Brightness | Backlight on the power chip's pulse-width output | ✅ | The slider in Control Centre and the keyboard cover's keys work (build `81d2cbc`, in the test entry). Part of the main entry from the newest code 🧪 |
+| Sharp picture | 220 dots per inch | ✅ | macOS draws at two pixels a point for a panel larger than the real one, and the copy reduces each frame to 2196×1464. It starts at "looks like 1464×976", Windows's recommended 150% for this panel: sharp, and smooth when a window is dragged (build `988b144`). The size is changed while the system runs, in the menu bar tool or System Settings: Windows's 200, 175 and 150 percent and 1280×853. A size above the one of the start (125%) loses part of the picture, so it is offered only as a boot entry |
+| Brightness | Backlight on the power chip's pulse-width output | ✅ | The slider in Control Centre and the keyboard cover's keys, in the main entry (build `988b144`) |
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
 | Internal disk | 512 GB UFS | 🟡 | Read-only test passed (511 GB seen, about 1.97 GB/s). Not used for the system |
@@ -61,15 +61,15 @@ Whether the hardware does its basic job under macOS at all.
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
 | Battery | Through SAM | ✅ | Charge level and charging state in the menu bar |
 | Shutdown, restart | | ✅ | From the Apple menu |
-| Sleep | | 🟡 | In the main entry. Sleeps from the Apple menu, by the power key and by closing the cover; the power key and opening the cover bring the machine back. macOS then stayed in its dark wake, drawing nothing, until the pad was pressed, and slept again by itself if it was not. The newest code tells macOS at once that a person is there 🧪. Waking by a touch is not confirmed |
+| Sleep | | 🟡 | In the main entry. Sleeps from the Apple menu, by the power key and by closing the cover; the power key and opening the cover wake it and the desktop is there at once (build `988b144`). Going to sleep takes half a minute since the brightness service is on, with the screen dimmed meanwhile; the newest code accepts the swap that was refused at that moment 🧪. Waking by a touch is not confirmed |
 | Clock | Firmware clock | ✅ | Time is right after boot; the time zone is chosen by hand once |
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
 | Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks; macOS does not join one |
-| Bluetooth | FastConnect 7800 | ❌ | The chip's firmware runs, and with the service built for this controller macOS opens it and sends its first commands; no answer came back, because the chip asks to be heard before every answer and nothing replied (build `81d2cbc`). The newest code replies 🧪 |
-| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor comes up and its framework answers, since the driver asks for its bus bandwidth first (build `81d2cbc`). One question the driver then put to it ended it; the newest code leaves that question out and goes on to the speaker block's clocks 🧪. No sound yet: the speaker amplifiers and a device for macOS are still to do |
-| Safari | | ❌ | Starts; every page process is ended at one labelled trap (`brk 0xbb08`) in a system library. The system's own crash report is in the log now and names thread 2; its frames lie beyond the page that was kept. The newest code keeps that page too 🧪 |
+| Bluetooth | FastConnect 7800 | 🟡 | Works in the test entry: devices are found and a Bluetooth mouse connects and moves the pointer (build `988b144`). It uses a service built for this controller on the owner's Mac. Not in the main entry until it has been through a sleep (menu entry 5) 🧪 |
+| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock (build `988b144`). No sound yet: the speaker amplifiers and a device for macOS are still to do |
+| Safari | | ❌ | Starts; every page process ends in WebKit's first step, `Gigacage::ensureGigacage()`, the reservation of its large address ranges (from the system's own crash report, build `988b144`). Why the kernel refuses it is the next question |
 
 ### Layer 2: it works well
 
@@ -171,9 +171,9 @@ A number key starts an entry at once. With no key, the first entry starts.
 | :-: | --- |
 | none | Main: everything that has been shown to work, with sleep, brightness and a sharp size (1464×976, others from the menu bar) |
 | 2 | Main with a 5G data connection (**uses the SIM's data plan**) |
-| 3 | Under test: Wi‑Fi, 5G, Bluetooth and sound together (**uses the SIM's data plan**) |
+| 3 | Wi‑Fi, 5G, Bluetooth and sound together, no sleep (**uses the SIM's data plan**) |
 | 4 | Way back: screen at its own size, no brightness control |
-| 5 | Under test, alone: audio processor |
+| 5 | Under test: Bluetooth in the everyday entry, with sleep |
 | 6 | Way back: no sleep |
 | 7 | One size: as Windows at 200% (looks like 1098×732) |
 | 8 | One size: as Windows at 175% (looks like 1254×836) |

@@ -119,7 +119,7 @@ inline bool looks(uint32_t panelWidth, uint32_t panelHeight, uint32_t points, ui
 inline uint32_t looksUsual(uint32_t panelWidth, uint32_t panelHeight) { return panelWidth == 2196 && panelHeight == 1464 ? 1464 : 0; }
 
 // The sizes macOS may choose between while it runs, as what it is told for each; the first is `first` (the one from the start), the
-// rest are the panel's own and the steps Windows scales this panel by: 175, 150 and 125 percent (1254, 1464 and 1756 points across;
+// rest are the panel's own and the steps Windows scales this panel by: 175 and 150 percent (1254 and 1464 points across;
 // 200 percent is the panel's own at two pixels a point; its 100 and 225 percent have no sharp form here), and 1280. Only for the Surface's panel; any other gets the one size. Returns how many.
 inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstWidth, uint32_t firstHeight, uint32_t out[][2], unsigned room)
 {
@@ -131,7 +131,10 @@ inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstW
     offer(firstWidth, firstHeight);
     if (!looksUsual(panelWidth, panelHeight)) return count;
     offer(panelWidth, panelHeight);
-    static const uint32_t points[] = {1254, 1280, 1464, 1756};
+    // Not 1756 (Windows's 125 percent, 3512 x 2342): chosen while running it lost part of the picture (the owner, 2026-12-23, boot 36:
+    // 'macOS chose size 5 of 5: it draws at 3512x2342', then 'scaling 2928x1952 to 1831x1221'). macOS went on drawing at the size it
+    // started with, so a size above that one cannot be switched to. It still works as the one size of a start (surface-looks=1756).
+    static const uint32_t points[] = {1254, 1280, 1464};
     for (uint32_t p : points) { uint32_t w = 0, h = 0; if (looks(panelWidth, panelHeight, p, &w, &h)) offer(w, h); }
     return count;
 }

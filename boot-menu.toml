@@ -8,8 +8,8 @@
 #
 # Round 55 (2026-12-22), at the owner's wish: only the entries in use. The main entry (no key) is what runs every day: desktop,
 # keyboard cover, touchpad, touchscreen, battery, saved data, sleep, and since round 58 the brightness control and a sharp size
-# (1464 points across since round 60). The others are 5G for use, the drivers under test with the audio processor alone, two ways back and three more
-# sizes (Windows's scale steps). Twenty-six trial entries are gone from the menu; every switch they set is still in the code and can be tried without a
+# (1464 points across since round 60). The others are 5G for use, the drivers under test with the audio processor alone, Bluetooth with sleep, two ways back and three
+# fixed sizes (Windows's scale steps). Twenty-six trial entries are gone from the menu; every switch they set is still in the code and can be tried without a
 # rebuild through --update-loader --args "...":
 #   GPU            surface-gpu-live-at=12 (start a minute in), surface-gpu-opp=2|3|4 (up to 572, 760, 915 MHz), surface-gpu-hang-test=1,
 #                  surface-fbwait=0, and tu-debug left out (tile memory)
@@ -49,12 +49,13 @@ id = "plain"
 title = "4  Way back: screen at its own size, no brightness control (as before round 58)"
 add = ["surface-looks=0", "surface-backlight=0"]
 
-# The audio processor alone (SurfaceAudio.cpp): started with the owner's own firmware files and asked what it can do. Nothing is played yet.
+# Round 61: Bluetooth with sleep. Bluetooth worked in entry 3 (boot 37 of 2026-12-23: devices found, a mouse connected and usable),
+# where sleep is left out. This is the main entry with Bluetooth added, to see whether sleeping and waking leave it working, before
+# it becomes part of the main entry. The audio processor alone, which had this key, is gone: it runs in entry 3 without trouble.
 [[variant]]
-id = "sound"
-title = "5  Under test, alone: audio processor (no sound yet)"
-remove = ["platform-sleep"]
-add = ["surface-on=audio:3"]
+id = "btsleep"
+title = "5  Under test: Bluetooth in the everyday entry, with sleep"
+add = ["surface-on=bt:2", "surface-sbin=1"]
 
 # A way back for sleep. Sleep and the scheduler being told of all six cores (ArmCpu, surface-cpudone) are defaults since round 53.
 [[variant]]

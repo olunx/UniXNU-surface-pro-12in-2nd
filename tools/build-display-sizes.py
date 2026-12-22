@@ -26,7 +26,7 @@ VENDOR = 0x55d8
 # Points across. Round 59, at the owner's wish: the sizes Windows gives this panel. Windows keeps the panel's 2196 x 1464 and scales
 # what is drawn by 200, 175, 150 or 125 percent, which is 1098, 1254, 1464 and 1756 points across (even numbers, as looks() wants);
 # 1280 is the size the owner chose on the machine and the port's default. At least half the panel's width, at most the whole.
-POINTS = (1098, 1254, 1280, 1464, 1756)
+POINTS = (1098, 1254, 1280, 1464)       # not 1756: larger than the size macOS starts with, which lost part of the picture (boot 36)
 
 
 def sizes(panel=PANEL, points=POINTS):

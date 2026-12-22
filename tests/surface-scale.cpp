@@ -66,9 +66,9 @@ int main() {
     assert(looks(W, H, 1464, &tw, &th) && tw == 2928 && th == 1952 && looks(W, H, 1756, &tw, &th) && tw == 3512 && th == 2342 && looks(W, H, 1254, &tw, &th) && tw == 2508 && th == 1672);   // Windows at 150, 125, 175 percent
     {   // What macOS may choose between: the one from the start first, no size twice, only on this panel.
         uint32_t list[6][2] = {};
-        assert(surfaceScale::sizes(W, H, 2928, 1952, list, 6) == 5 && list[0][0] == 2928 && list[0][1] == 1952 && list[1][0] == W && list[1][1] == H && list[2][0] == 2508 &&
-               list[2][1] == 1672 && list[3][0] == 2560 && list[3][1] == 1706 && list[4][0] == 3512 && list[4][1] == 2342);
-        assert(surfaceScale::sizes(W, H, W, H, list, 6) == 5 && list[0][0] == W && list[1][0] == 2508 && list[2][0] == 2560);
+        assert(surfaceScale::sizes(W, H, 2928, 1952, list, 6) == 4 && list[0][0] == 2928 && list[0][1] == 1952 && list[1][0] == W && list[1][1] == H && list[2][0] == 2508 &&
+               list[2][1] == 1672 && list[3][0] == 2560 && list[3][1] == 1706);                   // nothing above the size of the start
+        assert(surfaceScale::sizes(W, H, W, H, list, 6) == 4 && list[0][0] == W && list[1][0] == 2508 && list[2][0] == 2560 && list[3][0] == 2928);
         assert(surfaceScale::sizes(W, H, 2560, 1706, list, 2) == 2 && surfaceScale::sizes(2944, 1840, 2944, 1840, list, 6) == 1 && list[0][0] == 2944);
     }
     tw = th = 7;
