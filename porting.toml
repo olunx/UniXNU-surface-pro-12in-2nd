@@ -283,6 +283,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/snap-touchpad/hid-mt2.c: changed for the trackpad press (surface-padclick, see input, round 45). Nothing else specific to this area changed.",
   "package/yoga-cdc/YogaUsbConsole.cpp: changed for the log over a USB cable (surface-ulog=1, see diagnostics, round 44): with the switch on, the second port is the log's and takes no mouse, keyboard or dock. Nothing else specific to this area changed.",
   "Review of round 43 before its first build (2026-12-22): the SuperSpeed wait records which link states each root port went through ('link states seen', one bit a state), so one failed trial tells no receiver (RxDetect only: cable or orientation) from a receiver that does not train (Polling, compliance: lane settings).",
   "Round 43 (2026-12-22, written and simulated, not built or run): menu entry usb3 (surface-usb3=1) tries SuperSpeed on the system disk's own port. Before the lanes start, SurfaceRails.cpp asks the always-on processor for the supplies of the machine's ACPI power table for USB0/USB1 in D0: L2F_E0 936 mV, L4H_E0 1200 mV, L3F_E0 912 mV (port 0) or L1H_E0 936 mV (port 1), clock output C6A_E0. Boot 35's trial had none of these votes and was on the dock's port; the dock may have no SuperSpeed lanes of its own. At hand-off the firmware had the lanes of both ports running and saw no SuperSpeed device on either, so the cable of the T7 is a candidate as well. Falls back to USB 2.",
@@ -551,6 +552,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 45 (2026-12-22, host test only, not built, not on the device). Owner's boot of 2d02e7a (no key): the Apple-shaped trackpad works (pointer, tap to click once switched on in the settings), but a press of the pad does nothing. Until now the press was reported only in the frame's flags (byte 9 bit 0 of report 2) and the mouse header's button was left 0 on purpose. It is now also button 1 of the mouse header (byte 1), where Linux's hid-magicmouse.c reads the click of a Magic Trackpad 2 on USB (TRACKPAD2_USB_REPORT_ID: clicks = data[1]). Switch surface-padclick (1 by default; 0 and menu entry oldclick: as before). Not known yet whether the pad reports its button at all in this mode: the status line now counts presses as the pad reports them (presses=) and says which form is on; the owner's log of this boot gives the descriptor's button count. tests/surface-trackpad.sh checks both forms. Also reported by the owner in the same boots (no key and usb3): a 'WindowServer quit unexpectedly' dialog once per boot, the desktop usable afterwards; windows no longer flash (fbwait); Safari opens; the clock has the right date, shown in the default time zone. Cause of the WindowServer exit unknown until the log is read.",
   "package/yoga-usb/SurfaceUsbInput.cpp: changed for the log over a USB cable (surface-ulog=1, see diagnostics, round 44): with the switch on, the second port is the log's and takes no mouse, keyboard or dock. Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceUsbInput.cpp: changed in the review of round 43 (see gpu, power, storage and configuration). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceInput.cpp: changed for the Bluetooth trial of round 42 on dev (see network). Nothing else specific to this area changed.",
@@ -811,6 +813,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed for the trackpad press (surface-padclick, see input, round 45). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for the log over a USB cable (surface-ulog=1, see diagnostics, round 44): with the switch on, the second port is the log's and takes no mouse, keyboard or dock. Nothing else specific to this area changed.",
   "tests/kernel-patches.py: changed for the duplicate symbol the owner's build of 8795724 stopped on (see power). Nothing else specific to this area changed.",
   "boot-menu.toml: changed in the review of round 43 (see gpu, power, storage and configuration). Nothing else specific to this area changed.",

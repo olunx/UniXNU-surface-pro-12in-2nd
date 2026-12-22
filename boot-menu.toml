@@ -88,6 +88,13 @@ id = "modemlook"
 title = "-  5G modem only: SIM and signal, no connection"
 add = ["surface-on=5g:2"]
 
+# Round 45. A press of the cover's pad is also button 1 of the mouse header of the report macOS reads (surface-padclick, on by default):
+# on the machine a press did nothing while taps worked. oldclick: as before.
+[[variant]]
+id = "oldclick"
+title = "-  Touchpad press reported as before (frame only)"
+add = ["surface-padclick=0"]
+
 # Round 44. The log leaves over a cable while the system runs: the port without the system disk turns from a USB host into a serial device
 # (surface-ulog=1), a Mac at the other end stores it with tools/capture-surface-log.py. That port takes no mouse, keyboard or dock in this entry.
 [[variant]]

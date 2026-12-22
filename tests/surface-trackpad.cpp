@@ -125,6 +125,12 @@ int main()
     frame({{5, 600, 780, 0}, {6, 1000, 780, 0}});
     rest(3500);
     assert(!mice && lastLength == HID_MT2_HEADER_BYTES + HID_MT2_FRAME_HEADER && !surface_trackpad_tick(t));
+    // The pad is pressed while Apple's driver reads: the press is in the frame's flags and is button 1 of the mouse header; the plain mouse is silent.
+    frame({{8, 700, 700, 1}}); frame({{8, 700, 700, 1}}, 1);
+    assert(!mice && last[1] == 1 && (last[9] & 1) && last[7] == 3 && !last[2] && !last[3]);
+    frame({{8, 700, 700, 1}});
+    assert(!mice && last[1] == 0 && !(last[9] & 1));
+    frame({{8, 700, 700, 0}}); rest(3500);
     // The reader goes (a crashed WindowServer): the mouse is back.
     stack = 15; rest(1200); zero();
     for (int n = 0; n < 40; ++n) frame({{7, 400 + 10 * n, 500, 1}});
@@ -149,6 +155,16 @@ int main()
     silent = noApple = 0; boot = "surface-trackpad=2";
     p = surface_trackpad_open(&io, pad.data(), uint32_t(pad.size()));
     assert(p && live == 2);
+    surface_trackpad_close();
+    assert(!live);
+    // surface-padclick=0: the press only in the frame, as before round 45.
+    boot = "surface-padclick=0"; stack = 31;
+    p = surface_trackpad_open(&io, pad.data(), uint32_t(pad.size()));
+    assert(p);
+    rest(300);
+    frame({{9, 700, 700, 1}}); frame({{9, 700, 700, 1}}, 1);
+    assert(last[1] == 0 && (last[9] & 1));
+    surface_trackpad_report();
     surface_trackpad_close();
     assert(!live);
     puts("surface-trackpad: PASS");

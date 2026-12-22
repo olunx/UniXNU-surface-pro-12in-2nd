@@ -269,8 +269,14 @@ static void header(const struct hid_mt2 *m, uint8_t *out, uint32_t ts, int activ
 {
     memset(out, 0, HID_MT2_HEADER_BYTES);
     out[0] = HID_MT2_REPORT_ID;
-    /* M2: no motion and no buttons in the mouse header; bit 1 of byte 7 tells the driver to ignore
-     * it (tracking), bit 0 says touching. */
+    /* M2: no motion in the mouse header; bit 1 of byte 7 tells the driver to ignore it (tracking),
+     * bit 0 says touching. The pad's button: until round 45 only in the frame's flags (byte 9
+     * bit 0); on the machine a press of the pad then did nothing, while taps (which the system
+     * makes itself from the contacts) worked. With header_click it is also button 1 of the mouse
+     * header, which is where Linux's hid-magicmouse.c reads the click of this report from
+     * (TRACKPAD2_USB_REPORT_ID: clicks = data[1]). */
+    if (m->header_click && m->button)
+        out[1] = 0x01u;
     out[7] = (uint8_t)(active ? 0x03u : 0x02u);
     out[8] = HID_MT2_FRAME_ID;
     out[9] = (uint8_t)(((ts & 0x1fu) << 3) | (HID_MT2_HOST_CLICK ? HID_MT2_FLAG_HOST_CLICK : 0u) |

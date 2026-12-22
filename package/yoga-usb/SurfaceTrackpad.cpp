@@ -26,8 +26,8 @@ struct Pad {
     hid_mt2 frames;
     hid_ptp_setup setup;
     void *apple, *mouse;
-    bool handed;                                            // Apple's driver has a reader: the mouse is silent
-    uint32_t stack, buttons, kicks, sent, refused, mouseReports;
+    bool handed, pressed;                                   // Apple's driver has a reader: the mouse is silent; the pad's button is down
+    uint32_t stack, buttons, kicks, sent, refused, mouseReports, presses;
     int32_t restX, restY, restV, restH;                     // 16.16
     uint64_t looked, kicked, lastKey, now;
     uint8_t out[HID_MT2_MAX_REPORT];
@@ -79,6 +79,8 @@ void give(uint32_t length)
 void fingers(void *, const hid_ptp_contact *c, uint32_t n, uint32_t buttons, uint32_t scan, int timed)
 {
     Pad &p = *gPad;
+    if (buttons && !p.pressed) ++p.presses;             // what the pad itself reports of its button, whoever reads it
+    p.pressed = buttons != 0;
     if (p.apple) give(hid_mt2_frame(&p.frames, c, n, buttons, scan, timed, p.now, p.out, sizeof(p.out)));
 }
 constexpr hid_ptp_sink kSink = {nullptr, moved, scrolled, fingers};
@@ -98,6 +100,7 @@ extern "C" void *surface_trackpad_open(const surface_trackpad_io *io, const uint
             const hid_ptp_io link = {io->ctx, io->get, io->set};
             on = hid_ptp_enable(&p->layout, &link, scratch, 1024, &p->setup);
             drawn = hid_mt2_init(&p->frames, &p->layout);
+            p->frames.header_click = surfaceSwitch("padclick", 1) == 1;    // 0: the press only in the frame, as before round 45
         }
     }
     if (scratch) IOFree(scratch, 1024);
@@ -181,6 +184,6 @@ extern "C" void surface_trackpad_report(void)
 {
     if (!gPad) return;
     const Pad &p = *gPad;
-    IOLog("Surface trackpad: reports=%u frames=%u bad=%u most fingers=%u sent=%u refused=%u kicks=%u mouse=%u handed=%u stack=%x scrolls=%u\n", p.engine.stats.reports, p.engine.stats.frames,
-          p.engine.stats.bad_length, p.engine.stats.max_fingers, p.sent, p.refused, p.kicks, p.mouseReports, unsigned(p.handed), p.stack, p.engine.stats.scrolls);
+    IOLog("Surface trackpad: reports=%u frames=%u bad=%u most fingers=%u sent=%u refused=%u kicks=%u mouse=%u handed=%u stack=%x scrolls=%u presses=%u click in header=%u\n", p.engine.stats.reports, p.engine.stats.frames,
+          p.engine.stats.bad_length, p.engine.stats.max_fingers, p.sent, p.refused, p.kicks, p.mouseReports, unsigned(p.handed), p.stack, p.engine.stats.scrolls, p.presses, unsigned(p.frames.header_click));
 }

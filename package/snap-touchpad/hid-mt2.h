@@ -121,6 +121,7 @@ struct hid_mt2 {
     struct hid_mt2_track t[HID_MT2_MAX_TRACKS];
     uint8_t next_id;                          /* round robin over 1..15 */
     uint8_t button, idle_pending, have_time, have_scan;
+    uint8_t header_click;                     /* set by the caller after hid_mt2_init: see header() in hid-mt2.c */
     uint32_t last_scan;
     uint64_t dev_us, frame_us, last_host_us, last_ms;   /* device clock: now, at the last report */
     struct hid_mt2_stats stats;
