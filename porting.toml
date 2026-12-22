@@ -747,6 +747,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tests/yoga-worker.cpp: a stand-in for xhci_link_seen, which the transport prints since the review of round 43; without it the worker test did not link (found before any build, 2026-12-22).",
   "patches/xnu/series: changed for round 43 (sleep, GPU clock, USB 3; see power, gpu and storage). Nothing else specific to this area changed.",
   "patches/xnu/series: the kernel patch for launchd jobs is gone (see packaging). Nothing else specific to this area changed.",
   "patches/xnu/series: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
