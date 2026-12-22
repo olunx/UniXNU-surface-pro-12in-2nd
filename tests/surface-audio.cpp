@@ -18,7 +18,7 @@ static std::map<uint64_t, uint64_t> shared;                 // handle -> address
 static std::vector<std::string> calls;
 static std::string log_;
 static uint64_t now, nextHandle = 100, headerAt[2], headerSize[2];
-static bool started, wantBridges, refuse, blocked, crash, noFirmware, silent, lite;
+static bool started, wantBridges, refuse, blocked, crash, noFirmware, silent, lite, plain;
 static unsigned level;
 static std::vector<uint8_t> file[2];
 
@@ -195,7 +195,7 @@ static void reset()
     p32(0, 1); p32(4, 0x0c0330db); p16(8, 3); p16(10, 0); p16(12, 48); p16(14, 2);
     memcpy(db + 144, "lcx.lvl", 7); p32(144 + 16, 0x30010); p16(144 + 20, 6); p16(144 + 22, 0); memcpy(db + 168, "lmx.lvl", 7); p32(168 + 16, 0x30020); p16(168 + 20, 4); p16(168 + 22, 6);
     p16(192, 16); p16(194, 64); p16(196, 256); p16(198, 16); p16(200, 256);
-    uint32_t *u = words(kSmmu); u[8] = 0x80; if (blocked) u[0] = 1u << 10; else { u[0x200 + 3] = 1u << 31 | 0x80u << 16 | 0x1000; u[0x300 + 3] = 1u << 16; }
+    uint32_t *u = words(kSmmu); u[8] = 0x80 | (plain ? 0 : 1u << 27); if (blocked) u[0] = 1u << 10; else { u[0x200 + 3] = 1u << 31 | 0x80u << 16 | 0x1000; u[0x300 + 3] = 1u << 16; }
     if (lite) { QcomSmem s = {chip[kSmem].data(), uint32_t(kSmemBytes)}; QcomSmemPartition p; assert(!qcom_smem_partition(&s, 0, 2, &p)); uint32_t at, n; assert(!qcom_smem_alloc(&s, &p, 443, QCOM_SMP2P_ITEM_BYTES) && !qcom_smem_find(&s, &p, 443, &at, &n)); QcomSmp2p q = {}; qcom_smp2p_init_out(&q, m + at / 4, 2, 0); qcom_smp2p_update(&q, qcom_smp2p_add_entry(&q, "slave-kernel"), 7, 6); }
 }
 static int run(unsigned l) { level = l; reset(); try { surface_audio_probe(); } catch (Ended &) {} return gState; }
@@ -216,6 +216,10 @@ int main()
     assert(run(0) == 0 && log_.empty());
     noFirmware = true;  assert(run(2) == -45 && calls.empty()); noFirmware = false;
     blocked = true;     assert(run(2) == -44 && calls.empty()); blocked = false;
+    // Level 3: the unit that lets no unknown stream through gets an entry for this processor, in its highest free place, and the start goes on.
+    blocked = true;     assert(run(3) == 1 && said("place 127 of 128, looks right 1") && said(": made") && words(kSmmu)[0x200 + 127] == (1u << 31 | 0x1000) && words(kSmmu)[0x300 + 127] == 1u << 16);
+    plain = true;       assert(run(3) == -44 && calls.empty() && said("not made") && !words(kSmmu)[0x200 + 127]); plain = false; blocked = false;
+    assert(run(3) == 1 && !said("entry for stream"));                                       // open already: nothing is written
     lite = true;        assert(run(2) == -43 && calls.empty()); lite = false;
     refuse = true;      assert(run(2) == -54); refuse = false;
     max_mem = 14ull << 30; assert(run(2) == -40 && calls.empty()); max_mem = 6ull << 30;

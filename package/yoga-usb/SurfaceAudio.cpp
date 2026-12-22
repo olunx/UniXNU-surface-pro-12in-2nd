@@ -433,6 +433,39 @@ bool passes()
     return open;
 }
 
+// Boot 15 of 2026-12-22: the unit is on, lets no unknown stream through and has no entry for this processor's stream, so its accesses to
+// memory would be refused. Linux, started the same way on this chip (without Qualcomm's hypervisor), gives the processor an entry of its
+// own (glymur.dtsi: iommus = <&apps_smmu 0x1000 0x0>). One is made here in the highest free place: this stream exactly, passed through
+// untranslated, which is where the firmware's images and the shared memory are. Nothing is written unless the unit looks as it did in
+// that boot: on, with stream matching, no entry matching this stream, and a free place. The entry is read back.
+bool letThrough()
+{
+    Window unit;
+    if (!unit.open(kSmmu, 0x10000)) return false;
+    const uint32_t control = unit.look(0), id0 = unit.look(0x20), entries = id0 & 0xff;
+    int place = -1;
+    bool sane = control != 0xffffffffu && !(control & 1) && !(control >> 3 & 1) && (id0 >> 27 & 1) && entries && entries <= 224;   // on, plain entries, matching
+    for (uint32_t n = 0; sane && n < entries; ++n) {
+        const uint32_t m = unit.look(0x800 + 4 * n);
+        if (m == 0xffffffffu) { sane = false; break; }
+        if (!(m >> 31)) { place = static_cast<int>(n); continue; }
+        const uint32_t ignore = m >> 16 & 0x7fff;
+        if (!(((m & 0x7fff) ^ kStream) & ~ignore & 0x7fff)) sane = false;                    // somebody's entry already covers it
+    }
+    uint32_t match = 0, action = 0;
+    if (sane && place >= 0) {
+        unit.write(0xc00 + 4 * static_cast<uint32_t>(place), 1u << 16);                      // pass through
+        unit.write(0x800 + 4 * static_cast<uint32_t>(place), 1u << 31 | kStream);            // valid, this stream, nothing ignored
+        match = unit.look(0x800 + 4 * static_cast<uint32_t>(place));
+        action = unit.look(0xc00 + 4 * static_cast<uint32_t>(place));
+    }
+    unit.close();
+    const bool made = sane && place >= 0 && match == (1u << 31 | kStream) && (action >> 16 & 3) == 1;
+    IOLog("Surface audio: I/O memory unit: entry for stream %x: place %d of %u, looks right %u, reads back %x %x: %s\n", kStream, place, entries, unsigned(sane), match, action,
+          made ? "made" : "not made");
+    return made;
+}
+
 int start(unsigned level)
 {
     if (max_mem > 8ull << 30) {                             // the 14 GiB entry takes free memory outside its window too: this processor's may be in it
@@ -464,7 +497,8 @@ int start(unsigned level)
     IOLog("Surface audio: secure world: processor %lld/%llx, its tree %lld/%llx, memory sharing %lld/%llx\n", able.error, able.value, ableTree.error, ableTree.value, rule.error, rule.value);
     if (level < 2) return 0;
     if (running & (kReady | kHandover)) return -43;         // the firmware left one running; stopping it is a step of its own
-    if (!open) return -44;
+    // Level 3 (menu entry sound): this processor gets its entry in the I/O memory unit, see letThrough().
+    if (!open && (level < 3 || !letThrough())) return -44;
     int r = fetch(g->tree, "adsp_dtb.elf", kTree, kTreeBytes);
     if (!r) r = fetch(g->code, "adsp.mbn", kCode, kCodeBytes);
     IOLog("Surface audio: firmware: %d, %lu and %lu bytes, %u and %u parts\n", r, g->tree.size, g->code.size, g->tree.layout.count, g->code.layout.count);

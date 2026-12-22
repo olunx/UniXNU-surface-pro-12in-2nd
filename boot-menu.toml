@@ -64,8 +64,8 @@ add = ["surface-on=bt:2"]
 # The audio processor (SurfaceAudio.cpp): started with the owner's own firmware files and asked what it can do. Nothing is played yet.
 [[variant]]
 id = "sound"
-title = "9  Audio processor (first look, no sound yet)"
-add = ["surface-on=audio:2"]
+title = "9  Audio processor (started, no sound yet)"
+add = ["surface-on=audio:3"]
 
 # A data connection as an Ethernet interface. It uses the SIM's data plan. In the home network only; "modemroam" is for the others.
 [[variant]]
