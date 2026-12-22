@@ -132,6 +132,7 @@ def main():
     parser.add_argument('--base-trust', required=True, type=Path, help='Verified 3-module 26C5035r trustcache')
     parser.add_argument('--gpu-addon', required=True, type=Path, help='Output NGPUADD2 gpuaddon path')
     parser.add_argument('--wifi-service', type=Path, help='Directory of tools/build-wifi-service.py, added to the addon')
+    parser.add_argument('--extra', type=Path, action='append', default=[], help='Another directory in the same layout (tools/build-cell-menu.py)')
     parser.add_argument('--out-trust', required=True, type=Path, help='Output 4-module extended trustcache path')
     args = parser.parse_args()
 
@@ -204,6 +205,8 @@ def main():
            str(args.gpu_addon), env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)))
     if args.wifi_service:
         add_files(args.gpu_addon, args.wifi_service)
+    for extra in args.extra:
+        add_files(args.gpu_addon, extra)
     hashes = yoga.extract_addon_cdhashes(args.gpu_addon)
     args.out_trust.parent.mkdir(parents=True, exist_ok=True)
     script('trust-append-module.py', str(args.base_trust), str(args.out_trust), *hashes)

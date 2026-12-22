@@ -295,12 +295,16 @@ drop_admin
 say "Build the Wi-Fi password service (its sources, and the driver's, are fetched the first time: a few minutes)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-service.py "$SURFACE_WIFI_COMPONENT" "$RUNNER_TEMP/wifi-service"
 
+say "Build the 5G menu bar tool"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-cell-menu.py "$RUNNER_TEMP/cell-menu"
+
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --tree "$UNIXNU_OUT_DIR/tree" \
     --base-trust "$RUNNER_TEMP/yoga.trustcache" \
     --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
     --wifi-service "$RUNNER_TEMP/wifi-service" \
+    --extra "$RUNNER_TEMP/cell-menu" \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"
