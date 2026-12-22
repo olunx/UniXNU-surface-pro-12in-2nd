@@ -35,7 +35,8 @@ namespace {
 constexpr IOByteCount kRegisterBytes = 0x10000;      // the xHCI block and the DWC3 globals behind it
 constexpr IOByteCount kArenaBytes = 1024 * 1024;
 
-usb_hid gUsb;
+usb_hid *gUsbState;                                  // allocated, not static: the kernel's own data has no room to spare
+#define gUsb (*gUsbState)
 IOMemoryMap *gRegisters;
 IOBufferMemoryDescriptor *gArena;
 unsigned gIndex, gAttached;
@@ -221,6 +222,8 @@ void sendOutput()
 
 int prepare()
 {
+    gUsbState = static_cast<usb_hid *>(IOMallocZero(sizeof(usb_hid)));
+    if (!gUsbState) return -8;
     uint64_t physical = 0;
     if (!surface_usb_input_controller(&gIndex, &physical)) return -1;
     IODeviceMemory *memory = IODeviceMemory::withRange(physical, kRegisterBytes);
@@ -351,7 +354,7 @@ extern "C" void usb_hid_log(const char *what, uint32_t a, uint32_t b, uint32_t c
 
 extern "C" void surface_usb_input_report(void)
 {
-    if (!gState) return;
+    if (!gState || !gUsbState) return;
     IOLog("Surface input: state=%d devices=%u reports=%llu errors=%llu starts=%u port=%u transfers_failed=%llu\n", gState, gAttached,
           static_cast<unsigned long long>(gUsb.reports), static_cast<unsigned long long>(gUsb.errors), gUsb.starts, gUsb.root_port,
           static_cast<unsigned long long>(gUsb.controller.stats.transfer_failures));

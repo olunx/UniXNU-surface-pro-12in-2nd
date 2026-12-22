@@ -176,17 +176,17 @@ body = once(body, """                reason=3;bool rectangles=true;
                     rectangles=rectangles && rect[0]==0 && rect[1]==0 && rect[2]==width && rect[3]==height;
                 }
 """, """                reason=3;
-                uint32_t firstRect[4]={},secondRect[4]={},pictureWidth=0,pictureHeight=0;
+                uint32_t firstRect[4]={},secondRect[4]={};surfaceScale::Fit fit={};
                 memcpy(firstRect,bytes+kRequestRect0,sizeof(firstRect));memcpy(secondRect,bytes+kRequestRect1,sizeof(secondRect));
-                bool rectangles=surfaceScale::picture(firstRect,secondRect,width,height,&pictureWidth,&pictureHeight) &&
-                    (surfaceScaling() || (pictureWidth==width && pictureHeight==height)) &&
-                    !(directOn && (pictureWidth!=width || pictureHeight!=height));
+                bool rectangles=surfaceScale::picture(firstRect,secondRect,width,height,native_legacy_surface_width(surface),native_legacy_surface_height(surface),&fit) &&
+                    (fit.whole(width,height) || (surfaceScaling() && !directOn));
 """)
 body = once(body, 'if(width && height && rectangles && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {\n                    reason=4;',
             """if(width && height && rectangles && options &&
                    ((word(kRequestDims)==width && word(kRequestDims+4)==height) ||
-                    (word(kRequestDims)==pictureWidth && word(kRequestDims+4)==pictureHeight))) {
-                    reason=4;width=pictureWidth;height=pictureHeight;   // from here on: what must lie in the surface""")
+                    (word(kRequestDims)==fit.width && word(kRequestDims+4)==fit.height) ||
+                    (word(kRequestDims)==fit.toWidth && word(kRequestDims+4)==fit.toHeight))) {
+                    reason=4;width=fit.width;height=fit.height;   // from here on: what must lie in the surface""")
 body = once(body, """        if(!accepted && reason==2 && !surface && enabled==1) {
             // No surface in any slot""", """        if(!accepted && enabled==1 && request) {
             static uint32_t told;
@@ -203,13 +203,14 @@ body = once(body, """        if(!accepted && reason==2 && !surface && enabled==1
             // No surface in any slot""")
 body = once(body, """        if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
            native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
-""", """        uint32_t pictureWidth=0,pictureHeight=0;
+""", """        surfaceScale::Fit fit={};
         {
             uint32_t firstRect[4]={},secondRect[4]={};auto raw=reinterpret_cast<const unsigned char *>(request);
             memcpy(firstRect,raw+kRequestRect0,sizeof(firstRect));memcpy(secondRect,raw+kRequestRect1,sizeof(secondRect));
-            if(!surfaceScale::picture(firstRect,secondRect,width,height,&pictureWidth,&pictureHeight)) {pictureWidth=width;pictureHeight=height;}
+            if(!surfaceScale::picture(firstRect,secondRect,width,height,native_legacy_surface_width(surface),native_legacy_surface_height(surface),&fit))fit={width,height,0,0,width,height};
         }
-        const bool scaled=pictureWidth!=width || pictureHeight!=height;
+        const uint32_t pictureWidth=fit.width,pictureHeight=fit.height;
+        const bool scaled=!fit.whole(width,height);
         if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(pictureWidth,pictureHeight,sourceStride,allocation,memory->getLength()) ||
            native_legacy_surface_width(surface)<pictureWidth || native_legacy_surface_height(surface)<pictureHeight ||
 """)
@@ -217,13 +218,19 @@ body = once(body, 'if(!gpuBypass && native_legacy_gpu_offer(', 'if(!scaled && !g
 body = once(body, """        if(xr10) {
             if(!native_legacy_prepare_scanout())""", """        if(scaled) {
             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
-            static uint32_t toldWidth,toldHeight;
-            if(toldWidth!=pictureWidth || toldHeight!=pictureHeight) {
-                toldWidth=pictureWidth;toldHeight=pictureHeight;
-                IOLog("Yoga FB: scaling %ux%u to %ux%u\\n",pictureWidth,pictureHeight,width,height);
+            static surfaceScale::Lines *lines;
+            if(!lines && (lines=static_cast<surfaceScale::Lines *>(IOMalloc(sizeof(surfaceScale::Lines)))))bzero(lines,sizeof(*lines));
+            if(!lines) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;}
+            static surfaceScale::Fit shown;
+            if(memcmp(&shown,&fit,sizeof(fit))) {
+                shown=fit;
+                IOLog("Yoga FB: scaling %ux%u to %ux%u at %u,%u\\n",fit.width,fit.height,fit.toWidth,fit.toHeight,fit.x,fit.y);
+                // What the picture does not cover is black, not the rest of the last one.
+                native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,width,height,0xff000000U);
             }
+            const uint64_t corner=uint64_t(fit.y)*video.v_rowBytes+uint64_t(fit.x)*4;
             uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));
-            if(!surfaceScale::rows(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,width,height,
+            if(!surfaceScale::rows(*lines,reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()+corner),bootMapping->getLength()-corner,video.v_rowBytes,fit.toWidth,fit.toHeight,
                 reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,pictureWidth,pictureHeight,half?8:4,
                 [&](const uint8_t *from,uint32_t *to,uint32_t n) {
                     if(half)return convertHalfRows(to,uint64_t(n)*4,uint64_t(n)*4,from,uint64_t(n)*8,uint64_t(n)*8,n,1);

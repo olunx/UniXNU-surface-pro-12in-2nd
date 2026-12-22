@@ -8,6 +8,10 @@
 namespace surfaceScale {
 constexpr uint32_t kMost = 8192;
 
+// Working lines, 128 KiB, zeroed by whoever allocates them. Not static: the kernel's own data has to fit the room the original kernel's
+// left between the kexts' (XnuPrelink's layout), and there is none to spare.
+struct Lines { uint32_t line[kMost], kept[2][kMost], column[kMost], columnsFrom, columnsTo; };
+
 // The part of an output position's source position left of (or above) it, in 1/256 pixels.
 inline uint32_t position(uint32_t at, uint32_t from, uint32_t to)
 {
@@ -30,26 +34,26 @@ inline uint32_t fromTen(uint32_t p) { return 0xff000000u | ((p >> 6) & 0xff0000u
 // `convert(from, to, width)` turns one source row (bytesPerPixel each) into 8-bit BGRA and returns false if it cannot. A row is
 // converted once: neighbouring output rows mostly need the same two. Serialised by the caller (the display's own gate).
 template<class Convert>
-inline bool rows(volatile void *dst, uint64_t dstLength, uint64_t dstStride, uint32_t width, uint32_t height,
+inline bool rows(Lines &work, volatile void *dst, uint64_t dstLength, uint64_t dstStride, uint32_t width, uint32_t height,
                  const void *src, uint64_t srcLength, uint64_t srcStride, uint32_t srcWidth, uint32_t srcHeight, uint32_t bytesPerPixel, Convert convert)
 {
-    static uint32_t line[kMost], kept[2][kMost], column[kMost], columnsFrom, columnsTo;
     if (!width || !height || !srcWidth || !srcHeight || width > kMost || srcWidth > kMost || height > kMost || srcHeight > kMost ||
         dstStride < uint64_t(width) * 4 || srcStride < uint64_t(srcWidth) * bytesPerPixel || ((dstStride | srcStride) & 3) ||
         dstStride * (height - 1) + uint64_t(width) * 4 > dstLength || srcStride * (srcHeight - 1) + uint64_t(srcWidth) * bytesPerPixel > srcLength)
         return false;
-    if (columnsFrom != srcWidth || columnsTo != width) {
+    uint32_t *const line = work.line, *const column = work.column;
+    if (work.columnsFrom != srcWidth || work.columnsTo != width) {
         for (uint32_t x = 0; x < width; ++x) column[x] = position(x, srcWidth, width);
-        columnsFrom = srcWidth;
-        columnsTo = width;
+        work.columnsFrom = srcWidth;
+        work.columnsTo = width;
     }
     uint32_t holds[2] = {UINT32_MAX, UINT32_MAX};
     auto row = [&](uint32_t y) -> const uint32_t * {
         if (holds[y & 1] != y) {
-            if (!convert(static_cast<const uint8_t *>(src) + srcStride * y, kept[y & 1], srcWidth)) return nullptr;
+            if (!convert(static_cast<const uint8_t *>(src) + srcStride * y, work.kept[y & 1], srcWidth)) return nullptr;
             holds[y & 1] = y;
         }
-        return kept[y & 1];
+        return work.kept[y & 1];
     };
     for (uint32_t y = 0; y < height; ++y) {
         const uint32_t at = position(y, srcHeight, height), top = at >> 8, f = at & 255, bottom = f ? top + 1 : top;
@@ -65,14 +69,30 @@ inline bool rows(volatile void *dst, uint64_t dstLength, uint64_t dstStride, uin
     return true;
 }
 
-// One of the request's two rectangles is the whole panel and the other the whole picture, both from the corner. 0 when they are not.
-inline bool picture(const uint32_t first[4], const uint32_t second[4], uint32_t width, uint32_t height, uint32_t *w, uint32_t *h)
+// What a swap asks for: `width` x `height` of the surface, from its corner, onto a rectangle of the panel.
+struct Fit {
+    uint32_t width, height, x, y, toWidth, toHeight;
+    bool whole(uint32_t panelWidth, uint32_t panelHeight) const {
+        return width == panelWidth && height == panelHeight && !x && !y && toWidth == panelWidth && toHeight == panelHeight;
+    }
+};
+
+inline bool fits(const uint32_t from[4], const uint32_t to[4], uint32_t panelWidth, uint32_t panelHeight, uint64_t surfaceWidth,
+                 uint64_t surfaceHeight, Fit *out)
 {
-    if (first[0] || first[1] || second[0] || second[1]) return false;
-    const bool one = first[2] == width && first[3] == height, two = second[2] == width && second[3] == height;
-    if (!one && !two) return false;
-    *w = one ? second[2] : first[2];
-    *h = one ? second[3] : first[3];
-    return *w && *h && *w <= kMost && *h <= kMost && *w <= 2 * width && *h <= 2 * height && *w * 4 >= width && *h * 4 >= height;
+    if (from[0] || from[1] || !from[2] || !from[3] || !to[2] || !to[3] || from[2] > kMost || from[3] > kMost ||
+        from[2] > surfaceWidth || from[3] > surfaceHeight || to[0] >= panelWidth || to[1] >= panelHeight ||
+        to[2] > panelWidth - to[0] || to[3] > panelHeight - to[1] || from[2] > 4 * to[2] || from[3] > 4 * to[3]) return false;
+    *out = {from[2], from[3], to[0], to[1], to[2], to[3]};
+    return true;
+}
+
+// The request carries two rectangles; source and destination in that order, by the order of the family's own call. The other order is
+// taken if only that one makes sense.
+inline bool picture(const uint32_t first[4], const uint32_t second[4], uint32_t panelWidth, uint32_t panelHeight, uint64_t surfaceWidth,
+                    uint64_t surfaceHeight, Fit *out)
+{
+    return fits(first, second, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out) ||
+           fits(second, first, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out);
 }
 }
