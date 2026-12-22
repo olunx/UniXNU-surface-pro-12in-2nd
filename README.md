@@ -49,8 +49,9 @@ Whether the hardware does its basic job under macOS at all.
 | Boot chain | Stock Surface UEFI, Secure Boot off | ✅ | UniXNU menu, DarwinBoot, XNU. The firmware hands over at EL2; the kernel runs at EL1 |
 | CPU | 6 Oryon cores | ✅ | All six cores run. Interrupt controller (GICv3/v4) and timer work |
 | Memory | 16 GB LPDDR5X | 🟡 | macOS uses a 6 GiB window of the 16 GiB |
-| Display | 12" 2196×1464 panel | ✅ | Picture through the firmware's frame buffer; scaled resolutions can be chosen in System Settings |
-| Brightness | Panel backlight | ⬜ | |
+| Display | 12" 2196×1464 panel | ✅ | Picture through the firmware's frame buffer; other resolutions can be chosen in System Settings |
+| High-density (2x) modes | 220 dots per inch | 🧪 | macOS was not told the panel's size, so it drew everything at half the intended size. The newest code gives the density: 2x by default, sizes in between offered |
+| Brightness | Backlight on the power chip's pulse-width output | 🧪 | Slider and keys through a service for macOS, and a `sysctl`, in the newest code (menu entry 4) |
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
 | Internal disk | 512 GB UFS | 🟡 | Read-only test passed (511 GB seen, about 1.97 GB/s). Not used for the system |
@@ -69,8 +70,6 @@ Whether the hardware does its basic job under macOS at all.
 | Bluetooth | FastConnect 7800 | ❌ | The chip's firmware runs; the system's Bluetooth service never opens it |
 | Sound | Audio processor, speaker amplifiers | ❌ | The audio processor does not start yet; the next step is in the newest code 🧪 |
 | Safari | | ❌ | Starts; every page process is stopped by a check in a system library |
-| External display | USB-C DisplayPort | ⬜ | |
-| Cameras | | ⬜ | Not planned |
 
 ### Layer 2: it works well
 
@@ -82,7 +81,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | GPU frequency | 🟡 | 410 MHz by default. 410 to 760 MHz by load passed its test (menu entry 7: no hang, 70 °C at most); not yet the default |
 | GPU hang recovery | ✅ | Restart within 3 seconds, the desktop stays |
 | Whole-screen flashing with several windows | ✅ | Gone |
-| Scaled (HiDPI) resolutions | ✅ | Selectable. Whether the choice is kept over a restart is not confirmed yet |
+| Sharpness of scaled resolutions | 🟡 | A lower resolution is drawn at its own size and stretched. The high-density modes of layer 1 replace that; the sizes between 1x and 2x are scaled down by the CPU on every frame |
 | Menu bar height | 🧪 | Changed to fit this panel; no report yet |
 | CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. No scaling |
 | CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain |
@@ -91,6 +90,8 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
 | Touchscreen multi-touch | ⬜ | |
 | Sleep power | ⬜ | After sleep works at all |
+| External display | ⬜ | USB-C DisplayPort |
+| Cameras | ⬜ | Not needed for now |
 
 ## Hardware
 
@@ -171,7 +172,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | none | Main: everything that has been shown to work |
 | 2 | GPU started a minute into the boot, as before |
 | 3 | Wi‑Fi, 5G, Bluetooth and sound together (**uses the SIM's data plan**) |
-| 4 | Touchpad as a plain mouse |
+| 4 | Screen brightness |
 | 5 | Sleep test (wakes by itself after 5 minutes) |
 | 6 | Wi‑Fi only |
 | 7 | GPU up to 760 MHz |
@@ -191,10 +192,9 @@ Further entries without a key (other GPU frequencies, the 14 GiB window, the rea
 
 ## What is next
 
-1. Sleep, and the reason Safari's page processes are stopped.
-2. Sound, Wi‑Fi, Bluetooth.
-3. The system on the internal disk, for speed. This erases Windows and waits for the owner's backup and explicit go-ahead.
-4. CPU idle states, brightness, multi-touch, more memory, an external display.
+Layer 1 first, in this order: sleep, web pages in Safari, sound, Wi‑Fi, Bluetooth, brightness and the high-density modes.
+
+Then layer 2: the system on the internal disk for speed (this erases Windows and waits for the owner's backup and explicit go-ahead), CPU idle states, multi-touch, more memory, an external display, the cameras.
 
 ## Repository layout
 

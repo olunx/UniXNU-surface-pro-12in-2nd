@@ -219,7 +219,7 @@ evidence = [
 id = "display"
 status = "planned"
 components = ["GopFramebuffer"]
-paths = ["patches/xnu/yoga-gui-progress.patch", "patches/xnu/yoga-console-scroll.patch", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "dts/surface_pro_12in_2nd.dts", "tools/pack-stage1-esp.py", "tools/uefi-font/**", "patches/unixnu/**", "patches/xnu/yoga-arm-init-markers.patch", "tests/surface-scale.cpp", "patches/adreno740/0004-hang-patience-and-record.patch"]
+paths = ["patches/xnu/yoga-gui-progress.patch", "patches/xnu/yoga-console-scroll.patch", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "dts/surface_pro_12in_2nd.dts", "tools/pack-stage1-esp.py", "tools/uefi-font/**", "patches/unixnu/**", "patches/xnu/yoga-arm-init-markers.patch", "tests/surface-scale.cpp", "patches/adreno740/0004-hang-patience-and-record.patch", "package/yoga-usb/SurfaceBacklight.cpp", "package/yoga-usb/surface_backlight*", "tests/surface-backlight.c"]
 inputs = [
   "UEFI GOP framebuffer of the 12-inch 2196x1464 eDP panel.",
 ]
@@ -230,6 +230,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "Round 52 (2026-12-22, host test and compile check against the pinned XNU headers only; not built, not on the device), asked for by the owner. (1) Panel brightness. The device tree this machine runs Linux with has the backlight as pwm-backlight on pmk8850_pwm channel 0 with a period of 5118750 ns and PMK8850 GPIO 5 as its pin, which is 12 bits at 19.2 MHz divided by 3 and by 8 in Linux's leds-qcom-lpg.c arithmetic, so the firmware is expected to leave that output running. surface_backlight.c reaches the chip through the SPMI arbiter (version 8, as SurfaceSleep.cpp already reads the power key through it: channel table, owner table, observer channel to read, the write channel only if this side owns it), reads kind, clock, divider, pulse width and switches, and sets a brightness as the pulse width (two bytes) and the sync bit, read back; clock, divider, resolution and switches are never written, the width never goes below a hundredth of the range, and an output that is not found running from its register is left alone. tests/surface-backlight.c models the arbiter and the chip (386 transfers; foreign owner, output off, ramp source, no clock, other block kind, refusal, silence, a write that does not hold) and passes under address and undefined-behaviour checks with gcc and clang. SurfaceBacklight.cpp: surface-backlight=1 logs what it finds, 2 adds sysctl kern.surface_brightness (0 to 100, root to change), 3 publishes a service for macOS after UniXNU-sheng's package/AppleARMBacklight.cpp (backlight-control, conformance to AppleARMBacklight through getMetaClass, NativeSandboxGrantProcess with the framework's zzwb patch, the slider's table and luminances as a scale taking 400 nits for the whole width); a request to go dark is answered with the least brightness and counted. Menu entry brightness has key 4; brightset and brightlook are the lower levels. Not known until the device runs it: whether the firmware uses this output at all, whether this side owns its write channel, whether CoreBrightness takes the service, whether the keyboard cover's brightness keys reach it. (2) High-density modes. YogaDisplay.cpp gave the framebuffer a dot pitch only for the Yoga's panel, so on this machine macOS saw a display without a physical size and made the unscaled 2196x1464 mode the default (boot 24: display surfaces of 2196x1464; a chosen 1920x1280 was drawn at that size and stretched). It is 220 dots per inch now (12 inches across 2196x1464), which UniXNU-sheng and the OPPO Pad Mini port do for their panels with the result that the 2x mode is the default; surface-dpi=0 (menu entry nodpi) leaves it out. On by default without a device run, at the owner's wish to have several things in one build. Hardware: NOT RUN.",
   "package/yoga-usb/YogaDisplay.cpp: changed for round 43 (sleep, GPU clock, USB 3; see power, gpu and storage). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaDisplay.cpp: changed for the audio processor of round 42 (see audio). Nothing else specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: a node named wlan for the Wi-Fi service (see network). Nothing else specific to this area changed.",
@@ -286,6 +287,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceBacklight.cpp (round 52): changed for the panel brightness driver and the panel's density; see display.",
   "package/cell-menu/main.swift: changed in round 50 for the 5G menu bar tool and its jobs in the add-on (see cellular). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceModem.cpp: changed in round 49 for the 5G switches and counters (see cellular). Nothing else specific to this area changed.",
   "Owner, 2026-12-22: wants the system on the internal disk, without a Windows backup. Not started: writing to the internal disk needs his explicit go-ahead for the erase (AGENTS.md), asked for in the conversation. Plan: loader and kernel stay on the USB disk (updated from the Mac as now), system and data on the internal disk.",
@@ -845,6 +847,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml (round 52): key 4 is now entry brightness (surface-on=backlight:3); mousepad, which had it, has no key (the touchpad's own way has worked on the device since boot 23). New without a key: brightset, brightlook, nodpi. tests/boot-args.py passes (longest line 1003 of 1023).",
   ".github/workflows/stage1-kernel.yml: changed in round 51 after the owner's boots 23 to 27 (see diagnostics, gpu and power). Nothing else specific to this area changed.",
   "tools/build-cell-menu.py: changed in round 50 for the 5G menu bar tool and its jobs in the add-on (see cellular). Nothing else specific to this area changed.",
   "scripts/build-yoga-usb-storage.py: changed in round 49 for the 5G switches and counters (see cellular). Nothing else specific to this area changed.",

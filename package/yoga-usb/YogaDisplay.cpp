@@ -69,6 +69,7 @@ extern void surface_modem_probe(void);
 extern void surface_audio_probe(void);
 extern void surface_sleep_probe(void);
 extern void surface_ufs_probe(void);
+extern void surface_backlight_probe(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 IOService *native_legacy_display_allocate(void);
 
@@ -133,6 +134,17 @@ void native_legacy_display_late_probe(void) {
             uint32_t dpi = 239;
             nub->setProperty("dot-pitch", &dpi, sizeof(dpi));
         }
+        // The Surface's panel: 12 inches across 2196 x 1464, which is 220 dots per inch. The framebuffer turns the density into the
+        // display's physical size. Without one WindowServer takes the panel for 0 x 0 inches and makes the unscaled mode the default,
+        // with everything half the size it is meant to have (UniXNU-sheng's LegacyDisplayProbe.cpp notes the same of its panel); with
+        // it the default is the 2x mode, 1098 x 732 points on the same 2196 x 1464 pixels, and the sizes in between are offered as
+        // high-density modes. surface-dpi=0 leaves it out, as before round 52.
+        if (v.v_width == 2196 && v.v_height == 1464) {
+            uint32_t dpi = 220;
+            PE_parse_boot_argn("surface-dpi", &dpi, sizeof(dpi));
+            if (dpi >= 72 && dpi <= 600) nub->setProperty("dot-pitch", &dpi, sizeof(dpi));
+            IOLog("Yoga panel: density %u dots per inch%s\n", dpi, dpi >= 72 && dpi <= 600 ? "" : ", not given to macOS");
+        }
         attached = nub->attach(parent);
         running = attached && nub->start(parent);
         if (running) {
@@ -175,6 +187,7 @@ void native_legacy_display_late_probe(void) {
     surface_audio_probe();
     surface_sleep_probe();
     surface_ufs_probe();
+    surface_backlight_probe();
 }
 
 bool native_legacy_gop_mapping_observed(IOService *, IOMemoryMap *map, uint32_t w, uint32_t h) {

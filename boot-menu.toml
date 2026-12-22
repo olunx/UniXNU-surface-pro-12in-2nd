@@ -28,11 +28,13 @@ title = "3  Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound:
 remove = ["exec-log", "metal-rows"]
 add = ["surface-on=wifi:4,bt:2,5g:3,audio:2"]
 
-# The touchpad as in round 40: it plays a mouse, moves and clicks, no scrolling. For the case that the new way stops it or the system.
+# Round 52. The panel's brightness (SurfaceBacklight.cpp): the power chip's pulse-width output as the firmware left it, set through
+# sysctl kern.surface_brightness (0 to 100) and published for macOS, so that the slider in Control Centre and the keys change it.
+# Never below a hundredth of the range. "brightset": without the part for macOS; "brightlook": one log line, nothing written.
 [[variant]]
-id = "mousepad"
-title = "4  Touchpad as a plain mouse (as before)"
-add = ["surface-trackpad=0"]
+id = "brightness"
+title = "4  Screen brightness (slider, keys; or sysctl kern.surface_brightness)"
+add = ["surface-on=backlight:3"]
 
 # System sleep (SurfaceSleep.cpp): Apple menu, short press of the power key, or closing the cover. Woken by the power key, a touch or opening the
 # cover; after five minutes in any case, so that a wake source that does not work can be told from a wake that does not. Two arguments that only
@@ -72,6 +74,30 @@ add = ["surface-on=audio:3"]
 id = "modem"
 title = "-  5G data connection (uses your data plan, not when roaming)"
 add = ["surface-on=5g:3"]
+
+# Round 52 also tells macOS the panel's density (220 dots per inch, YogaDisplay.cpp), so that it uses the 2x mode by default and offers
+# the high-density sizes. nodpi: without, as before; the saved choice of resolution may then no longer be offered.
+[[variant]]
+id = "nodpi"
+title = "-  Screen without its physical size (as before round 52)"
+add = ["surface-dpi=0"]
+
+[[variant]]
+id = "brightset"
+title = "-  Screen brightness by sysctl only, nothing for macOS"
+add = ["surface-on=backlight:2"]
+
+[[variant]]
+id = "brightlook"
+title = "-  Screen brightness: look only"
+add = ["surface-on=backlight:1"]
+
+# The touchpad as in round 40: it plays a mouse, moves and clicks, no scrolling. For the case that the new way stops it or the system.
+# It had key 4 until round 52; the new way has worked on the machine since boot 23.
+[[variant]]
+id = "mousepad"
+title = "-  Touchpad as a plain mouse (as before)"
+add = ["surface-trackpad=0"]
 
 [[variant]]
 id = "opp572"
