@@ -159,6 +159,94 @@ body = once(body,
             '        IOLog("Yoga FB: scanout mapping %s\\n",!mapping?"failed":surfaceWc==1?"write-combined":surfaceWc==2?"device (write-combined refused)":"device");\n'
             '        if(!mapping)return false;\n'
             '        bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&')
+# Surface: scaled resolutions. macOS renders them at another size and names the two rectangles in the swap, for display hardware to
+# scale. This driver refused every such swap, so the picture stood still for good (the owner's log after choosing one, 2026-12-22:
+# 60 refusals a second). The copy scales them now (SurfaceScale.h). surface-fb-scale=0 advertises no scaling, so macOS keeps to the
+# panel's own size, also when it had saved another one.
+scale_header = device / 'package/yoga-usb/SurfaceScale.h'
+body = once(body, 'class NativeLegacyDisplay;\nstatic NativeLegacyDisplay *gDirectDisplay=nullptr;',
+            f'#include "{scale_header}"\n'
+            """static bool surfaceScaling() {static int on=-1;if(on<0){unsigned v=1;PE_parse_boot_argn("surface-fb-scale",&v,sizeof(v));on=v!=0;}return on;}
+class NativeLegacyDisplay;
+static NativeLegacyDisplay *gDirectDisplay=nullptr;""")
+body = once(body, """                reason=3;bool rectangles=true;
+                const unsigned rectOffsets[]={kRequestRect0,kRequestRect1};
+                for(unsigned offset: rectOffsets) {
+                    uint32_t rect[4]={};memcpy(rect,bytes+offset,sizeof(rect));
+                    rectangles=rectangles && rect[0]==0 && rect[1]==0 && rect[2]==width && rect[3]==height;
+                }
+""", """                reason=3;
+                uint32_t firstRect[4]={},secondRect[4]={},pictureWidth=0,pictureHeight=0;
+                memcpy(firstRect,bytes+kRequestRect0,sizeof(firstRect));memcpy(secondRect,bytes+kRequestRect1,sizeof(secondRect));
+                bool rectangles=surfaceScale::picture(firstRect,secondRect,width,height,&pictureWidth,&pictureHeight) &&
+                    (surfaceScaling() || (pictureWidth==width && pictureHeight==height)) &&
+                    !(directOn && (pictureWidth!=width || pictureHeight!=height));
+""")
+body = once(body, 'if(width && height && rectangles && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {\n                    reason=4;',
+            """if(width && height && rectangles && options &&
+                   ((word(kRequestDims)==width && word(kRequestDims+4)==height) ||
+                    (word(kRequestDims)==pictureWidth && word(kRequestDims+4)==pictureHeight))) {
+                    reason=4;width=pictureWidth;height=pictureHeight;   // from here on: what must lie in the surface""")
+body = once(body, """        if(!accepted && reason==2 && !surface && enabled==1) {
+            // No surface in any slot""", """        if(!accepted && enabled==1 && request) {
+            static uint32_t told;
+            ++told;
+            if((told&(told-1))==0) {
+                uint32_t a[4]={},b[4]={};memcpy(a,bytes+kRequestRect0,16);memcpy(b,bytes+kRequestRect1,16);
+                IOLog("Yoga FB: refused %u: reason=%u rect0=%u,%u,%u,%u rect1=%u,%u,%u,%u dims=%u,%u options=%x,%x,%x surface=%llux%llu fmt=%x\\n",
+                      told,reason,a[0],a[1],a[2],a[3],b[0],b[1],b[2],b[3],word(kRequestDims),word(kRequestDims+4),word(kRequestOptions),
+                      word(kRequestOptions+4),word(kRequestOptions+8),surface?(unsigned long long)native_legacy_surface_width(surface):0ull,
+                      surface?(unsigned long long)native_legacy_surface_height(surface):0ull,surface?native_legacy_surface_format(surface):0u);
+            }
+        }
+        if(!accepted && reason==2 && !surface && enabled==1) {
+            // No surface in any slot""")
+body = once(body, """        if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
+           native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
+""", """        uint32_t pictureWidth=0,pictureHeight=0;
+        {
+            uint32_t firstRect[4]={},secondRect[4]={};auto raw=reinterpret_cast<const unsigned char *>(request);
+            memcpy(firstRect,raw+kRequestRect0,sizeof(firstRect));memcpy(secondRect,raw+kRequestRect1,sizeof(secondRect));
+            if(!surfaceScale::picture(firstRect,secondRect,width,height,&pictureWidth,&pictureHeight)) {pictureWidth=width;pictureHeight=height;}
+        }
+        const bool scaled=pictureWidth!=width || pictureHeight!=height;
+        if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(pictureWidth,pictureHeight,sourceStride,allocation,memory->getLength()) ||
+           native_legacy_surface_width(surface)<pictureWidth || native_legacy_surface_height(surface)<pictureHeight ||
+""")
+body = once(body, 'if(!gpuBypass && native_legacy_gpu_offer(', 'if(!scaled && !gpuBypass && native_legacy_gpu_offer(')
+body = once(body, """        if(xr10) {
+            if(!native_legacy_prepare_scanout())""", """        if(scaled) {
+            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+            static uint32_t toldWidth,toldHeight;
+            if(toldWidth!=pictureWidth || toldHeight!=pictureHeight) {
+                toldWidth=pictureWidth;toldHeight=pictureHeight;
+                IOLog("Yoga FB: scaling %ux%u to %ux%u\\n",pictureWidth,pictureHeight,width,height);
+            }
+            uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));
+            if(!surfaceScale::rows(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,width,height,
+                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,pictureWidth,pictureHeight,half?8:4,
+                [&](const uint8_t *from,uint32_t *to,uint32_t n) {
+                    if(half)return convertHalfRows(to,uint64_t(n)*4,uint64_t(n)*4,from,uint64_t(n)*8,uint64_t(n)*8,n,1);
+                    const uint32_t *in=reinterpret_cast<const uint32_t *>(from);
+                    if(xr10)for(uint32_t x=0;x<n;++x)to[x]=surfaceScale::fromTen(in[x]);
+                    else memcpy(to,in,uint64_t(n)*4);
+                    return true;
+                })) {
+                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
+            }
+            __asm__ volatile("dsb sy" ::: "memory");
+            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}
+            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);
+            obsPath(5);
+            native_legacy_transfer_observed(kIOReturnSuccess,request,length);
+            finishTransfer(request,false,mach_absolute_time());
+            return;
+        }
+        if(xr10) {
+            if(!native_legacy_prepare_scanout())""")
+body = once(body, 'putNumber(source,"MaxSrcRectWidth",8192)', 'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*width:width)')
+body = once(body, 'putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumber(scaling,"RGBLayer_MaxScale",4)',
+            'putNumber(scaling,"RGBLayer_MinScaleFraction",surfaceScaling()?2:1) || !putNumber(scaling,"RGBLayer_MaxScale",surfaceScaling()?4:1)')
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
               f'sys.path.insert(0, {str(driver.parent)!r})\nfrom kernel_target import')
@@ -233,7 +321,7 @@ def emit_collection_bindings(out_dir, prefix, used, bindings_map):
 
 
 extra_objects = []
-extra_sources = []
+extra_sources = [scale_header]
 
 # SoftwareAES (IOAESAccelerator) for macOS 26C5035r: unblocks AppleImage4 on /defaults.
 aes_out = out / 'software-aes'

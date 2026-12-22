@@ -56,3 +56,9 @@ add = ["surface-usb3=3"]
 id = "usb2only"
 title = "8  No USB 3 at all"
 remove = ["surface-usb3"]
+
+# Round 35. Only the panel's own resolution, should a scaled one that macOS has saved keep the picture from appearing.
+[[variant]]
+id = "nativeres"
+title = "9  Native resolution only"
+add = ["surface-fb-scale=0"]
