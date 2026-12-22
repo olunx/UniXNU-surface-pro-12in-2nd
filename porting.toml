@@ -855,6 +855,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml (round 54, 2026-12-22, at the owner's wish for fewer boots): entry all (key 3) now also starts the audio processor at level 3 and the brightness driver at level 3 (surface-on=wifi:4,bt:2,5g:3,audio:3,backlight:3); the entries of their own stay (9 and 4). Two boots cover the round: no key (high-density modes, sleep, cover) and key 3. tests/boot-args.py passes.",
   "boot-menu.toml (round 53): sleep is in the main entry; radio and audio entries remove platform-sleep; nosleep is new; sleep (key 5) only adds the wake after five minutes. tests/boot-args.py: longest line 1007 of 1023.",
   "boot-menu.toml (round 52): key 4 is now entry brightness (surface-on=backlight:3); mousepad, which had it, has no key (the touchpad's own way has worked on the device since boot 23). New without a key: brightset, brightlook, nodpi. tests/boot-args.py passes (longest line 1003 of 1023).",
   ".github/workflows/stage1-kernel.yml: changed in round 51 after the owner's boots 23 to 27 (see diagnostics, gpu and power). Nothing else specific to this area changed.",

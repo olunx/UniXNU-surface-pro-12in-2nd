@@ -22,11 +22,13 @@ add = ["surface-gpu-live-at=12"]
 
 # The four that need no hand on the machine, in one boot instead of four: Wi-Fi's whole driver, a 5G data connection (home network only), Bluetooth
 # given to macOS, the audio processor started. Each also has an entry of its own (6, 8, 9 and "modem"), for when this one stops and the log does not say why.
+# Round 54, at the owner's wish for fewer boots: the audio processor with its entry in the I/O memory unit (audio:3, which ran alone in boot 30 and
+# ended by itself) and the panel's brightness (backlight:3, entry 4 alone) are in here too. None of them touches another's hardware.
 [[variant]]
 id = "all"
-title = "3  Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound: all at once"
+title = "3  Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound, brightness: all at once"
 remove = ["exec-log", "metal-rows", "platform-sleep"]
-add = ["surface-on=wifi:4,bt:2,5g:3,audio:2"]
+add = ["surface-on=wifi:4,bt:2,5g:3,audio:3,backlight:3"]
 
 # Round 52. The panel's brightness (SurfaceBacklight.cpp): the power chip's pulse-width output as the firmware left it, set through
 # sysctl kern.surface_brightness (0 to 100) and published for macOS, so that the slider in Control Centre and the keys change it.

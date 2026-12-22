@@ -171,7 +171,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | :-: | --- |
 | none | Main: everything that has been shown to work |
 | 2 | GPU started a minute into the boot, as before |
-| 3 | Wi‑Fi, 5G, Bluetooth and sound together (**uses the SIM's data plan**) |
+| 3 | Wi‑Fi, 5G, Bluetooth, sound and brightness together (**uses the SIM's data plan**) |
 | 4 | Screen brightness |
 | 5 | Sleep with a wake by itself after 5 minutes |
 | 6 | Wi‑Fi only |
