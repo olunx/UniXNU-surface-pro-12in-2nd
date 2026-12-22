@@ -14,7 +14,7 @@ import sys
 
 component, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 shutil.rmtree(out, ignore_errors=True)
-for name in ('bin', 'etc/wifi', 'LaunchDaemons'):
+for name in ('bin', 'etc/wifi', 'Library/LaunchDaemons'):
     (out / name).mkdir(parents=True)
 subprocess.run(['bash', str(component / 'tools/fetch-sources.sh')], check=True)
 subprocess.run([sys.executable, str(component / 'tools/build-supplicant.py'), '--target', 'macos'], check=True)
@@ -24,8 +24,9 @@ binary.chmod(0o755)
 subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier', 'org.unixnu.wifi.supplicant', str(binary)], check=True)
 subprocess.run(['codesign', '--verify', '--strict', str(binary)], check=True)
 (out / 'etc/wifi/wpa_supplicant.conf').write_text('# Networks arrive from the native Wi-Fi control channel.\nap_scan=1\n')
+# The kernel writes add-on names under Library/ to the data volume's /Library (macos-gpu-bundles.patch of the system profile).
 # It ends when the kernel has no Wi-Fi driver running (other menu entries, or before the radio is up) and is tried again every ten seconds.
-(out / 'LaunchDaemons/org.unixnu.wifi.supplicant.plist').write_bytes(plistlib.dumps({
+(out / 'Library/LaunchDaemons/org.unixnu.wifi.supplicant.plist').write_bytes(plistlib.dumps({
     'Label': 'org.unixnu.wifi.supplicant',
     'ProgramArguments': ['/private/var/ngpu/bin/unixnu-wpa_supplicant', '-Dsheng', '-ien0', '-c/private/var/ngpu/etc/wifi/wpa_supplicant.conf', '-q', '-s'],
     'RunAtLoad': True, 'KeepAlive': True, 'ThrottleInterval': 10, 'UserName': 'root', 'Umask': 0o77, 'ProcessType': 'Interactive'}))
