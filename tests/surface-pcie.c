@@ -8,12 +8,12 @@
 
 /* A port that insists on the order: an access to a block without power or clock, to the card without a link or window, ends the test. */
 static uint32_t *m[PCIE_BLOCKS];
-static const uint32_t size[PCIE_BLOCKS] = {0x1f0000, 0x1000, 0x9d000, 0x10000, 0x3000, 0x1000, 0x4000, 0x1000, 0x1000};
+static const uint32_t size[PCIE_BLOCKS] = {0x1f0000, 0x6000, 0x9d000, 0x20000, 0x3000, 0x1000, 0x4000, 0x1000, 0x1000};
 /* What each port has where, written down a second time: votes are bit numbers (config, aux, PHY aux, slave, q2a, pipe). */
 static const struct { uint32_t vote, collapse, domain, domain2, reset, pipe, start, power, status, bus, config, bar, id, clkref, aggregate; uint8_t cfg, aux, phy, slave, q2a, pip; uint16_t supply, perst; } ports[2] = {
     {0x62030, 3u << 10, 0x88004, 0xd3004, 0x88000, 0x88050, 0x1444, 0x1440, 0x1414, 0x78000000, 0x78005000, 0x78400000, 0x110717cb, 0x4c, 29, 16, 17, 21, 14, 13, 18, 117, 146},
-    {0x62028, 3u << 6, 0x94004, 0x75004, 0x94000, 0x94060, 0x905c, 0x9064, 0x9010, 0x74000000, 0x74100000, 0x74400000, 0x030817cb, 0x54, 28, 24, 25, 31, 22, 21, 26, 0, 155}}, *q = ports;
-static unsigned card, faulty, reads, mastered, phyGood, inbound = 1, stuck, opening;
+    {0x62028, 3u << 6, 0x94004, 0x75004, 0x94000, 0x94060, 0x1905c, 0x19064, 0x19010, 0x74000000, 0x74100000, 0x74400000, 0x030817cb, 0x54, 28, 24, 25, 31, 22, 21, 26, 0, 155}}, *q = ports;
+static unsigned lanesStart, card, faulty, reads, mastered, phyGood, inbound = 1, stuck, opening;
 #define M(b, o) m[b][(o) / 4]
 static int domain(void) { return !(M(PCIE_GCC, 0x6214c) & q->collapse); }
 static int vote(unsigned bit) { return M(PCIE_GCC, q->vote) >> bit & 1u; }
@@ -36,13 +36,14 @@ static int rd(void *c, unsigned b, uint32_t o, uint32_t *v)
     if (b == PCIE_GCC && o == q->pipe) *v = q->supply == 0 ? 1u << 31 : vote(q->pip) ? 0 : 1u << 31;
     if (b == PCIE_DBI && o == 0x80) *v = linked() ? 1u << 29 | 0x210000 : 0;
     if (b == PCIE_TLMM && (o & 0xfff) == 4) *v = (*v & 2u) | (*v >> 1 & 1u);
-    if (b == PCIE_PHY && !phyGood && (o == q->start || o == q->power)) *v = 0;
+    if (b == PCIE_PHY && !phyGood && o == q->status) *v = lanesStart && (M(b, q->start) & 3) == 3 && M(b, q->power) == 3 ? 0 : 0x80;
+    if (b == PCIE_PHY && o < 0x10000 && q != ports) assert(!"the other half is without power");
     return 0;
 }
 static void wr(void *c, unsigned b, uint32_t o, uint32_t v)
 {
     (void)c;
-    assert(b < PCIE_BLOCKS && (b != PCIE_CONFIG || opening) && b != PCIE_PHY && o + 4 <= size[b] && !(o & 3));       /* neither is ever written */
+    assert(b < PCIE_BLOCKS && (b != PCIE_CONFIG || opening) && (b != PCIE_PHY || (!phyGood && q != ports && o >= 0x19000 && o < 0x19070)) && o + 4 <= size[b] && !(o & 3));       /* neither is ever written */
     if (b == PCIE_TLMM) assert((q->supply && o / 0x1000 == q->supply) || o / 0x1000 == q->perst);
     clocked(b);
     if ((b == PCIE_DBI || b == PCIE_CONFIG) && o == 4 && v & 4u) {
@@ -86,8 +87,13 @@ static unsigned all(void)
     p.drive_pins = 0;
     reset(1); card = 0;
     assert(pcie_card_find(&p, &c) == PCIE_NO_LINK && !c.id);
-    reset(1); phyGood = 0;
+    reset(1); phyGood = 0; M(PCIE_PHY, q->start) = M(PCIE_PHY, q->power) = 0;
     assert(pcie_card_find(&p, &c) == PCIE_NO_PHY_SETUP && !M(PCIE_TLMM, q->perst * 0x1000 + 4));
+    if (q != ports) {                                       /* the modem's lanes are started here when the firmware did not */
+        reset(1); phyGood = 0; lanesStart = 1; M(PCIE_PHY, q->start) = M(PCIE_PHY, q->power) = 0;
+        assert(pcie_card_find(&p, &c) == PCIE_OK && M(PCIE_PHY, q->power) == 3);
+        lanesStart = 0;
+    }
     reset(1); M(PCIE_CONFIG, 0) = ~0u;
     assert(pcie_card_find(&p, &c) == PCIE_NO_CARD);
     unsigned total;

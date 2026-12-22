@@ -191,5 +191,14 @@ int wcn_start(struct wcn *w, const uint8_t *image, uint32_t bytes)
         w->say(w->ctx, "firmware failed: in phase, reason, last status, code", w->boot.failed_phase, w->boot.error, w->boot.last_status, w->boot.errcode);
         return WCN_BOOT;
     }
+    /* The loop above ended with the last register read; what the firmware has to say comes after that. The rings' words are for the log, should nothing come. */
+    for (unsigned n = 0; n < 600 && w->events < 3 && w->faults <= 8; ++n) {
+        w->wait_ms(w->ctx, 5);
+        events(w, rings_at(bytes));
+    }
+    const uint8_t *c = w->memory + rings_at(bytes) + CHANNELS * CTX, *e = w->memory + rings_at(bytes) + align((CHANNELS + 3) * CTX, PAGE);
+    w->say(w->ctx, "events: taken, first ring's read and write pointers, interrupts seen", w->events, (uint32_t)get64(c + 28), (uint32_t)get64(c + 36),
+           *(const volatile uint32_t *)(const void *)(w->memory + wcn_interrupt_page(bytes)));
+    w->say(w->ctx, "events: first two, their second halves", (uint32_t)get64(e), (uint32_t)(get64(e + 8) >> 32), (uint32_t)get64(e + 16), (uint32_t)(get64(e + 24) >> 32));
     return WCN_OK;
 }

@@ -2,7 +2,7 @@
 #include "surface_pcie.h"
 
 /* GCC: votes, branches (bit 31: off), power domains (bit 31: on; one vote register for both), resets. TLMM: the pins of this machine's device tree and
- * tables. The modem's lanes are the second half of a larger PHY with a register layout of its own. */
+ * tables. The modem's lanes are the second half (from 0x10000 on) of a larger PHY with a register layout of its own. */
 #define VOTE_NOC 0x62008u
 #define COLLAPSE 0x6214cu
 #define DBI_SIZE 0xf20u
@@ -25,7 +25,7 @@ const struct pcie_layout pcie_port_modem = {                        /* PCIe 3b, 
     0x62028, 0x94004, 0x75004, 3u << 6, 0x94000, 0x7a0c0, 0x7a0cc, 0x54,
     {{0x82004, VOTE_NOC, 1u << 19}, {0x941ec, VOTE_NOC, 1u << 28}, {0xba4f4, 0x62028, 1u << 24}, {0x94050, 0x62028, 1u << 25},
      {0x94024, 0x62028, 1u << 22}, {0x9401c, 0x62028, 1u << 21}, {0x94038, 0x62028, 1u << 23}, {0x75034, 0x62028, 1u << 31}, {0x94084, 0x62028, 1u << 28}},
-    {{0x94060, 1u << 26}, {0x94074, 1u << 27}}, 1u << 6 | 1u << 31, NO_PIN, 155, 156, 0x905c, 0x9064, 0x9010, 0x74000000, 0x74100000, 0x74400000};
+    {{0x94060, 1u << 26}, {0x94074, 1u << 27}}, 1u << 6 | 1u << 31, NO_PIN, 155, 156, 0x1905c, 0x19064, 0x19010, 0x74000000, 0x74100000, 0x74400000};
 
 static uint32_t rd(struct pcie_port *p, unsigned block, uint32_t at)
 {
@@ -157,6 +157,46 @@ static int up(struct pcie_port *p)
     return cap && rd(p, PCIE_DBI, cap + 0x10) >> 29 & 1u && !p->faults;
 }
 
+/* One half of the larger PHY: how many registers hold something, and a sum to compare the halves by, in its four parts. */
+static void survey(struct pcie_port *p, uint32_t half)
+{
+    static const uint16_t part[][2] = {{0x8000, 0x400}, {0x9000, 0x800}, {0xd000, 0x800}, {0xe800, 0x200}};     /* PLL, control, lanes, their control */
+    uint32_t result[4];
+    for (unsigned n = 0; n < 4; ++n) {
+        uint32_t set = 0, sum = 0;
+        for (uint32_t at = 0; at < part[n][1] && !p->faults; at += 4) {
+            const uint32_t v = rd(p, PCIE_PHY, half + part[n][0] + at);
+            set += v != 0;
+            sum = (sum << 5 | sum >> 27) ^ v;
+        }
+        result[n] = set << 16 | ((sum & 0xffffu) ^ sum >> 16);
+    }
+    p->say(p->ctx, half ? "lanes of this port, registers set and sum: PLL, control, lanes, lane control" : "lanes of the other half: PLL, control, lanes, lane control", result[0],
+           result[1], result[2], result[3]);
+}
+
+/* The firmware did not start these lanes. Linux has no settings for them either and counts on the firmware's. What is there is told, and they are started
+ * with it as it is: bits 1:0 of the power word on, reset off, bits 1:0 of the start word. 1 when they report ready. */
+static int start_lanes(struct pcie_port *p)
+{
+    const struct pcie_layout *l = p->layout;
+    const uint32_t control = l->phy_status - 0x10u;
+    p->say(p->ctx, "lanes: shared as (2: two halves), other half's domain, its clock, ready", rd(p, PCIE_TCSR, 0x5000), rd(p, PCIE_GCC, 0x6c004), rd(p, PCIE_GCC, 0xba4f0),
+           rd(p, PCIE_PHY, l->phy_status));
+    survey(p, 0x10000);
+    if (rd(p, PCIE_GCC, 0x6c004) >> 31 && !(rd(p, PCIE_GCC, 0xba4f0) >> 31)) survey(p, 0);
+    for (unsigned n = 0; n < 2; ++n) change(p, PCIE_GCC, l->vote, 0, l->pipes[n].mask);
+    wr(p, PCIE_PHY, l->phy_power, 3);
+    p->wait_us(p->ctx, 200);
+    change(p, PCIE_PHY, control + 0x60u, 1, 0);
+    change(p, PCIE_PHY, l->phy_start, 0, 3);
+    p->wait_us(p->ctx, 2500);
+    const int ready = until(p, PCIE_PHY, l->phy_status, 1u << 7, 0, 50000);
+    p->say(p->ctx, "lanes started without the firmware: ready, status, start, power", (uint32_t)ready, rd(p, PCIE_PHY, l->phy_status), rd(p, PCIE_PHY, l->phy_start),
+           rd(p, PCIE_PHY, l->phy_power));
+    return ready;
+}
+
 int pcie_card_find(struct pcie_port *p, struct pcie_card *card)
 {
     const struct pcie_layout *l = p->layout;
@@ -168,7 +208,9 @@ int pcie_card_find(struct pcie_port *p, struct pcie_card *card)
     const uint32_t running = rd(p, PCIE_PHY, l->phy_start), powered = rd(p, PCIE_PHY, l->phy_power);
     p->say(p->ctx, "phy start, power, status, port state", running, powered, rd(p, PCIE_PHY, l->phy_status), rd(p, PCIE_PARF, 0x1b0));
     if (p->faults) return PCIE_FAULT;
-    if ((running & 3u) != 3u || (powered & 3u) != 3u) return PCIE_NO_PHY_SETUP;
+    if ((running & 3u) != 3u || (powered & 3u) != 3u) {
+        if (l != &pcie_port_modem || !start_lanes(p)) return p->faults ? PCIE_FAULT : PCIE_NO_PHY_SETUP;
+    }
 
     int linked = (l->unchecked >> 31 || !(rd(p, PCIE_GCC, l->pipes[0].branch) >> 31)) && rd(p, PCIE_PARF, 0x1b0) >> 8 & 1u && up(p);
     if (!linked) {

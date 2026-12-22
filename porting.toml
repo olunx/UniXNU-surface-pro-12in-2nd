@@ -271,6 +271,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceModem.cpp: changed for round 41 (the modem's lanes and the Wi-Fi events, see cellular and network). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaDisplay.cpp: changed for round 41 (the wait before a frame is shown and the menu bar, see display). Nothing else specific to this area changed.",
   "package/snap-touchpad/LICENSE: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry ufs: the internal storage can be read. 124966912 blocks of 4096 (511 GB), partition table with four entries, 64 MiB at 1971 MB/s, no error. Nothing was written.",
@@ -568,6 +569,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Device, round 40, entry all (2026-12-22): Bluetooth works up to its radio: version 0x40170200, both firmware files loaded, HCI up, 5 advertising reports in 8 s. The other time (round 38) was the serial packing. Wi-Fi: the firmware runs again and again no event was counted, but wcn_start returned in the moment the firmware reached mission mode and nothing looked at the rings after that; so nothing is known about events yet. Round 41 looks for 3 s more and logs the rings' first words. The conclusion of round 40 (memory type) is withdrawn as unproven; the cached mapping stays, as the device's reads of 6 MB from it work.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry all: the Wi-Fi firmware runs (stage 2, mission mode, 13 s after the offer), PCI 17cb:1107, first speed. No event of the chip was seen in memory; the mapping was uncached while the port is coherent, so it is ordinary cached memory now (round 40). Bluetooth answered 261 bytes that made no sense: the same packing error as the keyboard cover's. The build has 4.9 MB of code room and 1.2 MB for constants, enough for Ath12kWifi (961 KB and 131 KB).",
   "Measured on a Linux host (2026-12-22): Ath12kWifi aa9a1b0 compiled with its build script's flags (120 of 128 files; the 8 others need the wpa_supplicant archive) comes to 961 KB of code, 131 KB of strings and constants, 14 KB of constant data and 15 KB of writable static data. Whether that fits is a question of the prelink room, which the build reports now (packaging).",
   "Round 38, branch drivers, not yet built or run (2026-12-22): surface-bt=1 goes on to patch and settings (hmtbtfw20.tlv, hmtnv20.*), reset, version and eight seconds of passive listening; only the number of advertising reports is logged. 115200 baud and no sleeping, so the 270 KB patch takes about 24 s. Commands as in Linux btqca.h. Host test tests/surface-hci.c.",
@@ -603,6 +605,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Device, round 40, entries all and modem (logs of 2026-12-22, kept private): the modem's port has power, its supply pins 246, 150, 120, 140, 142 are driven high and its reset pin 155 is released by the firmware, but its PCIe lanes were never started (start and power words of the PHY's second half are 0), so there is no link. Linux has no settings for this PHY (glymur-qmp-gen5x8) either and keeps the firmware's. Round 41, not yet built: what is in both halves of the PHY is told (registers set and a sum, no values), and the lanes are started with what is there; if they do not report ready the port is left alone as before.",
   "Round 40 on the device (2026-12-22), entry modem: no en1 after five minutes (en0 is the port's own interface); the log is to say how far the modem came.",
   "Host tests, PASS 2026-12-22 under address and undefined-behaviour checks: tests/surface-mhi.c (simulated modem, 4000 transfers, full rings, crash), surface-mbim.c (looking only, connecting, roaming, refusals, no SIM, PIN, lost session, 600000 broken messages), surface-lan.c (every last octet, DHCP, ARP, 500000 broken packets), surface-pcie.c (both ports, a fault at each read). Not known until it runs: whether the firmware leaves this port's lanes set up and the modem powered, and whether the operator or Microsoft wants an unlock step first.",
   "Round 40, branch drivers, not yet built or run (2026-12-22): what it may do: surface-5g=1 link and identity, 2 asks for SIM, registration and signal, 3 connects in the home network only, 4 when roaming, too. Every entry says which. It never sends a PIN, never asks for device or subscriber numbers, and logs no number, name or address. Refused connections back off to one round in five minutes.",
