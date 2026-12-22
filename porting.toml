@@ -765,7 +765,7 @@ evidence = []
 id = "packaging"
 status = "planned"
 components = ["XnuPrelink"]
-paths = ["tests/yoga-launch-policy.py", "scripts/build-yoga-usb-storage.py", "tools/pack-yoga-isc.py", "scripts/package.sh", ".github/workflows/package.yml", ".github/workflows/stage1-kernel.yml", "tools/**", "patches/armcpu/**", "patches/unixnu/**", "boot-menu.toml", "tools/kernel-room.py", "tests/kernel-room.py", "tests/boot-args.py", "package/yoga-usb/SurfaceSwitch.h"]
+paths = ["tests/yoga-launch-policy.py", "scripts/build-yoga-usb-storage.py", "tools/pack-yoga-isc.py", "scripts/package.sh", ".github/workflows/package.yml", ".github/workflows/stage1-kernel.yml", "tools/**", "patches/armcpu/**", "patches/unixnu/**", "boot-menu.toml", "tools/kernel-room.py", "tests/kernel-room.py", "tests/kernel-patches.py", "tests/boot-args.py", "package/yoga-usb/SurfaceSwitch.h"]
 inputs = [
   "GitHub Actions macos-26 runner, the macOS 27.3 IPSW members named by the OS profile.",
 ]
