@@ -655,6 +655,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "tests/yoga-worker.cpp: stand-ins for the SuperSpeed and power functions the transport calls since round 35. The worker and the log are unchanged.",
   "tests/yoga-worker.cpp: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",
   "tests/yoga-worker.cpp: the first local build of round 32 stopped in the host tests (2026-12-22): surface_usb_input_report was a weak reference, which Apple's linker refuses when nothing defines it and ELF linkers accept. It is an ordinary reference now, as the other surface reports, and tests/yoga-worker.cpp has its stand-in. No kernel build was reached.",
   "patches/xnu/series: changed for round 28 (automatic memory window with the 34-page bootstrap pool, GPU operating points 2 and 3, menu entries mem6g, opp572, opp760; see memory and gpu). Nothing else specific to this area changed.",
