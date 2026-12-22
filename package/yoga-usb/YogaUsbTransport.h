@@ -19,6 +19,9 @@ bool yogaUsbDataOpen(uint64_t blocks, const char **why);
 bool yogaUsbDataFresh();
 bool yogaUsbDataIO(bool write, uint64_t block, uint8_t *data, uint64_t count);
 bool yogaUsbDataSync();
+// The last thing before the machine goes off: the disk writes its cache out, if the bus can still be had.
+void yogaUsbBeforePowerOff();
+void surfacePowerInstall();
 void yogaSampleReport();
 uint64_t yogaWriterProgress();
 bool yogaCriticalPending();

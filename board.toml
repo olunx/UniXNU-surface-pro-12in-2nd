@@ -164,6 +164,9 @@ kernel_args = [
   "vm_idle_compress_target_mb=0",
   # USB mice and keyboards on the USB-C port that does not carry the system disk (package/yoga-usb/SurfaceUsbInput.cpp).
   "surface-usb-input=1",
+  # SuperSpeed lanes (package/yoga-usb/SurfaceUsb3.cpp): bit 0 for the system disk's port, bit 1 for the other one. The other port is
+  # the trial: nothing the system needs depends on it, and the disk's log tells how it went.
+  "surface-usb3=2",
   "exec-log=1",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",

@@ -20,6 +20,8 @@ struct yoga_usb_msc {
     uint8_t *command, *status, *buffer;
 };
 
+/* Milliseconds the next start waits for a SuperSpeed link before it takes the disk on USB 2. */
+extern uint32_t yoga_usb_msc_fast_ms;
 int yoga_usb_msc_start(struct yoga_usb_msc *msc, uintptr_t mmio, uint8_t *dma,
                        uint64_t dma_bus, uint64_t dma_size);
 int yoga_usb_msc_read(struct yoga_usb_msc *msc, uint32_t lba, uint32_t sectors);

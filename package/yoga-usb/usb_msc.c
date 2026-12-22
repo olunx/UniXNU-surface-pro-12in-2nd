@@ -5,6 +5,8 @@
 
 void *memset(void *, int, size_t);
 
+uint32_t yoga_usb_msc_fast_ms;
+
 static uint32_t le32(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -119,7 +121,10 @@ int yoga_usb_msc_start(struct yoga_usb_msc *m, uintptr_t mmio, uint8_t *dma,
     m->step = 1;
     if (xhci_init(&m->controller, mmio, dma, dma_bus, dma_size)) return -1;
     m->step = 2;
-    const uint32_t port = xhci_wait_port(&m->controller, 3000);
+    uint32_t port = yoga_usb_msc_fast_ms ? xhci_wait_superspeed(&m->controller, yoga_usb_msc_fast_ms) : 0;
+    /* With SuperSpeed asked for and no link, the caller tries something else first. */
+    if (yoga_usb_msc_fast_ms && !port) goto fail;
+    if (!port) port = xhci_wait_port(&m->controller, 3000);
     if (!port || xhci_address_device(&m->controller, &m->device, port)) goto fail;
 
     m->step = 3;

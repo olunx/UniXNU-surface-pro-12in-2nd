@@ -20,6 +20,14 @@ void surface_gpu_live_report() {}
 void surface_gpu_rows_report() {}
 void surface_vm_report() {}
 void surface_usb_input_report() {}
+unsigned surface_usb3_wanted(void) { return 0; }
+void surface_usb3_describe(unsigned, const char *) {}
+int surface_usb3_start(unsigned, unsigned) { abort(); }
+void surface_usb3_stop(unsigned) { abort(); }
+unsigned surface_usb3_orientation(unsigned) { abort(); }
+void xhci_stop(struct xhci *) { abort(); }
+uint32_t xhci_portsc(struct xhci *, uint32_t) { abort(); }
+uint32_t yoga_usb_msc_fast_ms;
 volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram_block_failures;
 volatile uint64_t native_ram_block_resident_bytes, native_data_persist_present, native_data_flushes;
 volatile uint32_t native_data_persist_state;
@@ -73,6 +81,7 @@ void IOSleep(unsigned ms) {
     yoga_bootlog_putc('x');
 }
 
+void surfacePowerInstall() {}
 int main(int argc, char **argv) {
     assert(argc == 2);
     storage.buffer = dma;

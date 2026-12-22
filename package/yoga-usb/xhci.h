@@ -90,6 +90,9 @@ int xhci_poll(struct xhci *x, struct xhci_event *event);
 
 /* Wait for a connected port, reset it, and return its number (0 = none). */
 uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms);
+/* The port of an enabled SuperSpeed link, or 0. A device that came up on USB 2 tries SuperSpeed again after a USB 2 reset, which it
+ * gets halfway; a SuperSpeed port stuck in an error state gets a warm reset. */
+uint32_t xhci_wait_superspeed(struct xhci *x, uint32_t timeout_ms);
 uint32_t xhci_portsc(struct xhci *x, uint32_t port);
 
 /* Enable a slot, build the contexts, and address the device on `port`. */

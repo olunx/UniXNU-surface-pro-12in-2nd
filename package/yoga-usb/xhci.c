@@ -368,6 +368,34 @@ static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t co
     return 0;
 }
 
+uint32_t xhci_wait_superspeed(struct xhci *x, uint32_t timeout_ms)
+{
+    const uint64_t start = xhci_now_us(), length = (uint64_t)timeout_ms * 1000;
+    struct xhci_event event;
+    int nudged = 0;
+    for (uint32_t n = 1; n <= x->max_ports; n++) {
+        if (!(xhci_portsc(x, n) & P_PP)) portsc_write(x, n, P_PP);
+    }
+    for (;;) {
+        while (xhci_poll(x, &event)) defer(x, &event);
+        const uint64_t passed = xhci_now_us() - start;
+        for (uint32_t n = 1; n <= x->max_ports; n++) {
+            const uint32_t status = xhci_portsc(x, n);
+            if (((status >> 10) & 15) >= 4 && (status & P_CCS) && (status & P_PED)) return n;
+        }
+        if (passed >= length) return 0;
+        if (!nudged && passed >= length / 3) {
+            nudged = 1;
+            for (uint32_t n = 1; n <= x->max_ports; n++) {
+                const uint32_t status = xhci_portsc(x, n), speed = (status >> 10) & 15, link = (status >> 5) & 15;
+                if ((status & P_CCS) && speed && speed < 4) reset_port(x, n, P_PR, P_PRC);
+                else if (link == 6 || link == 10) portsc_write(x, n, P_WPR);     /* SS.Inactive, compliance mode */
+            }
+        }
+        xhci_delay_us(1000);
+    }
+}
+
 uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms)
 {
     uint64_t deadline = xhci_now_us() + (uint64_t)timeout_ms * 1000;

@@ -43,3 +43,16 @@ remove = ["surface-usb-input"]
 id = "ramdata"
 title = "6  Data in memory only (nothing is saved)"
 add = ["surface-data-off=1"]
+
+# Round 35. The system disk on SuperSpeed too. The start of the disk depends on it, so not the main entry until the other port has
+# shown that the lanes come up; without a link the disk starts on USB 2.
+[[variant]]
+id = "usb3disk"
+title = "7  USB 3 for the system disk (experiment)"
+remove = ["surface-usb3"]
+add = ["surface-usb3=3"]
+
+[[variant]]
+id = "usb2only"
+title = "8  No USB 3 at all"
+remove = ["surface-usb3"]

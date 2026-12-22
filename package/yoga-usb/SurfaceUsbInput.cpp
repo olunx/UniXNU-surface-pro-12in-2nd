@@ -5,6 +5,7 @@
 // public IOHIDFamily headers and bound to the family of the system's own collection by scripts/build-yoga-display.py, in the way
 // UniXNU-sheng's KeyboardCover.cpp is.
 #include <IOKit/hid/IOHIDDevice.h>
+#include "SurfaceUsb3.h"
 #include "usb_hid.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOCommandGate.h>
@@ -240,6 +241,36 @@ int prepare()
     return 0;
 }
 
+// SuperSpeed tried out on this port (surface-usb3 bit 1), where a failure costs nothing: the system disk and its log are on the other
+// one. Mice and keyboards stay on USB 2 whatever comes of it; the lanes stay up only if a link did.
+void tryLanes()
+{
+    if (!(surface_usb3_wanted() & 2u)) return;
+    IOSleep(6000);                                       // the hand-off state reaches the disk's log first
+    const unsigned first = surface_usb3_orientation(gIndex);
+    uint32_t port = 0;
+    for (unsigned attempt = 0; attempt < 2 && !port; ++attempt) {
+        const unsigned reversed = first ^ attempt;
+        struct xhci &x = gUsb.controller;
+        IOLog("Surface USB3: port %u, orientation %u: starting the lane PHY\n", gIndex, reversed);
+        IOSleep(2500);
+        x.base = gUsb.base;
+        x.op = x.base + (xhci_rd32(x.base) & 0xff);
+        xhci_stop(&x);
+        const int step = surface_usb3_start(gIndex, reversed);
+        IOLog("Surface USB3: port %u, orientation %u: %s (%d)\n", gIndex, reversed, step ? "PHY not ready" : "PHY ready", step);
+        if (step) continue;
+        const int init = xhci_init(&x, gUsb.base, gUsb.dma, gUsb.bus, gUsb.bytes);
+        port = init ? 0 : xhci_wait_superspeed(&x, 3000);
+        surface_usb3_describe(gIndex, port ? "link up" : "no link");
+        IOLog("Surface USB3: port %u, orientation %u: controller=%d link port=%u portsc=%x %x\n", gIndex, reversed, init, port,
+              init ? 0 : xhci_portsc(&x, 1), init ? 0 : xhci_portsc(&x, 2));
+        xhci_stop(&x);
+    }
+    if (!port) surface_usb3_stop(gIndex);
+    IOLog("Surface USB3: port %u: %s\n", gIndex, port ? "SuperSpeed works" : "no SuperSpeed link");
+}
+
 void worker(void *, wait_result_t)
 {
     int failure = prepare();
@@ -250,6 +281,7 @@ void worker(void *, wait_result_t)
     }
     gState = 1;
     IOLog("Surface input: USB controller %u taken for input devices\n", gIndex);
+    tryLanes();
     unsigned failed = 0;
     for (;;) {
         const uint32_t pause = usb_hid_service(&gUsb);

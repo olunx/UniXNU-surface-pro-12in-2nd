@@ -18,6 +18,7 @@ extern "C" void surface_gpu_gmu_boot(void);
 extern "C" bool surface_gpu_live_bringup(void);
 extern "C" void surface_vm_report(void);
 extern "C" void surface_usb_input_report(void);
+#include "SurfaceUsb3.h"
 extern "C" void surface_gpu_live_report(void);
 extern "C" void surface_gpu_rows_report(void);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
@@ -231,7 +232,33 @@ bool yogaUsbStart(const char **reason)
         return false;
     }
     auto *memory = static_cast<uint8_t *>(arena->getBytesNoCopy());
-    if (yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes)) {
+    surface_usb3_describe(0, "at hand-off");
+    if (usableControllers & 2u) surface_usb3_describe(1, "at hand-off");
+    // SuperSpeed for the system disk (surface-usb3 bit 0). The way round the firmware had set is tried first, then the other; if
+    // neither gives a link, the disk is started on USB 2 as before.
+    bool fast = false;
+    if ((surface_usb3_wanted() & 1u) && diskController < kXhciCount) {
+        const unsigned first = surface_usb3_orientation(diskController);
+        for (unsigned attempt = 0; attempt < 2 && !fast; ++attempt) {
+            const unsigned reversed = first ^ attempt;
+            struct xhci quiet = {};
+            quiet.base = registers->getVirtualAddress();
+            quiet.op = quiet.base + (xhci_rd32(quiet.base) & 0xff);
+            xhci_stop(&quiet);
+            const int step = surface_usb3_start(diskController, reversed);
+            printf("Surface USB3: disk port, orientation %u: %s (%d)\n", reversed, step ? "PHY not ready" : "PHY ready", step);
+            if (step) continue;
+            yoga_usb_msc_fast_ms = 2500;
+            fast = !yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
+            yoga_usb_msc_fast_ms = 0;
+            surface_usb3_describe(diskController, fast ? "disk started" : "no link");
+            if (!fast) printf("Surface USB3: disk start: xHCI step %u, storage step %u, portsc=0x%x 0x%x\n", storage.controller.stats.init_step,
+                              storage.step, xhci_portsc(&storage.controller, 1), xhci_portsc(&storage.controller, 2));
+        }
+        if (!fast) surface_usb3_stop(diskController);
+        printf("Surface USB3: the system disk runs at %s speed\n", fast ? "SuperSpeed" : "USB 2");
+    }
+    if (!fast && yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes)) {
         printf("Yoga USB: xHCI init step %u, storage step %u\n", storage.controller.stats.init_step, storage.step);
         *reason = "Yoga right xHCI or USB mass storage initialization failed";
         return false;
@@ -247,6 +274,7 @@ bool yogaUsbStart(const char **reason)
     printf("Yoga USB: right xHCI ready, %u sectors, root [%llu, %llu)\n",
            storage.sectors, (unsigned long long)firstSector, (unsigned long long)endSector);
     yoga_bootlog_start();
+    surfacePowerInstall();
     return true;
 }
 
@@ -373,6 +401,16 @@ bool yogaUsbLogWrite(uint32_t block, const uint8_t *bytes, uint32_t count)
 bool yogaUsbLogSync()
 {
     return yoga_usb_msc_sync(&storage) == 0;
+}
+
+void yogaUsbBeforePowerOff()
+{
+    if (!storageReady || !IOLockTryLock(ioLock)) return;
+    if (claimBus()) {
+        yoga_usb_msc_sync(&storage);
+        releaseBus();
+    }
+    IOLockUnlock(ioLock);
 }
 
 namespace {
