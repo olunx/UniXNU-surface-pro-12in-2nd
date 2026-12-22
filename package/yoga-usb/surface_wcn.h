@@ -15,7 +15,7 @@ struct wcn {
     void (*wait_ms)(void *ctx, uint32_t ms);
     void (*say)(void *ctx, const char *what, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
     void (*publish)(void *ctx);                                     /* what was written to memory is there for the chip */
-    uint8_t *memory;                                                /* shared with the chip, plain memory without caching (device memory would refuse unaligned access), or coherent */
+    uint8_t *memory;                                                /* shared with the chip and coherent with it */
     uint64_t address;                                               /* of its first byte, for the chip */
     uint32_t bytes, window;                                         /* of the memory; of the registers */
     uint32_t selected, faults, events;

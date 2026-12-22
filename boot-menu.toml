@@ -8,64 +8,57 @@
 
 timeout = 8
 
-# Branch "drivers", round 37 (2026-12-22). The main entry is round 36's: none of the new drivers runs in it. Each has an entry of its own
-# (2 to 7), so that one that stops the system says which it was. The entries after 9 have no number key: up/down and Enter, or
-# tools/make-surface-usb-disk.py --update-loader --entry ID.
+# Branch "drivers", round 40 (2026-12-22). The main entry has what has shown on the device that it works: desktop, touchscreen, saved data. What is new is
+# in entry 2 all at once, and by itself in the ones after it, so that one that stops the system says which it was. The entries after 9 have no
+# number key: up/down and Enter, or tools/make-surface-usb-disk.py --update-loader --entry ID.
 
-# Round 36. The GPU is hung on purpose once, before any program uses it, to see it come back.
+# Keyboard cover with its touchpad and the battery, both wireless chips started, the modem asked for its state. Nothing connects.
 [[variant]]
-id = "gputest"
-title = "2  GPU recovery test (adds a few seconds)"
-add = ["surface-gpu-hang-test=1"]
+id = "all"
+title = "2  Everything new: keyboard cover, battery, Wi-Fi, Bluetooth, 5G (look)"
+add = ["surface-on=touch,cover,wifi:3,bt,5g:2,probe"]
 
-# Keyboard cover with its touchpad, and the battery, all from the Surface controller on its serial line.
+# A data connection as an Ethernet interface. It uses the SIM's data plan. In the home network only; "modemroam" is for the others.
+[[variant]]
+id = "modem"
+title = "3  5G data connection (uses your data plan, not when roaming)"
+add = ["surface-on=touch,cover,5g:3"]
+
 [[variant]]
 id = "cover"
-title = "3  Keyboard cover, touchpad and battery"
-add = ["surface-on=cover"]
+title = "4  Keyboard cover, touchpad and battery only"
+add = ["surface-on=touch,cover"]
 
-# The touchscreen as a pointer: tap, drag, two fingers scroll, long press for the right button. surface-touch-map=1, 2, 4 (or their sum)
-# swaps the axes, mirrors x, mirrors y.
 [[variant]]
-id = "touch"
-title = "4  Touchscreen"
-add = ["surface-on=touch"]
-
-# The processor's sustained level, asked of its power controller; back to the firmware's when it gets hot.
-[[variant]]
-id = "perf"
-title = "5  Faster processor"
-add = ["surface-on=perf"]
+id = "modemlook"
+title = "5  5G modem only: SIM and signal, no connection"
+add = ["surface-on=touch,5g:2"]
 
 # The wireless card: both halves get their firmware and are started; Bluetooth counts what advertises nearby. No network and no Bluetooth in macOS yet.
 [[variant]]
 id = "wifi"
-title = "6  Wireless card: start its firmware, no network yet"
-add = ["surface-on=wifi:3,bt"]
+title = "6  Wireless card only: start its firmware, no network yet"
+add = ["surface-on=touch,wifi:3,bt"]
 
-# Reads only: PCIe ports, internal storage controller, pins.
-[[variant]]
-id = "probe"
-title = "7  Look at parts without a driver (reads only)"
-add = ["surface-on=probe"]
-
-# Everything above from 3 on in one boot: the quickest way through them. If it does not come up, the entries by themselves say which one it was.
-[[variant]]
-id = "all"
-title = "8  All new drivers together"
-add = ["surface-on=cover,touch,perf,wifi:3,bt,probe"]
-
-# The internal storage, reading only (size, partition table, speed); every writing command is refused in the driver. Not part of "all".
-[[variant]]
-id = "ufs"
-title = "9  Internal storage: read-only test"
-add = ["surface-on=ufs"]
-
-# 572 MHz. Boot 31 hung with it, but with the 14 GiB window, which fails by itself at times: to be tried once with 6 GiB.
+# 572 MHz. Boot 31 hung with it, but with the 14 GiB window, which fails by itself at times: to be tried with 6 GiB, now that the GPU
+# comes back after a hang (round 38's test).
 [[variant]]
 id = "opp572"
-title = "-  GPU at 572 MHz (experiment)"
+title = "7  GPU at 572 MHz (experiment)"
 add = ["surface-gpu-opp=2"]
+
+# Round 39. In every other entry macOS is told that this panel has no camera housing (YogaDisplay.cpp), for a menu bar of normal height without
+# the black pill. notch: as before, the MacBook Pro's description, should the new one do harm. flatbar: also without the panel geometry the artwork
+# is chosen by, should the first property not be enough. MobileGestalt keeps its answers on the Data volume, so a change may need its cache deleted.
+[[variant]]
+id = "notch"
+title = "8  Menu bar as on a MacBook Pro with a notch"
+add = ["surface-notch=1"]
+
+[[variant]]
+id = "flatbar"
+title = "9  Menu bar: second way to drop the notch"
+add = ["surface-notch=2"]
 
 # Turnip renders through tile memory again. Boot 22 showed misplaced tiles with it; the GPU's unit counters tell what it saves.
 [[variant]]
@@ -107,15 +100,25 @@ id = "nativeres"
 title = "-  Native resolution only"
 add = ["surface-fb-scale=0"]
 
-# Round 39. In every other entry macOS is told that this panel has no camera housing (YogaDisplay.cpp), for a menu bar of normal height without
-# the black pill. notch: as before, the MacBook Pro's description, should the new one do harm. flatbar: also without the panel geometry the artwork
-# is chosen by, should the first property not be enough. MobileGestalt keeps its answers on the Data volume, so a change may need its cache deleted.
+# The internal storage, reading only (size, partition table, speed); every writing command is refused in the driver. Read well on 2026-12-22.
 [[variant]]
-id = "notch"
-title = "-  Menu bar as on a MacBook Pro with a notch"
-add = ["surface-notch=1"]
+id = "ufs"
+title = "-  Internal storage: read-only test"
+add = ["surface-on=touch,ufs"]
+
+# The GPU is hung on purpose once, before any program uses it, to see it come back. It did on 2026-12-22.
+[[variant]]
+id = "gputest"
+title = "-  GPU recovery test"
+add = ["surface-gpu-hang-test=1"]
 
 [[variant]]
-id = "flatbar"
-title = "-  Menu bar: second way to drop the notch"
-add = ["surface-notch=2"]
+id = "modemroam"
+title = "-  5G data connection, when roaming, too (can cost a lot)"
+add = ["surface-on=touch,cover,5g:4"]
+
+# Without the touchscreen's driver, should it keep the system from starting.
+[[variant]]
+id = "notouch"
+title = "-  No touchscreen"
+add = ["surface-touch=0"]

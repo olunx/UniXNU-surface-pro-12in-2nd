@@ -87,6 +87,13 @@ static void controller(void)
         else { b[0] = 1; b[8] = 0x88; b[9] = 0x13; b[12] = 0x20; b[13] = 0x1e; reply(c, b, 16); }
     } else assert(!"a command the controller does not know");
 }
+/* Where bit `k` of byte `n`, counted as the line sends them, is in a FIFO word: what the packing registers say (start 9:5, downwards 4, length 3:1). */
+static unsigned place(uint32_t base, unsigned n, unsigned k)
+{
+    const uint32_t f = reg[(base + 4 * (n / 2)) / 4] >> 10 * (n & 1);
+    assert((f >> 1 & 7) == 7 && (f & 1) == (n == 3));
+    return (f >> 5 & 31) + (f >> 4 & 1 ? -k : k);
+}
 static uint32_t rdReg(void *c, uint32_t at)
 {
     (void)c;
@@ -101,7 +108,8 @@ static uint32_t rdReg(void *c, uint32_t at)
     if (at == 0x780) {
         uint32_t w = 0;
         assert(in != out);
-        for (unsigned n = 0; n < 4 && out != in; ++n) w |= (uint32_t)wire[out++ % sizeof(wire)] << 8 * n;
+        for (unsigned n = 0; n < 4 && out != in; ++n, ++out)
+            for (unsigned k = 0; k < 8; ++k) w |= (uint32_t)(wire[out % sizeof(wire)] >> k & 1) << place(0x284, n, k);
         return w;
     }
     return reg[at / 4];
@@ -118,7 +126,10 @@ static void wrReg(void *c, uint32_t at, uint32_t v)
     if (at == 0x700) {
         assert(m);
         const uint32_t want = reg[0x270 / 4];
-        for (unsigned n = 0; n < 4 && sentLength < want; ++n) sent[sentLength++] = (uint8_t)(v >> 8 * n);
+        for (unsigned n = 0; n < 4 && sentLength < want; ++n, ++sentLength) {
+            sent[sentLength] = 0;
+            for (unsigned k = 0; k < 8; ++k) sent[sentLength] |= (uint8_t)((v >> place(0x260, n, k) & 1) << k);
+        }
         if (sentLength == want) { m = 0; reg[0x610 / 4] |= 1; controller(); }
         return;
     }
@@ -156,7 +167,7 @@ int main(void)
     reg[0xe24 / 4] = 16 << 16; reg[0xe28 / 4] = 16 << 16;
     sActive = 1; m = 1;                                      /* the firmware left both engines busy */
     assert(geni_uart_start(&uart, &gio, 0x30000000u, 1) == GENI_UART_OK);
-    assert(reg[0x48 / 4] == 0x11 && reg[0x4c / 4] == 0x11 && reg[0x268 / 4] == 8 && !(reg[0x25c / 4] & 3) && reg[0x814 / 4] == 14);
+    assert(reg[0x48 / 4] == 0x11 && reg[0x4c / 4] == 0x11 && reg[0x268 / 4] == 8 && reg[0x260 / 4] == 0x4380e && !(reg[0x25c / 4] & 3) && reg[0x814 / 4] == 14);
 
     sam_init(&s, &io);
     assert(sam_open(&s) == SAM_OK && s.version == 0x01231086);

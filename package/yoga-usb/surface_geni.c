@@ -88,11 +88,12 @@ int geni_uart_start(struct geni_uart *u, const struct geni_uart_io *io, uint32_t
     wr(u, DMA_MODE, rd(u, DMA_MODE) & ~1u);
     wr(u, RX_WM, 2);
     wr(u, RX_RFR_WM, u->rx_words - 2);
-    /* Four 8-bit bytes a word, the first in bits 7:0 (what geni_se_config_packing computes for that). */
-    wr(u, TX_PACK0, 0x0007f8feu);
-    wr(u, TX_PACK1, 0x000ffefeu);
-    wr(u, RX_PACK0, 0x0007f8feu);
-    wr(u, RX_PACK1, 0x000ffefeu);
+    /* Four 8-bit bytes a word, the first in bits 7:0, each sent from its lowest bit on, as a serial line has it. (0x7f8fe and 0xffefe, the values for
+     * I2C, send the highest bit first: every byte arrived mirrored, without a single line error.) */
+    wr(u, TX_PACK0, 0x0004380eu);
+    wr(u, TX_PACK1, 0x000c3e0eu);
+    wr(u, RX_PACK0, 0x0004380eu);
+    wr(u, RX_PACK1, 0x000c3e0eu);
     wr(u, BYTE_GRAN, 0);
     wr(u, M_CLK, divider << 4 | 1u);
     wr(u, S_CLK, divider << 4 | 1u);

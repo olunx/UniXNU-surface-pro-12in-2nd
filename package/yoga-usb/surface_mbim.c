@@ -1,0 +1,300 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#include "surface_mbim.h"
+
+enum { OPEN = 1, COMMAND = 3, OPENED = 0x80000001, DONE = 0x80000003, FAILED = 0x80000004, TOLD = 0x80000007 };
+enum { READY = 2, RADIO = 3, PIN = 4, REGISTER = 9, PACKET = 10, SIGNAL = 11, CONNECT = 12, PROVISIONED = 13, ADDRESSES = 15 };
+enum { HOME = 3, ATTACHED = 2, ACTIVE = 1, UNKNOWN = -1, INFO = 48 };
+static const uint8_t basic[16] = {0xa2, 0x89, 0xcc, 0x33, 0xbc, 0xbb, 0x8b, 0x4f, 0xb6, 0xb0, 0x13, 0x3e, 0xc2, 0xaa, 0xe6, 0xdf};
+static const uint8_t internet[16] = {0x7e, 0x5e, 0x2a, 0x7e, 0x4e, 0x6f, 0x72, 0x72, 0x73, 0x6b, 0x65, 0x6e, 0x7e, 0x5e, 0x2a, 0x7e};
+
+static void put32(uint8_t *p, uint32_t v) { for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> 8 * i); }
+static uint32_t get32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static uint32_t get16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
+static void copy(uint8_t *to, const uint8_t *from, uint32_t n) { for (uint32_t i = 0; i < n; ++i) to[i] = from[i]; }
+static int same(const uint8_t *a, const uint8_t *b, uint32_t n) { for (uint32_t i = 0; i < n; ++i) if (a[i] != b[i]) return 0; return 1; }
+/* A field of an answer; 0 where the answer is too short for it. */
+static uint32_t field(const uint8_t *info, uint32_t bytes, uint32_t at) { return at + 4 <= bytes ? get32(info + at) : 0; }
+static int inside(uint32_t bytes, uint32_t at, uint32_t n) { return at && at <= bytes && n <= bytes - at; }
+
+void mbim_name_from(struct mbim_name *name, const char *text)
+{
+    name->bytes = 0;
+    for (; *text && name->bytes + 2u <= sizeof(name->text); ++text) { put16(name->text + name->bytes, (uint8_t)*text); name->bytes = (uint16_t)(name->bytes + 2); }
+}
+
+void mbim_begin(struct mbim *m)
+{
+    m->radio_hardware = m->radio_software = m->ready = m->pin = m->pin_state = m->registered = m->classes = m->packet = m->signal = m->active = ~0u;
+    m->network_error = m->transaction = m->waiting = m->asked = m->open = m->tries = m->attempt = m->not_before = m->polled = m->refused = m->parts = 0;
+    m->said[0] = m->said[1] = m->said[2] = m->said[3] = ~0u;
+    m->up = m->roaming_said = m->count = 0;
+}
+
+static void message(struct mbim *m, uint8_t *b, uint32_t type, uint32_t bytes, uint32_t now)
+{
+    put32(b, type);
+    put32(b + 4, bytes);
+    put32(b + 8, ++m->transaction);
+    if (!m->send(m->ctx, b, bytes)) { m->waiting = m->transaction; m->waiting_since = now; }
+}
+
+/* A command of the basic service: a question without, a setting with `set`. */
+static void command(struct mbim *m, unsigned id, int set, uint8_t *b, uint32_t info, uint32_t now)
+{
+    put32(b + 12, 1);
+    put32(b + 16, 0);
+    copy(b + 20, basic, 16);
+    put32(b + 36, id);
+    put32(b + 40, (uint32_t)set);
+    put32(b + 44, info);
+    message(m, b, COMMAND, INFO + info, now);
+}
+static void ask(struct mbim *m, unsigned id, uint32_t now) { uint8_t b[INFO + 4]; command(m, id, 0, b, 0, now); }
+static void set1(struct mbim *m, unsigned id, uint32_t value, uint32_t now) { uint8_t b[INFO + 4]; put32(b + INFO, value); command(m, id, 1, b, 4, now); }
+
+static const struct mbim_name *access_point(const struct mbim *m, unsigned n)
+{
+    static const struct mbim_name none;
+    if (m->wanted.bytes) { if (!n) return &m->wanted; --n; }
+    if (n < m->count) return &m->stored[n];
+    return n == m->count ? &none : 0;
+}
+
+static void connect(struct mbim *m, int on, const struct mbim_name *name, uint32_t now)
+{
+    uint8_t b[INFO + 60 + sizeof(name->text) + 4];
+    uint8_t *i = b + INFO;
+    for (uint32_t n = 0; n < sizeof(b); ++n) b[n] = 0;
+    put32(i + 4, (uint32_t)on);
+    const uint32_t bytes = name ? name->bytes : 0;
+    if (bytes) { put32(i + 8, 60); put32(i + 12, bytes); copy(i + 60, name->text, bytes); }
+    put32(i + 40, 3);                                               /* IPv4 and IPv6 in one session */
+    copy(i + 44, internet, 16);
+    command(m, CONNECT, 1, b, 60 + ((bytes + 3) & ~3u), now);
+}
+
+static void down(struct mbim *m) { if (m->up) { m->up = 0; m->link(m->ctx, 0); } }
+
+static void report(struct mbim *m)
+{
+    const uint32_t now[4] = {m->ready << 16 | (m->radio_hardware & 0xff) << 8 | (m->radio_software & 0xff), m->registered, m->packet, m->active};
+    if (same((const uint8_t *)now, (const uint8_t *)m->said, sizeof(now))) return;
+    copy((uint8_t *)m->said, (const uint8_t *)now, sizeof(now));
+    m->say(m->ctx, "state: SIM and radio, registration, packet service, session", now[0], now[1], now[2], now[3]);
+}
+
+void mbim_tick(struct mbim *m, uint32_t now)
+{
+    if (m->waiting) {
+        if (now - m->waiting_since < (m->open ? 60000u : 5000u)) return;
+        m->say(m->ctx, "no answer to message", m->waiting, m->open, 0, 0);
+        m->waiting = 0;
+    }
+    if (!m->open) {
+        if (m->tries >= 12) return;
+        uint8_t b[16];
+        ++m->tries;
+        put32(b + 12, 4096);
+        message(m, b, OPEN, 16, now);
+        return;
+    }
+    static const uint8_t first[] = {RADIO, READY, PIN, REGISTER, PACKET, SIGNAL, PROVISIONED};
+    for (unsigned n = 0; n < sizeof(first); ++n) {
+        if (m->asked >> n & 1u || (first[n] == PROVISIONED && !m->mode)) continue;
+        m->asked |= 1u << n;
+        ask(m, first[n], now);
+        return;
+    }
+    report(m);
+    /* The modem tells changes by itself; the questions again from time to time are for those that it does not. */
+    const uint32_t every = m->mode && !m->up ? 5000 : 30000;
+    if (now - m->polled >= every) {
+        m->polled = now;
+        m->asked &= ~(1u << 0 | 1u << 1 | 1u << 3 | 1u << 4 | 1u << 5);
+        return;
+    }
+    if (!m->mode) return;
+    const int home = m->registered == HOME, away = m->registered == 4 || m->registered == 5;
+    if (away && !(m->mode & MBIM_ROAM)) {
+        if (!m->roaming_said) { m->roaming_said = 1; m->say(m->ctx, "roaming: not connecting", m->registered, 0, 0, 0); }
+        if (m->active == ACTIVE) { down(m); m->active = 3; connect(m, 0, 0, now); }
+        return;
+    }
+    if ((int32_t)(now - m->not_before) < 0) return;
+    if (m->ready == 1 && m->radio_hardware == 1 && !m->radio_software) { m->not_before = now + 10000; set1(m, RADIO, 1, now); return; }
+    if (m->ready != 1 || !(home || away)) return;
+    if (m->packet != ATTACHED) { m->not_before = now + 10000; set1(m, PACKET, 0, now); return; }
+    if (m->active != ACTIVE) {
+        const struct mbim_name *name = access_point(m, m->attempt);
+        if (!name) { m->attempt = 0; m->not_before = now + (++m->refused < 5 ? 30000 : 300000); return; }
+        ++m->attempt;
+        m->say(m->ctx, "connecting: try, length of the access point's name", m->attempt, name->bytes / 2u, 0, 0);
+        connect(m, 1, name, now);
+        return;
+    }
+    if (!m->up) {
+        uint8_t b[INFO + 60];
+        for (uint32_t n = 0; n < sizeof(b); ++n) b[n] = 0;
+        m->not_before = now + 3000;
+        command(m, ADDRESSES, 0, b, 60, now);
+    }
+}
+
+static void addresses(struct mbim *m, const uint8_t *i, uint32_t bytes)
+{
+    struct mbim_addresses a = {0};
+    const uint32_t have4 = field(i, bytes, 4), have6 = field(i, bytes, 8), at4 = field(i, bytes, 16), at6 = field(i, bytes, 24), gate4 = field(i, bytes, 28),
+                   names = field(i, bytes, 36), names_at = field(i, bytes, 40);
+    if (have4 & 1u && field(i, bytes, 12) && inside(bytes, at4, 8)) {
+        a.has_v4 = 1;
+        a.v4_prefix = get32(i + at4);
+        copy(a.v4, i + at4 + 4, 4);
+    }
+    if (have4 & 2u && inside(bytes, gate4, 4)) { a.has_v4_gateway = 1; copy(a.v4_gateway, i + gate4, 4); }
+    if (have4 & 4u) for (; a.v4_servers < 2 && a.v4_servers < names && inside(bytes, names_at + 4 * a.v4_servers, 4); ++a.v4_servers)
+        copy(a.v4_dns[a.v4_servers], i + names_at + 4 * a.v4_servers, 4);
+    if (have4 & 8u) a.v4_mtu = field(i, bytes, 52);
+    if (have6 & 1u && field(i, bytes, 20) && inside(bytes, at6, 20)) { a.has_v6 = 1; copy(a.v6, i + at6 + 4, 16); }
+    if (have6 & 8u) a.v6_mtu = field(i, bytes, 56);
+    m->say(m->ctx, "addresses: IPv4, IPv6, name servers, packet size", a.has_v4, a.has_v6, a.v4_servers, a.v4_mtu);
+    if (!a.has_v4 && !a.has_v6) return;
+    m->up = 1;
+    m->link(m->ctx, &a);
+}
+
+static void contexts(struct mbim *m, const uint8_t *i, uint32_t bytes)
+{
+    const uint32_t count = field(i, bytes, 0);
+    m->count = 0;
+    for (uint32_t n = 0; n < count && n < 32 && m->count < 3; ++n) {
+        const uint32_t at = field(i, bytes, 4 + 8 * n), size = field(i, bytes, 8 + 8 * n);
+        if (!inside(bytes, at, size) || size < 52) continue;
+        const uint8_t *e = i + at;
+        const uint32_t text = get32(e + 20), length = get32(e + 24);
+        struct mbim_name *s = &m->stored[m->count];
+        if (!same(e + 4, internet, 16) || !length || length & 1u || length > sizeof(s->text) || !inside(size, text, length)) continue;
+        s->bytes = (uint16_t)length;
+        copy(s->text, e + text, length);
+        ++m->count;
+    }
+    m->say(m->ctx, "stored access points", count, m->count, 0, 0);
+}
+
+static void answer(struct mbim *m, unsigned id, const uint8_t *i, uint32_t bytes, int asked, uint32_t now)
+{
+    if (id == RADIO && bytes >= 8) { m->radio_hardware = get32(i); m->radio_software = get32(i + 4); }
+    else if (id == READY && bytes >= 4) { if (m->ready != 1 && get32(i) == 1) m->asked &= ~(1u << 6 | 1u << 3); m->ready = get32(i); }
+    else if (id == PIN && bytes >= 8) {
+        m->pin = get32(i);
+        m->pin_state = get32(i + 4);
+        if (m->pin_state) m->say(m->ctx, "the SIM wants its PIN: type, tries left", m->pin, field(i, bytes, 8), 0, 0);
+    } else if (id == REGISTER && bytes >= 16) {
+        m->network_error = get32(i);
+        m->registered = get32(i + 4);
+        m->classes = get32(i + 12);
+        if (m->registered == HOME) m->roaming_said = 0;
+    } else if (id == PACKET && bytes >= 8) {
+        m->packet = get32(i + 4);
+        if (m->packet == 4 && m->active == ACTIVE) { m->active = 3; down(m); }
+    } else if (id == SIGNAL && bytes >= 4) {
+        if (m->signal == ~0u) m->say(m->ctx, "signal (0 to 31, 99 unknown), data classes", get32(i), m->classes, 0, 0);
+        m->signal = get32(i);
+    } else if (id == CONNECT && bytes >= 36) {
+        if (get32(i)) return;                                       /* another session */
+        m->active = get32(i + 4);
+        if (m->active == ACTIVE) { m->attempt = m->refused = 0; m->not_before = now; }
+        else {
+            if (get32(i + 32)) m->say(m->ctx, "session: state, network's reason", m->active, get32(i + 32), 0, 0);
+            if (m->active == 3 || !m->active) down(m);
+        }
+    } else if (id == PROVISIONED && bytes >= 4) contexts(m, i, bytes);
+    else if (id == ADDRESSES && asked) addresses(m, i, bytes);
+}
+
+/* One whole message; `p` starts after the fragment counters. */
+static void whole(struct mbim *m, uint32_t type, uint32_t transaction, const uint8_t *p, uint32_t bytes, uint32_t now)
+{
+    const uint32_t head = type == DONE ? 28 : 24;
+    if (bytes < head || get32(p + head - 4) > bytes - head) return;
+    const int ours = type == DONE && transaction == m->waiting;
+    if (ours) m->waiting = 0;
+    if (!same(p, basic, 16)) return;
+    const uint32_t id = get32(p + 16), status = type == DONE ? get32(p + 20) : 0;
+    if (status) {
+        m->say(m->ctx, "refused: what, status", id, status, 0, 0);
+        if (id == CONNECT) m->active = 3;
+        return;
+    }
+    answer(m, id, p + head, get32(p + head - 4), ours, now);
+}
+
+void mbim_message(struct mbim *m, const uint8_t *d, uint32_t bytes, uint32_t now)
+{
+    if (bytes < 12 || get32(d + 4) > bytes || get32(d + 4) < 12) return;
+    const uint32_t type = get32(d), transaction = get32(d + 8);
+    bytes = get32(d + 4);
+    if (type == OPENED && bytes >= 16) {
+        if (transaction == m->waiting) m->waiting = 0;
+        m->open = !get32(d + 12);
+        m->polled = now;
+        m->say(m->ctx, "opened: status, try", get32(d + 12), m->tries, 0, 0);
+        return;
+    }
+    if (type == FAILED && bytes >= 16) {
+        m->say(m->ctx, "protocol error", get32(d + 12), 0, 0, 0);
+        if (get32(d + 12) == 5) { m->open = m->tries = m->asked = 0; down(m); }      /* not opened: from the beginning */
+        m->waiting = 0;
+        return;
+    }
+    if ((type != DONE && type != TOLD) || bytes < 20) return;
+    const uint32_t parts = get32(d + 12), part = get32(d + 16);
+    if (parts < 2) { whole(m, type, transaction, d + 20, bytes - 20, now); return; }
+    if (!part) { m->parts = parts; m->part = m->filled = 0; }
+    if (parts != m->parts || part != m->part || bytes - 20 > sizeof(m->whole) - m->filled) { m->parts = 0; return; }
+    copy(m->whole + m->filled, d + 20, bytes - 20);
+    m->filled += bytes - 20;
+    if (++m->part < parts) return;
+    m->parts = 0;
+    whole(m, type, transaction, m->whole, m->filled, now);
+}
+
+void ntb_header(uint8_t *b, uint32_t packet, uint16_t sequence)
+{
+    put32(b, 0x484d434e);                                           /* NCMH */
+    put16(b + 4, 12);
+    put16(b + 6, sequence);
+    put16(b + 8, NTB_HEADER + packet);
+    put16(b + 10, 12);
+    put32(b + 12, 0x00535049);                                      /* IPS, session 0 */
+    put16(b + 16, 16);
+    put16(b + 18, 0);
+    put16(b + 20, NTB_HEADER);
+    put16(b + 22, packet);
+    put32(b + 24, 0);
+}
+
+int ntb_packets(const uint8_t *b, uint32_t bytes, void (*packet)(void *, const uint8_t *, uint32_t), void *ctx)
+{
+    int count = 0;
+    if (bytes < 28 || get32(b) != 0x484d434e || get16(b + 4) != 12) return -1;
+    const uint32_t length = get16(b + 8);
+    if (length > bytes) return -1;
+    if (length) bytes = length;
+    uint32_t at = get16(b + 10);
+    for (unsigned tables = 0; at && tables < 64; ++tables) {
+        if (at < 12 || at > bytes || bytes - at < 16) return -1;
+        const uint32_t size = get16(b + at + 4), next = get16(b + at + 6);
+        if (size < 16 || size > bytes - at) return -1;
+        if (get32(b + at) == 0x00535049)
+            for (uint32_t e = at + 8; e + 4 <= at + size; e += 4) {
+                const uint32_t from = get16(b + e), n = get16(b + e + 2);
+                if (!from || !n) break;
+                if (from > bytes || n > bytes - from) return -1;
+                packet(ctx, b + from, n);
+                ++count;
+            }
+        at = next;
+    }
+    return count;
+}

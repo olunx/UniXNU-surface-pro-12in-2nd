@@ -463,7 +463,7 @@ void bluetoothThread(void *, wait_result_t)
 
 void begin(const char *argument, void (*body)(void *, wait_result_t), volatile int &state)
 {
-    if (surfaceSwitch(argument) != 1) return;
+    if (surfaceSwitch(argument, argument[0] == 't') != 1) return;     // touch has shown that it works: on unless switched off
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else state = -1;

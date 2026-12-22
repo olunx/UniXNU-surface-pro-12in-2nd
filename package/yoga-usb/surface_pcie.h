@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* The PCIe port of the wireless card: its link started and the card's identity read. Hardware independent; SurfaceWifi.cpp has the
- * registers. Order and values: Linux pcie-qcom.c, pcie-designware*.c, phy-qcom-qmp-pcie.c, gcc-glymur.c and glymur.dtsi (pcie4). Linux has no
+/* The PCIe ports of the wireless card and of the 5G modem: the link started and the card's identity read. Hardware independent; SurfaceWifi.cpp has the
+ * registers. Order and values: Linux pcie-qcom.c, pcie-designware*.c, phy-qcom-qmp-pcie.c, gcc-glymur.c, tcsrcc-glymur.c and glymur.dtsi (pcie4, pcie3b). Linux has no
  * settings for this lane PHY and goes on from those the firmware made; so does this, and it stops where the firmware made none. */
 #pragma once
 #include <stdint.h>
@@ -10,13 +10,18 @@ extern "C" {
 
 enum { PCIE_GCC, PCIE_TCSR, PCIE_TLMM, PCIE_PHY, PCIE_PARF, PCIE_DBI, PCIE_ATU, PCIE_CONFIG, PCIE_SMMU, PCIE_BLOCKS };
 
+struct pcie_layout;
+extern const struct pcie_layout pcie_port_wireless, pcie_port_modem;
+
 struct pcie_port {
     void *ctx;
+    const struct pcie_layout *layout;
     int (*rd)(void *ctx, unsigned block, uint32_t offset, uint32_t *value);     /* 0, or not 0 for an access that faulted */
     void (*wr)(void *ctx, unsigned block, uint32_t offset, uint32_t value);
     void (*wait_us)(void *ctx, uint32_t us);
     void (*say)(void *ctx, const char *what, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
     unsigned drive_pins;            /* drive the reset and power pins even where the firmware did not make them outputs */
+    uint32_t smallest;              /* bytes the first BAR must have at least */
     uint32_t faults;
 };
 

@@ -1,28 +1,31 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "surface_pcie.h"
 
-/* GCC: votes, branches (bit 31: off), power domains (bit 31: on; one vote register for both), resets. */
+/* GCC: votes, branches (bit 31: off), power domains (bit 31: on; one vote register for both), resets. TLMM: the pins of this machine's device tree and
+ * tables. The modem's lanes are the second half of a larger PHY with a register layout of its own. */
 #define VOTE_NOC 0x62008u
-#define VOTE_PORT 0x62030u
 #define COLLAPSE 0x6214cu
-#define DOMAIN_PORT 0x88004u
-#define DOMAIN_PHY 0xd3004u
-#define RESET_PORT 0x88000u
-#define RESET_LINK_DOWN 0x980c0u
-#define RESET_PHY_NOCSR 0x980ccu
-#define CLKREF 0x4cu
-/* TLMM: the pins of this machine's device tree, and of the seven Glymur boards Linux describes. */
-#define PIN_POWER 117u
-#define PIN_RESET 146u
-#define PIN_CLKREQ 147u
-#define PHY_PCS 0x1400u
 #define DBI_SIZE 0xf20u
-
-static const struct { uint32_t branch, vote, mask; } clocks[] = {
-    {0x82004, VOTE_NOC, 1u << 19}, {0x881d0, VOTE_NOC, 1u << 29}, {0xba4fc, VOTE_PORT, 1u << 16}, {0x88040, VOTE_PORT, 1u << 17},
-    {0x88020, VOTE_PORT, 1u << 14}, {0x8801c, VOTE_PORT, 1u << 13}, {0x88030, VOTE_PORT, 1u << 15}, {0xd3030, VOTE_PORT, 1u << 21},
-    {0x88074, VOTE_PORT, 1u << 20}};
-static const struct { uint32_t branch, mask; } pipes[] = {{0x88050, 1u << 18}, {0x88064, 1u << 19}};
+enum { CLOCKS = 9, NO_PIN = 0xffff };
+struct pcie_layout {
+    uint32_t vote, domain, domain_phy, collapse, reset, reset_link_down, reset_phy, clkref;
+    struct { uint32_t branch, vote, mask; } clocks[CLOCKS];
+    struct { uint32_t branch, mask; } pipes[2];
+    uint32_t unchecked;                                             /* clocks whose off bit says nothing (Linux: BRANCH_HALT_SKIP); bit 31: both pipes */
+    uint16_t power, perst, clkreq;
+    uint32_t phy_start, phy_power, phy_status;
+    uint32_t dbi, config, bar;                                      /* bus addresses; the translation unit is 4 KiB after the DBI */
+};
+const struct pcie_layout pcie_port_wireless = {                     /* PCIe 4 */
+    0x62030, 0x88004, 0xd3004, 3u << 10, 0x88000, 0x980c0, 0x980cc, 0x4c,
+    {{0x82004, VOTE_NOC, 1u << 19}, {0x881d0, VOTE_NOC, 1u << 29}, {0xba4fc, 0x62030, 1u << 16}, {0x88040, 0x62030, 1u << 17},
+     {0x88020, 0x62030, 1u << 14}, {0x8801c, 0x62030, 1u << 13}, {0x88030, 0x62030, 1u << 15}, {0xd3030, 0x62030, 1u << 21}, {0x88074, 0x62030, 1u << 20}},
+    {{0x88050, 1u << 18}, {0x88064, 1u << 19}}, 0, 117, 146, 147, 0x1444, 0x1440, 0x1414, 0x78000000, 0x78005000, 0x78400000};
+const struct pcie_layout pcie_port_modem = {                        /* PCIe 3b, PCI7 in the firmware's tables */
+    0x62028, 0x94004, 0x75004, 3u << 6, 0x94000, 0x7a0c0, 0x7a0cc, 0x54,
+    {{0x82004, VOTE_NOC, 1u << 19}, {0x941ec, VOTE_NOC, 1u << 28}, {0xba4f4, 0x62028, 1u << 24}, {0x94050, 0x62028, 1u << 25},
+     {0x94024, 0x62028, 1u << 22}, {0x9401c, 0x62028, 1u << 21}, {0x94038, 0x62028, 1u << 23}, {0x75034, 0x62028, 1u << 31}, {0x94084, 0x62028, 1u << 28}},
+    {{0x94060, 1u << 26}, {0x94074, 1u << 27}}, 1u << 6 | 1u << 31, NO_PIN, 155, 156, 0x905c, 0x9064, 0x9010, 0x74000000, 0x74100000, 0x74400000};
 
 static uint32_t rd(struct pcie_port *p, unsigned block, uint32_t at)
 {
@@ -62,14 +65,16 @@ static uint32_t capability(struct pcie_port *p, unsigned block, uint32_t id)
 
 static int power(struct pcie_port *p)
 {
+    const struct pcie_layout *l = p->layout;
     /* A domain that is off lost the firmware's PHY settings; it is switched on all the same, and the check below then says so. */
-    change(p, PCIE_GCC, COLLAPSE, 3u << 10, 0);
-    if (!until(p, PCIE_GCC, DOMAIN_PORT, 1u << 31, 1u << 31, 2000) || !until(p, PCIE_GCC, DOMAIN_PHY, 1u << 31, 1u << 31, 2000)) return PCIE_NO_POWER;
-    change(p, PCIE_TCSR, CLKREF, 0, 1);
-    for (unsigned n = 0; n < sizeof(clocks) / sizeof(clocks[0]); ++n) {
-        change(p, PCIE_GCC, clocks[n].vote, 0, clocks[n].mask);
-        if (!until(p, PCIE_GCC, clocks[n].branch, 1u << 31, 0, 1000)) {
-            p->say(p->ctx, "clock does not run: branch, value", clocks[n].branch, rd(p, PCIE_GCC, clocks[n].branch), 0, 0);
+    change(p, PCIE_GCC, COLLAPSE, l->collapse, 0);
+    if (!until(p, PCIE_GCC, l->domain, 1u << 31, 1u << 31, 2000) || !until(p, PCIE_GCC, l->domain_phy, 1u << 31, 1u << 31, 2000)) return PCIE_NO_POWER;
+    change(p, PCIE_TCSR, l->clkref, 0, 1);
+    for (unsigned n = 0; n < CLOCKS; ++n) {
+        change(p, PCIE_GCC, l->clocks[n].vote, 0, l->clocks[n].mask);
+        if (l->unchecked >> n & 1u) { p->wait_us(p->ctx, 100); continue; }
+        if (!until(p, PCIE_GCC, l->clocks[n].branch, 1u << 31, 0, 1000)) {
+            p->say(p->ctx, "clock does not run: branch, value", l->clocks[n].branch, rd(p, PCIE_GCC, l->clocks[n].branch), 0, 0);
             return PCIE_NO_CLOCK;
         }
     }
@@ -91,23 +96,26 @@ static int pin(struct pcie_port *p, unsigned number, unsigned level)
 
 static int start(struct pcie_port *p)
 {
-    p->say(p->ctx, "pins power, reset, clkreq", rd(p, PCIE_TLMM, PIN_POWER * 0x1000u), rd(p, PCIE_TLMM, PIN_RESET * 0x1000u), rd(p, PCIE_TLMM, PIN_CLKREQ * 0x1000u),
-           rd(p, PCIE_TLMM, PIN_POWER * 0x1000u + 4) << 8 | rd(p, PCIE_TLMM, PIN_RESET * 0x1000u + 4));
-    if (!pin(p, PIN_RESET, 0)) return PCIE_PINS;
-    if (!(rd(p, PCIE_TLMM, PIN_POWER * 0x1000u + 4) & 1u) && !pin(p, PIN_POWER, 1)) return PCIE_PINS;
+    const struct pcie_layout *l = p->layout;
+    const uint32_t supply = l->power * 0x1000u, reset = l->perst * 0x1000u;
+    const int has = l->power != NO_PIN;
+    p->say(p->ctx, "pins power, reset, clkreq", has ? rd(p, PCIE_TLMM, supply) : ~0u, rd(p, PCIE_TLMM, reset), rd(p, PCIE_TLMM, l->clkreq * 0x1000u),
+           (has ? rd(p, PCIE_TLMM, supply + 4) << 8 : 0) | rd(p, PCIE_TLMM, reset + 4));
+    if (!pin(p, l->perst, 0)) return PCIE_PINS;
+    if (has && !(rd(p, PCIE_TLMM, supply + 4) & 1u) && !pin(p, l->power, 1)) return PCIE_PINS;
 
     /* The controller from reset (qcom_pcie_init_2_7_0), then its PHY, whose settings survive this reset. */
-    change(p, PCIE_GCC, RESET_PORT, 0, 1);
-    change(p, PCIE_GCC, RESET_LINK_DOWN, 0, 1);
+    change(p, PCIE_GCC, l->reset, 0, 1);
+    change(p, PCIE_GCC, l->reset_link_down, 0, 1);
     p->wait_us(p->ctx, 1000);
-    change(p, PCIE_GCC, RESET_LINK_DOWN, 1, 0);
-    change(p, PCIE_GCC, RESET_PORT, 1, 0);
+    change(p, PCIE_GCC, l->reset_link_down, 1, 0);
+    change(p, PCIE_GCC, l->reset, 1, 0);
     p->wait_us(p->ctx, 1000);
     wr(p, PCIE_PARF, 0x1000, 4);                            /* root complex */
     change(p, PCIE_PARF, 0x40, 1, 0);
-    wr(p, PCIE_PARF, 0x350, 0x78000000u);                   /* where DBI and the address translation unit are, for the CPU */
+    wr(p, PCIE_PARF, 0x350, l->dbi);                   /* where DBI and the address translation unit are, for the CPU */
     wr(p, PCIE_PARF, 0x354, 0);
-    wr(p, PCIE_PARF, 0x634, 0x78001000u);
+    wr(p, PCIE_PARF, 0x634, l->dbi + 0x1000u);
     wr(p, PCIE_PARF, 0x638, 0);
     wr(p, PCIE_PARF, 0x358, 0);
     wr(p, PCIE_PARF, 0x35c, 0x80000000u);
@@ -115,13 +123,13 @@ static int start(struct pcie_port *p)
     change(p, PCIE_PARF, 0x174, 0, 1u << 4);
     change(p, PCIE_PARF, 0x1a8, 0, 1u << 31);
 
-    change(p, PCIE_GCC, RESET_PHY_NOCSR, 0, 1);
+    change(p, PCIE_GCC, l->reset_phy, 0, 1);
     p->wait_us(p->ctx, 200);
-    for (unsigned n = 0; n < 2; ++n) change(p, PCIE_GCC, VOTE_PORT, 0, pipes[n].mask);
-    change(p, PCIE_GCC, RESET_PHY_NOCSR, 1, 0);
-    if (!until(p, PCIE_PHY, PHY_PCS + 0x14, 1u << 7, 0, 10000)) return PCIE_PHY_NOT_READY;
+    for (unsigned n = 0; n < 2; ++n) change(p, PCIE_GCC, l->vote, 0, l->pipes[n].mask);
+    change(p, PCIE_GCC, l->reset_phy, 1, 0);
+    if (!until(p, PCIE_PHY, l->phy_status, 1u << 7, 0, 10000)) return PCIE_PHY_NOT_READY;
     for (unsigned n = 0; n < 2; ++n)
-        if (!until(p, PCIE_GCC, pipes[n].branch, 1u << 31, 0, 1000)) return PCIE_NO_CLOCK;
+        if (!(l->unchecked >> 31) && !until(p, PCIE_GCC, l->pipes[n].branch, 1u << 31, 0, 1000)) return PCIE_NO_CLOCK;
 
     /* The root port (dw_pcie_setup_rc), first speed only: enough to see the card, and without the equalisation of the faster ones. */
     const uint32_t cap = capability(p, PCIE_DBI, 0x10);
@@ -137,7 +145,7 @@ static int start(struct pcie_port *p)
     change(p, PCIE_DBI, 0x8bc, 1, 0);
 
     p->wait_us(p->ctx, 100000);                             /* the card's power and reference clock before its reset ends */
-    if (!pin(p, PIN_RESET, 1)) return PCIE_PINS;
+    if (!pin(p, l->perst, 1)) return PCIE_PINS;
     p->wait_us(p->ctx, 20000);
     change(p, PCIE_PARF, 0x1b0, 0, 1u << 8);
     return p->faults ? PCIE_FAULT : PCIE_OK;
@@ -151,17 +159,18 @@ static int up(struct pcie_port *p)
 
 int pcie_card_find(struct pcie_port *p, struct pcie_card *card)
 {
+    const struct pcie_layout *l = p->layout;
     *card = (struct pcie_card){0};
     p->faults = 0;
-    p->say(p->ctx, "at start: domains, votes, collapse", rd(p, PCIE_GCC, DOMAIN_PORT), rd(p, PCIE_GCC, DOMAIN_PHY), rd(p, PCIE_GCC, VOTE_PORT), rd(p, PCIE_GCC, COLLAPSE));
+    p->say(p->ctx, "at start: domains, votes, collapse", rd(p, PCIE_GCC, l->domain), rd(p, PCIE_GCC, l->domain_phy), rd(p, PCIE_GCC, l->vote), rd(p, PCIE_GCC, COLLAPSE));
     int r = power(p);
     if (r) return p->faults ? PCIE_FAULT : r;
-    const uint32_t running = rd(p, PCIE_PHY, PHY_PCS + 0x44), powered = rd(p, PCIE_PHY, PHY_PCS + 0x40);
-    p->say(p->ctx, "phy start, power, status, port state", running, powered, rd(p, PCIE_PHY, PHY_PCS + 0x14), rd(p, PCIE_PARF, 0x1b0));
+    const uint32_t running = rd(p, PCIE_PHY, l->phy_start), powered = rd(p, PCIE_PHY, l->phy_power);
+    p->say(p->ctx, "phy start, power, status, port state", running, powered, rd(p, PCIE_PHY, l->phy_status), rd(p, PCIE_PARF, 0x1b0));
     if (p->faults) return PCIE_FAULT;
     if ((running & 3u) != 3u || (powered & 3u) != 3u) return PCIE_NO_PHY_SETUP;
 
-    int linked = !(rd(p, PCIE_GCC, pipes[0].branch) >> 31) && rd(p, PCIE_PARF, 0x1b0) >> 8 & 1u && up(p);
+    int linked = (l->unchecked >> 31 || !(rd(p, PCIE_GCC, l->pipes[0].branch) >> 31)) && rd(p, PCIE_PARF, 0x1b0) >> 8 & 1u && up(p);
     if (!linked) {
         r = start(p);
         if (r) return p->faults ? PCIE_FAULT : r;
@@ -174,7 +183,7 @@ int pcie_card_find(struct pcie_port *p, struct pcie_card *card)
 
     /* Window 0 of the translation unit: the configuration space of bus 1. What was in it is put back. */
     static const uint8_t at[] = {0x04, 0x00, 0x08, 0x0c, 0x10, 0x20, 0x14, 0x18};
-    static const uint32_t to[] = {0, 4, 0x78005000u, 0, 0x78104fffu, 0, 1u << 24, 0};
+    const uint32_t to[] = {0, 4, l->config, 0, l->config + 0xfffffu, 0, 1u << 24, 0};
     uint32_t was[8];
     for (unsigned n = 0; n < 8; ++n) was[n] = rd(p, PCIE_ATU, at[n]);
     for (unsigned n = 0; n < 8; ++n) wr(p, PCIE_ATU, at[n], to[n]);
@@ -225,7 +234,8 @@ static int translate(struct pcie_port *p, uint32_t at, uint32_t type, uint64_t f
 
 int pcie_card_open(struct pcie_port *p, const struct pcie_card *card, uint64_t physical, uint32_t bytes, struct pcie_window *window)
 {
-    enum { BAR = 0x78400000, ROOM = 0x400000, SEEN = 0xa0000000 };
+    enum { ROOM = 0x400000, SEEN = 0xa0000000 };
+    const uint32_t BAR = p->layout->bar;
     *window = (struct pcie_window){0};
     if (!bytes || physical & 0xffffu || bytes & 0xffffu || bytes > 0x10000000u) return PCIE_NO_ROOM;
 
@@ -243,13 +253,13 @@ int pcie_card_open(struct pcie_port *p, const struct pcie_card *card, uint64_t p
         if (!until(p, PCIE_SMMU, 0x44, 1u << 31 | 1u << 20, 0, 10000)) return p->faults ? PCIE_FAULT : PCIE_SMMU_STAYS;
     }
 
-    if (!translate(p, 0x000, 4, 0x78005000u, 0x100000, 1u << 24) || !translate(p, 0x200, 0, BAR, ROOM, BAR)) return PCIE_FAULT;
+    if (!translate(p, 0x000, 4, p->layout->config, 0x100000, 1u << 24) || !translate(p, 0x200, 0, BAR, ROOM, BAR)) return PCIE_FAULT;
     wr(p, PCIE_DBI, 0x20, ((BAR + ROOM - 1) & 0xfff00000u) | (BAR >> 16 & 0xfff0u));
     const uint32_t was = rd(p, PCIE_CONFIG, 0x10);
     wr(p, PCIE_CONFIG, 0x10, ~0u);
     const uint32_t mask = rd(p, PCIE_CONFIG, 0x10), size = ~(mask & ~0xfu) + 1;
     if (p->faults) return PCIE_FAULT;
-    if (mask & 1u || !size || size & (size - 1) || size > ROOM || size < 0x200000u) {
+    if (mask & 1u || !size || size & (size - 1) || size > ROOM || size < p->smallest) {
         wr(p, PCIE_CONFIG, 0x10, was);
         return PCIE_NO_BAR;
     }

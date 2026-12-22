@@ -6,7 +6,7 @@
 //      No network interface yet; that is Ath12kWifi's, which goes on from here.
 // Pins 117 (radio enable) and 146 (reset) are those of the device tree this machine ran Linux with, the same as on the seven boards of the
 // platform in mainline. The card's 1.8 V supply (L15B, a shared one) is not asked for: the firmware is taken to have left it on. The modem's
-// port (6) and the internal storage are not touched.
+// port and the internal storage are not touched.
 #include "SurfaceFirmware.h"
 #include "SurfaceSwitch.h"
 #include "surface_pcie.h"
@@ -18,6 +18,8 @@
 #include <pexpert/pexpert.h>
 
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
+extern "C" void surface_pcie_take(void);
+extern "C" void surface_pcie_give(void);
 extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
 
 namespace {
@@ -59,16 +61,20 @@ int startFirmware(pcie_port &port, const pcie_card &card)
     const int found = surface_firmware_get("amss.bin", &image, &size);
     IOLog("Surface Wi-Fi: amss.bin: %d, %lu bytes\n", found, size);
     if (found) return found;
+    // Ordinary cached memory: the ports are coherent (_CCA in the firmware's tables, dma-coherent in Linux), and the SMMU, once off, passes everything on
+    // as cacheable (GBPA 0x10201f). With an uncached mapping none of the chip's events was seen, although its firmware ran.
     constexpr uint32_t kAlign = 0x10000;
     const uint32_t bytes = (wcn_memory_needed(static_cast<uint32_t>(size)) + kAlign - 1) & ~(kAlign - 1);
     gMemory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
-        static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), bytes + kAlign, kAlign);
+        static_cast<IOOptionBits>(kIOMemoryMapperNone), bytes + kAlign, kAlign);
     if (!gMemory || gMemory->prepare() != kIOReturnSuccess) return -20;
     IOByteCount run = 0;
     const uint64_t start = gMemory->getPhysicalSegment(0, &run, kIOMemoryMapperNone), physical = (start + kAlign - 1) & ~uint64_t(kAlign - 1);
     if (!start || run < bytes + (physical - start)) return -21;
     pcie_window window;
+    surface_pcie_take();
     const int opened = pcie_card_open(&port, &card, physical, bytes, &window);
+    surface_pcie_give();
     IOLog("Surface Wi-Fi: opened: %s (%d): registers=%llx+%x memory=%llx for %llx+%x smmu=%x gbpa=%x\n", opened ? pcie_step(opened) : "yes", opened, window.registers, window.bytes,
           window.memory, physical, bytes, window.smmu, window.gbpa);
     if (opened) return -30 - opened;
@@ -126,12 +132,16 @@ void body(void *argument, wait_result_t)
     if (mapped) {
         pcie_port port = {};
         pcie_card card;
+        port.layout = &pcie_port_wireless;
+        port.smallest = 0x200000;
         port.rd = read;
         port.wr = write;
         port.wait_us = nap;
         port.say = say;
         port.drive_pins = reinterpret_cast<uintptr_t>(argument) != 2;
+        surface_pcie_take();
         const int result = pcie_card_find(&port, &card);
+        surface_pcie_give();
         IOLog("Surface Wi-Fi: %s (%d): id=%x class=%x subsystem=%x link=%x bar=%x/%x pcie=%x msi=%x control=%x\n", pcie_step(result), result, card.id, card.class_revision,
               card.subsystem, card.link, card.bar0, card.bar1, card.pcie_cap, card.msi_cap, card.msi_control);
         if (!result && reinterpret_cast<uintptr_t>(argument) == 3) {
@@ -143,6 +153,11 @@ void body(void *argument, wait_result_t)
     thread_terminate(current_thread());
 }
 }  // namespace
+
+// The two ports share clock votes, a power register and the SMMU: one at a time.
+static volatile int gPortsBusy;
+extern "C" void surface_pcie_take(void) { while (__atomic_exchange_n(&gPortsBusy, 1, __ATOMIC_ACQUIRE)) IOSleep(5); }
+extern "C" void surface_pcie_give(void) { __atomic_store_n(&gPortsBusy, 0, __ATOMIC_RELEASE); }
 
 extern "C" void surface_wifi_probe(void)
 {
