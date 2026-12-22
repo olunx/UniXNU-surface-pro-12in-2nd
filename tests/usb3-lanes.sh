@@ -5,7 +5,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd); work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 usb="$root/package/yoga-usb"
 sed 's/__asm__ volatile("dsb sy" ::: "memory")/__asm__ volatile("" ::: "memory")/' "$usb/xhci.c" > "$work/xhci.c"
-sed -e '/^#include </d' -e '/^#include "SurfaceUsb3.h"/d' -e 's/^extern "C" bool yoga_safe.*//' -e 's/^extern "C" uint64_t xhci_now.*//' \
+sed -e '/^#include </d' -e '/^#include "SurfaceUsb3.h"/d' -e '/^#include "SurfaceRails.h"/d' -e 's/^extern "C" bool yoga_safe.*//' -e 's/^extern "C" uint64_t xhci_now.*//' \
     -e 's/return \*reinterpret_cast<volatile uint32_t \*>(base + at);/return rd(base + at);/' \
     -e 's/\*reinterpret_cast<volatile uint32_t \*>(base + at) = value;/wr(base + at, value);/' "$usb/SurfaceUsb3.cpp" > "$work/lanes.h"
 grep -q 'return rd(base + at)' "$work/lanes.h"; grep -q 'wr(base + at, value)' "$work/lanes.h"

@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SurfaceSleep.cpp and SurfaceRails.cpp on simulated registers: what ends a sleep and what does not, the panel's light, the power key's channel;
+// the order and values of a supply request, and the mailbox. Run by tests/surface-sleep.sh, which replaces the instructions a host does not have.
+#include <cassert>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+typedef unsigned natural_t; typedef int wait_result_t; typedef size_t vm_size_t; typedef int IOReturn; typedef unsigned IOOptionBits; typedef void *thread_t;
+enum { kIOMapAnywhere = 1, kIOMapInhibitCache = 2, KERN_SUCCESS = 0, kIOReturnSuccess = 0, kIOMessageSystemWillSleep = 1, kIOMessageSystemWillPowerOn, kIOMessageSystemWillNotSleep, kIOMessageSystemHasPoweredOn };
+struct IOMemoryMap { uint64_t at; uint64_t getVirtualAddress() { return at; } void release() {} };
+struct IODeviceMemory { uint64_t p; static IODeviceMemory *withRange(uint64_t p, uint64_t) { return new IODeviceMemory{p}; } IOMemoryMap *map(unsigned) { return new IOMemoryMap{p}; } void release() {} };
+std::vector<std::string> claims; unsigned active, asleepCalls;
+struct IOPMrootDomain { void claimSystemWakeEvent(IOPMrootDomain *, unsigned, const char *r) { claims.push_back(r); } void requestUserActive(IOPMrootDomain *, const char *) { ++active; } int sleepSystem() { ++asleepCalls; return 0; } };
+struct IONotifier {}; struct IOService { static IOPMrootDomain *getPMRootDomain() { static IOPMrootDomain r; return &r; } };
+IONotifier *registerSleepWakeInterest(IOReturn (*)(void *, void *, natural_t, IOService *, void *, vm_size_t), void *, void *) { return new IONotifier; }
+char lines[65536]; void IOLog(const char *f, ...) { va_list a; va_start(a, f); const size_t n = strlen(lines); vsnprintf(lines + n, sizeof(lines) - n, f, a); va_end(a); }
+uint64_t now = 1000; std::function<void()> world = [] {};
+void pass(uint64_t t) { now += t; world(); }
+void IOSleep(unsigned ms) { pass(ms * 19200ull); } void IODelay(unsigned us) { pass(us * 19ull); }
+bool PE_parse_boot_argn(const char *, void *, unsigned) { return false; }
+uint64_t mach_absolute_time() { return now; } void absolutetime_to_nanoseconds(uint64_t t, uint64_t *n) { *n = t * 625 / 12; }
+int kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *) { return 1; } void thread_deallocate(thread_t) {} [[noreturn]] void thread_terminate(thread_t) { abort(); } thread_t current_thread() { return nullptr; }
+void *IOMallocData(size_t n) { return calloc(1, n); } void IOFreeData(void *p, size_t) { free(p); }
+std::map<uint64_t, uint32_t> regs; std::vector<std::pair<uint64_t, uint32_t>> written; bool nack;
+constexpr uint64_t key = 0x0c4c0000 + 0x20 * 77, sets = 0x18920d00, box = 0x0c300000;
+uint32_t rd(uint64_t at) { return regs.count(at) ? regs[at] : 0; }
+void wr(uint64_t at, uint32_t v)
+{
+    written.push_back({at, v});
+    regs[at] = v;
+    if (at == key) { assert(v == (1u << 27 | 0x10u << 4)); regs[key + 8] = nack ? 3 : 1; }
+    if (at == sets + 672 + 0x24 && v >> 24 & 1) regs[sets + 4] |= 2;                                   // the request is done
+    if (at == sets + 8) regs[sets + 4] &= ~v;
+    if (at == 0x03e0400c) {                                                                             // the other side of the mailbox
+        assert(v == 0);
+        if (regs[box + 36] == 0xffff) { regs[box + 40] = 0xffff; regs[box + 20] = 0xffff; }
+        if (regs[box + 44] == 0xffff) regs[box + 48] = 0xffff;
+        if (regs[box + 0x200]) { char t[104] = {}; for (unsigned i = 0; i < 25; ++i) { const uint32_t w = regs[box + 0x204 + 4 * i]; memcpy(t + 4 * i, &w, 4); } assert(!strcmp(t, "{class: gpu, res: acd, val: 1}")); regs[box + 0x200] = 0; claims.push_back("told"); }
+    }
+}
+extern "C" { volatile uint64_t surface_slept_ticks; volatile int32_t armcpu_sleep_last_cpu_off_rc; bool yoga_safe_mmio_rd32(const volatile uint32_t *, uint32_t *v, uint64_t *) { *v = 0; return true; } }
+#include "sleep.h"
+volatile struct armcpu_sleep_stats armcpu_sleep_stats;
+extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
+
+void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }
+void press(bool down) { regs[key + 0x18] = down ? 0x80 : 0; }
+bool lit() { return regs[0x0f100000 + 18 * 0x1000 + 4] & 2; }
+// The CPU driver's wait: how many seconds until something ends it, at most `most`.
+unsigned sleepFor(unsigned most)
+{
+    const uint64_t began = now;
+    kBoard.prepare();
+    assert(!lit());
+    unsigned s = 0;
+    for (; s < most; ++s) { const uint64_t t = now; kBoard.tick(); assert(now - t < 19200000); if (kBoard.should_wake(1023)) break; now = t + 19200000; }
+    const uint64_t slept = surface_slept_ticks;
+    kBoard.restore();
+    assert(lit() && now - began - (surface_slept_ticks - slept) < 2000);
+    return s;
+}
+int main()
+{
+    regs[0x0c400000] = 0x80000000; regs[0x0c400004] = 200;
+    regs[0x0c403000 + 4 * 30] = 0x13; regs[0x0c42a000 + 4 * 30] = 3;                                    // the same block, another owner's channel
+    regs[0x0c403000 + 4 * 77] = 0x80000013; regs[0x0c403000 + 4 * 90] = 0x113;                         // ours; the same block of another chip
+    regs[0x0f100000 + 18 * 0x1000] = 0x200; regs[0x0f100000 + 18 * 0x1000 + 4] = 3;
+    pin(2, true); pin(43, true); press(false);
+    surface_sleep_probe();                                                                              // no boot argument: nothing
+    assert(!gPins.at && gPins.open(kPins, 0x2c000) && findKey() && gKeyChannel == 0x20 * 77);
+    nack = true; assert(powerKey() == -1); nack = false; assert(powerKey() == 0); press(true); assert(powerKey() == 1); press(false);
+
+    const uint64_t second = 19200000;
+    uint64_t at = 0;
+    auto after = [&](std::vector<std::pair<unsigned, std::function<void()>>> what) { at = now; world = [what, &at] { for (auto &w : what) if (now - at >= w.first * second / 10) w.second(); }; };
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+    after({}); assert(sleepFor(60) == 60 && gLast == Nothing);                                          // nothing happens
+    after({{35, [] { press(true); }}, {37, [] { press(false); }}}); assert(sleepFor(60) == 3 && gLast == Key);
+    press(true); after({{20, [] { press(false); }}, {50, [] { press(true); }}}); assert(sleepFor(60) == 5 && gLast == Key); press(false);   // still down from before
+    pin(2, false); after({{42, [] { pin(2, true); }}}); assert(sleepFor(60) == 4 && gLast == Cover);    // slept by closing it
+    after({{20, [] { pin(2, false); }}, {80, [] { pin(2, true); }}}); assert(sleepFor(60) == 8 && gLast == Cover);                          // closing alone does not wake
+    after({{11, [] { pin(43, false); }}}); assert(sleepFor(60) == 1 && gLast == Touch);
+    after({}); assert(sleepFor(20) == 20);                                                              // the pin was busy all along: not a touch
+    pin(43, true); pin(2, false); after({{11, [] { pin(43, false); }}}); assert(sleepFor(20) == 20);    // the closed cover presses on the screen
+    pin(43, true); pin(2, true); world = [] {};
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.empty());
+    gLast = Key; sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.size() == 1 && claims[0] == "power key");
+    sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); assert(active == 1 && strstr(lines, "woken by power key"));
+    sleepNow("cover"); assert(!asleepCalls); now += 6 * second; sleepNow("cover"); assert(asleepCalls == 1);                                // not right after waking
+
+    // A supply: on, voltage, full strength, in that order, in the second set, and the set given back.
+    auto put16 = [](uint32_t o, uint16_t v) { uint32_t &w = regs[0x81c60000 + (o & ~3u)]; w = o & 2 ? (w & 0xffff) | uint32_t(v) << 16 : (w & 0xffff0000) | v; };
+    regs[0x81c60004] = 0x0c0330db; put16(8, 4); put16(10, 0); put16(12, 0x200); put16(14, 1);
+    memcpy(&regs[0x81c60000 + 144], "L2F_", 4); memcpy(&regs[0x81c60000 + 148], "E0\0\0", 4); regs[0x81c60000 + 144 + 16] = 0x40300;
+    regs[0x18920000] = 3u << 16;
+    assert(surface_rail_on("L2F_E0", 936) == -3); regs[sets + 672 + 0x28] = 1;                          // busy; free
+    written.clear(); assert(surface_rail_on("L2F_E0", 936) == 0 && surface_rail_on("L9Z_E0", 936) == -2 && surface_rail_on("L2F_E0", 5000) == -1);
+    std::vector<uint32_t> sent; for (auto &w : written) for (unsigned c = 0; c < 3; ++c) if (w.first == sets + 672 + 24 * c + 0x38 || w.first == sets + 672 + 24 * c + 0x3c) sent.push_back(w.second);
+    assert((sent == std::vector<uint32_t>{0x40304, 1, 0x40300, 936, 0x40308, 7}) && !(regs[sets + 4] & 2));
+
+    regs[box] = 0x4d41494c; regs[box + 4] = 1; regs[box + 52] = 0x100; regs[box + 56] = 0x200; claims.clear();
+    assert(surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && claims.size() == 2);
+    puts("PASS: sleep: cover, touch, power key, light, time; supplies and mailbox");
+}

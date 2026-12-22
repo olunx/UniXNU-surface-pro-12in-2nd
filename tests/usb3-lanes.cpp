@@ -51,6 +51,8 @@ extern "C" uint32_t xhci_rd32(uintptr_t a) { return rd(a); }
 extern "C" void xhci_wr32(uintptr_t a, uint32_t v) { wr(a, v); }
 extern "C" uint64_t xhci_rd64(uintptr_t) { return 0; }
 extern "C" void xhci_wr64(uintptr_t, uint64_t) {}
+unsigned rails;
+static int surface_rail_on(const char *name, unsigned mv) { ++rails; assert(!strcmp(name, "C6A_E0") ? !mv : mv >= 900 && mv <= 1200); return 0; }
 #include "lanes.h"
 
 int main() {

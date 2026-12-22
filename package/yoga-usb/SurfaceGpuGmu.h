@@ -34,10 +34,13 @@ struct SurfaceGmuArena {
     uint8_t *gpuMemVa = nullptr;      // 256 KiB contiguous: SQE 128K, AQE 32K, ring 32K, memptrs 4K, pwrup 4K
     uint64_t gpuMemPa = 0;
     uint32_t gpuMemBytes = 0;
-    // The one operating point the GMU is given, from the GPU table of glymur.dtsi: 310 MHz at LOW_SVS_D1 (56) with 2136719 kB/s
-    // unless the caller sets another. Only that point and 410 MHz at LOW_SVS (64) with 6074219 kB/s run without the ACD table,
-    // which this port does not send.
-    uint32_t gpuFreqKhz = 310000u, gpuLevel = 56u, gpuBwKbps = 2136719u;
+    // The operating points the GMU is given, slowest first, from the GPU table of glymur.dtsi: 310 MHz at LOW_SVS_D1 (56) with
+    // 2136719 kB/s unless the caller sets others. acd is the point's word for the adaptive clock distribution, which stretches the
+    // clock when the supply dips; only 310 and 410 MHz are marked to run without it. The GMU starts at point number `start` (1 is the first).
+    struct Point { uint32_t khz, level, kbps, acd; };
+    static constexpr uint32_t kMaxPoints = 7u;
+    Point point[kMaxPoints] = {{310000u, 56u, 2136719u, 0u}};
+    uint32_t points = 1u, start = 1u;
 };
 
 struct SurfaceGmuReport {
@@ -74,10 +77,11 @@ struct SurfaceGmuReport {
     uint32_t cmdDbMagic = 0, cmdDbFound = 0;
     uint16_t gfxLevels[8] = {}, cxLevels[8] = {}, mxLevels[8] = {};
     uint32_t gfxCount = 0, secCount = 0, mxCount = 0, cxCount = 0, gbxCount = 0;
-    uint32_t gxVote[2] = {}, depVote[2] = {}, cxVote[2] = {};
-    uint32_t bcmAddr[4] = {}, bcmUnit[3] = {}, bcmWidthVcd[3] = {}, bwVote[2][3] = {}, ddrWait = 0;
+    uint32_t gxVote[8] = {}, depVote[8] = {}, cxVote[2] = {};
+    uint32_t bcmAddr[4] = {}, bcmUnit[3] = {}, bcmWidthVcd[3] = {}, bwVote[8][3] = {}, ddrWait = 0;
     uint32_t hfiStepMask = 0, hfiRxId = 0, hfiRxWords[4] = {}, hfiErrCode = 0, hfiErrPayload[2] = {};
     int32_t hfiLastErr = 0;
+    uint32_t hfiSequence = 0;     // of the last message to the GMU; later ones go on from here
     uint32_t oobG2h = 0, oobPolls = 0, gxPwrStatus = 0xffffffffu, gxGdscr = 0, rbbmStatus = 0, cxMiscPwr = 0;
     int32_t slumberErr = 0;
     uint32_t busyStatus = 0, busyPolls = 0, rscStatus = 0, rscPolls = 0, pwrAfter = 0, gxGdscrAfter = 0;
@@ -175,7 +179,7 @@ struct SurfaceGpuGmu {
     static constexpr uint32_t kCpRbRptr = 0x00806u, kCpRbWptr = 0x00807u, kCpRbRptrAddrBv = 0x00808u;
     static constexpr uint32_t kPipeNone = 0u, kPipeBr = 1u, kPipeBv = 2u, kPipeLpac = 3u, kPipeLast = 7u;
 
-    // The GPU's operating point is the arena's (SurfaceGmuArena::gpuFreqKhz); the GMU runs at LOW_SVS.
+    // The GPU's operating points are the arena's; the GMU runs at LOW_SVS.
     static constexpr uint32_t kGmuFreqKhz = 575000u, kGmuLevel = 64u;
     static constexpr uint32_t kAcvPerfMode = 1u << 2, kAcvPerfModeBw = 16500000u;
 
@@ -291,6 +295,82 @@ struct SurfaceGpuGmu {
         aperture(kPipeNone);
         writeGpu(kCpIntMaskGlobal, 0x007f007fu);
         return gmemProtect;
+    }
+
+    // One message to the GMU and its answer: commands in queue 0, answers in queue 1 of the HFI page. 0, or the step that failed.
+    template <typename Rd, typename Wr, typename Clean, typename DelayUs>
+    static int32_t hfiMessage(uint8_t *hfiVa, uint32_t msgId, const uint32_t *payload, uint32_t payloadDw, Rd &&readGpu,
+                              Wr &&writeGpu, Clean &&cleanVa, DelayUs &&delayUs, SurfaceGmuReport &rep) {
+        uint32_t &hfiSeq = rep.hfiSequence;
+        auto loadHfi32 = [&](uint32_t off) -> uint32_t {
+            cleanVa(hfiVa + off, 4u);
+            return *reinterpret_cast<const volatile uint32_t *>(hfiVa + off);
+        };
+        auto storeHfi32 = [&](uint32_t off, uint32_t val) {
+            // Drop the cached line first: the GMU updates its own index in the same line through DMA.
+            cleanVa(hfiVa + off, 4u);
+            *reinterpret_cast<volatile uint32_t *>(hfiVa + off) = val;
+            cleanVa(hfiVa + off, 4u);
+        };
+        constexpr uint32_t q0Hdr = 24u, q1Hdr = 24u + 48u, q0Dat = 4096u, q1Dat = 8192u, qSize = 1024u;
+        uint32_t ridx = 0, widx = 0;
+        for (unsigned t = 0; t < 2000u; ++t) {
+            ridx = loadHfi32(q0Hdr + 40u);
+            widx = loadHfi32(q0Hdr + 44u);
+            if (ridx == widx) break;
+            delayUs(500u);
+        }
+        if (ridx != widx) return -1;
+        hfiSeq = (hfiSeq + 1u) & 0xfffu;
+        cleanVa(hfiVa + q0Dat, 4096u);
+        auto *q0 = reinterpret_cast<volatile uint32_t *>(hfiVa + q0Dat);
+        uint32_t idx = widx;
+        q0[idx] = (hfiSeq << 20) | ((1u + payloadDw) << 8) | (msgId & 0xffu);
+        idx = (idx + 1u) % qSize;
+        for (uint32_t i = 0; i < payloadDw; ++i) {
+            q0[idx] = payload[i];
+            idx = (idx + 1u) % qSize;
+        }
+        while (idx & 3u) {
+            q0[idx] = 0xfafafafau;
+            idx = (idx + 1u) % qSize;
+        }
+        cleanVa(hfiVa + q0Dat, 4096u);
+        storeHfi32(q0Hdr + 44u, idx);
+        writeGpu(kH2gIrqSet, 1u);
+        for (unsigned round = 0; round < 8u; ++round) {
+            uint32_t info = 0, rr = 0, rw = 0;
+            for (unsigned t = 0; t < 2000u; ++t) {
+                info = readGpu(kG2hIrqInfo);
+                rr = loadHfi32(q1Hdr + 40u);
+                rw = loadHfi32(q1Hdr + 44u);
+                if ((info & 1u) || rr != rw) break;
+                delayUs(1000u);
+            }
+            if (!(info & 1u) && rr == rw) return -2;
+            if (info & 1u) writeGpu(kG2hIrqClr, 1u);
+            for (unsigned m = 0; m < 16u; ++m) {
+                rr = loadHfi32(q1Hdr + 40u);
+                rw = loadHfi32(q1Hdr + 44u);
+                if (rr == rw) break;
+                cleanVa(hfiVa + q1Dat, 4096u);
+                auto *q1 = reinterpret_cast<const volatile uint32_t *>(hfiVa + q1Dat);
+                const uint32_t w0 = q1[rr % qSize];
+                const uint32_t words = (w0 >> 8) & 0xffu;
+                rep.hfiRxId = w0 & 0xffu;
+                for (unsigned k = 0; k < 4u; ++k) rep.hfiRxWords[k] = q1[(rr + k) % qSize];
+                storeHfi32(q1Hdr + 40u, (rr + (words ? ((words + 3u) & ~3u) : 4u)) % qSize);
+                if (rep.hfiRxId == 100u) {   // HFI_F2H_MSG_ERROR
+                    rep.hfiErrCode = rep.hfiRxWords[1];
+                    rep.hfiErrPayload[0] = rep.hfiRxWords[2];
+                    rep.hfiErrPayload[1] = rep.hfiRxWords[3];
+                    return -3;
+                }
+                // The answer names the command it belongs to in its second word (a6xx_hfi_wait_for_ack).
+                if (((rep.hfiRxWords[1] >> 20) & 0xfffu) == hfiSeq) return rep.hfiRxWords[2] == 0u ? 0 : -4;
+            }
+        }
+        return -5;
     }
 
     // a8xx_set_hwcg(gpu, true) for the x285 family (gmu_cgc_mode is 0 in its catalog entries). False when the
@@ -783,14 +863,17 @@ struct SurfaceGpuGmu {
         };
         bool votesOk = rep.faultCount == faultsBeforeTables && (rep.cmdDbFound & 0x1edu) == 0x1edu &&
                        gfx.count && sec.count && mx.count && cx.count;
-        votesOk = votesOk && arcVote(gfx, sec, 0u, rep.gxVote[0]) && arcVote(gfx, sec, arena.gpuLevel, rep.gxVote[1]) &&
-                  arcVote(cx, mx, 0u, rep.cxVote[0]) && arcVote(cx, mx, kGmuLevel, rep.cxVote[1]);
-        if (votesOk) {
-            rep.depVote[0] = 0xffffffffu;
-            rep.depVote[1] = (0x3fffu << 14) | (uint32_t(mx.index(arena.gpuLevel, true)) << 8) | 0xffu;
+        const uint32_t points = arena.points;
+        votesOk = votesOk && points && points <= SurfaceGmuArena::kMaxPoints && arena.start && arena.start <= points &&
+                  arcVote(gfx, sec, 0u, rep.gxVote[0]) && arcVote(cx, mx, 0u, rep.cxVote[0]) && arcVote(cx, mx, kGmuLevel, rep.cxVote[1]);
+        for (uint32_t n = 1; votesOk && n <= points; ++n) votesOk = arcVote(gfx, sec, arena.point[n - 1u].level, rep.gxVote[n]);
+        if (votesOk) rep.depVote[0] = 0xffffffffu;
+        for (uint32_t n = 1; votesOk && n <= points; ++n) {
+            const uint32_t level = arena.point[n - 1u].level;
+            rep.depVote[n] = (0x3fffu << 14) | (uint32_t(mx.index(level, true)) << 8) | 0xffu;
             if (gbx.count) {
-                const int bx = gbx.index(gfx.level[gfx.index(arena.gpuLevel, false)], true);
-                rep.depVote[1] = (rep.depVote[1] & ~(0x3fu << 20)) | (uint32_t(bx) << 20);
+                const int bx = gbx.index(gfx.level[gfx.index(level, false)], true);
+                rep.depVote[n] = (rep.depVote[n] & ~(0x3fu << 20)) | (uint32_t(bx) << 20);
             }
         }
         // Bus votes: SH0 (width 16), MC0 (width 4) and the fixed ACV, as the catalog lists them for this family.
@@ -812,89 +895,23 @@ struct SurfaceGpuGmu {
             const bool commit = i == 2u || ((rep.bcmWidthVcd[i] >> 16) & 0xffu) != ((rep.bcmWidthVcd[i + 1u] >> 16) & 0xffu);
             rep.bwVote[0][i] = YogaGpuBringup::bcmCmd(commit, false, 0u, 0u);
             if (commit) rep.ddrWait |= 1u << i;
-            if (i == 2u) {
-                rep.bwVote[1][i] = YogaGpuBringup::bcmCmd(commit, true, 0u, arena.gpuBwKbps >= kAcvPerfModeBw ? kAcvPerfMode : 0u);
-                continue;
+            for (uint32_t n = 1; n <= points; ++n) {
+                const uint32_t kbps = arena.point[n - 1u].kbps;
+                if (i == 2u) {
+                    rep.bwVote[n][i] = YogaGpuBringup::bcmCmd(commit, true, 0u, kbps >= kAcvPerfModeBw ? kAcvPerfMode : 0u);
+                    continue;
+                }
+                uint64_t peak = uint64_t(kbps) * (rep.bcmWidthVcd[i] & 0xffffu) / busWidth[i];
+                peak = peak * 1000u / rep.bcmUnit[i];
+                const uint32_t vote = peak < 1u ? 1u : (peak > 0x3fffu ? 0x3fffu : uint32_t(peak));
+                rep.bwVote[n][i] = YogaGpuBringup::bcmCmd(commit, true, vote, vote);
             }
-            uint64_t peak = uint64_t(arena.gpuBwKbps) * (rep.bcmWidthVcd[i] & 0xffffu) / busWidth[i];
-            peak = peak * 1000u / rep.bcmUnit[i];
-            const uint32_t vote = peak < 1u ? 1u : (peak > 0x3fffu ? 0x3fffu : uint32_t(peak));
-            rep.bwVote[1][i] = YogaGpuBringup::bcmCmd(commit, true, vote, vote);
         }
 
         // HFI over the two queues set up above: commands in queue 0, answers in queue 1. Nothing takes the GMU
         // interrupt here, so the answer is polled. The GMU clock may still be the crystal, so the waits are long.
-        auto loadHfi32 = [&](uint32_t off) -> uint32_t {
-            cleanVa(hfiVa + off, 4u);
-            return *reinterpret_cast<const volatile uint32_t *>(hfiVa + off);
-        };
-        auto storeHfi32 = [&](uint32_t off, uint32_t val) {
-            // Drop the cached line first: the GMU updates its own index in the same line through DMA.
-            cleanVa(hfiVa + off, 4u);
-            *reinterpret_cast<volatile uint32_t *>(hfiVa + off) = val;
-            cleanVa(hfiVa + off, 4u);
-        };
-        uint32_t hfiSeq = 0;
         auto hfiSend = [&](uint32_t msgId, const uint32_t *payload, uint32_t payloadDw) -> int32_t {
-            constexpr uint32_t q0Hdr = 24u, q1Hdr = 24u + 48u, q0Dat = 4096u, q1Dat = 8192u, qSize = 1024u;
-            uint32_t ridx = 0, widx = 0;
-            for (unsigned t = 0; t < 2000u; ++t) {
-                ridx = loadHfi32(q0Hdr + 40u);
-                widx = loadHfi32(q0Hdr + 44u);
-                if (ridx == widx) break;
-                delayUs(500u);
-            }
-            if (ridx != widx) return -1;
-            hfiSeq = (hfiSeq + 1u) & 0xfffu;
-            cleanVa(hfiVa + q0Dat, 4096u);
-            auto *q0 = reinterpret_cast<volatile uint32_t *>(hfiVa + q0Dat);
-            uint32_t idx = widx;
-            q0[idx] = (hfiSeq << 20) | ((1u + payloadDw) << 8) | (msgId & 0xffu);
-            idx = (idx + 1u) % qSize;
-            for (uint32_t i = 0; i < payloadDw; ++i) {
-                q0[idx] = payload[i];
-                idx = (idx + 1u) % qSize;
-            }
-            while (idx & 3u) {
-                q0[idx] = 0xfafafafau;
-                idx = (idx + 1u) % qSize;
-            }
-            cleanVa(hfiVa + q0Dat, 4096u);
-            storeHfi32(q0Hdr + 44u, idx);
-            writeGpu(kH2gIrqSet, 1u);
-            for (unsigned round = 0; round < 8u; ++round) {
-                uint32_t info = 0, rr = 0, rw = 0;
-                for (unsigned t = 0; t < 2000u; ++t) {
-                    info = readGpu(kG2hIrqInfo);
-                    rr = loadHfi32(q1Hdr + 40u);
-                    rw = loadHfi32(q1Hdr + 44u);
-                    if ((info & 1u) || rr != rw) break;
-                    delayUs(1000u);
-                }
-                if (!(info & 1u) && rr == rw) return -2;
-                if (info & 1u) writeGpu(kG2hIrqClr, 1u);
-                for (unsigned m = 0; m < 16u; ++m) {
-                    rr = loadHfi32(q1Hdr + 40u);
-                    rw = loadHfi32(q1Hdr + 44u);
-                    if (rr == rw) break;
-                    cleanVa(hfiVa + q1Dat, 4096u);
-                    auto *q1 = reinterpret_cast<const volatile uint32_t *>(hfiVa + q1Dat);
-                    const uint32_t w0 = q1[rr % qSize];
-                    const uint32_t words = (w0 >> 8) & 0xffu;
-                    rep.hfiRxId = w0 & 0xffu;
-                    for (unsigned k = 0; k < 4u; ++k) rep.hfiRxWords[k] = q1[(rr + k) % qSize];
-                    storeHfi32(q1Hdr + 40u, (rr + (words ? ((words + 3u) & ~3u) : 4u)) % qSize);
-                    if (rep.hfiRxId == 100u) {   // HFI_F2H_MSG_ERROR
-                        rep.hfiErrCode = rep.hfiRxWords[1];
-                        rep.hfiErrPayload[0] = rep.hfiRxWords[2];
-                        rep.hfiErrPayload[1] = rep.hfiRxWords[3];
-                        return -3;
-                    }
-                    // The answer names the command it belongs to in its second word (a6xx_hfi_wait_for_ack).
-                    if (((rep.hfiRxWords[1] >> 20) & 0xfffu) == hfiSeq) return rep.hfiRxWords[2] == 0u ? 0 : -4;
-                }
-            }
-            return -5;
+            return hfiMessage(hfiVa, msgId, payload, payloadDw, readGpu, writeGpu, cleanVa, delayUs, rep);
         };
         auto step = [&](unsigned bit, const char *failure, uint32_t msgId, const uint32_t *payload, uint32_t dw) {
             if ((rep.hfiLastErr = hfiSend(msgId, payload, dw)) != 0 || rep.faultCount != faultsBeforeTables) {
@@ -906,12 +923,19 @@ struct SurfaceGpuGmu {
         };
         // HFI_H2F_MSG_TABLE, type HFI_TABLE_GPU_PERF: {count, stride 3: vote, dependency vote, kHz} for the GPU,
         // then {count, stride 2: vote, kHz} for the GMU.
-        const uint32_t perf[16] = {0u, 1u, 2u, 3u, rep.gxVote[0], rep.depVote[0], 0u, rep.gxVote[1], rep.depVote[1],
-                                   arena.gpuFreqKhz, 2u, 2u, rep.cxVote[0], 0u, rep.cxVote[1], kGmuFreqKhz};
+        uint32_t perf[4u + 3u * (SurfaceGmuArena::kMaxPoints + 1u) + 6u] = {0u, 1u, points + 1u, 3u};
+        uint32_t perfWords = 4u;
+        for (uint32_t n = 0; n <= points; ++n) {
+            perf[perfWords++] = rep.gxVote[n];
+            perf[perfWords++] = rep.depVote[n];
+            perf[perfWords++] = n ? arena.point[n - 1u].khz : 0u;
+        }
+        const uint32_t own[6] = {2u, 2u, rep.cxVote[0], 0u, rep.cxVote[1], kGmuFreqKhz};
+        for (const uint32_t word : own) perf[perfWords++] = word;
         // a6xx_hfi_msg_bw_table without its header: 5 counts and masks, 6 + 2*6 CNOC words, 8 + 16*8 DDR words.
         // Boot 11 sent 158 words and the GMU answered error 3 (invalid parameter).
         uint32_t bw[159] = {};
-        bw[0] = 2u;              // bw_level_num
+        bw[0] = points + 1u;     // bw_level_num: one for each operating point
         bw[1] = 1u;              // cnoc_cmds_num
         bw[2] = 3u;              // ddr_cmds_num
         bw[3] = 1u;              // cnoc_wait_bitmask
@@ -921,12 +945,21 @@ struct SurfaceGpuGmu {
         bw[17] = YogaGpuBringup::bcmCmd(true, true, 0u, 1u);
         for (unsigned i = 0; i < 3u; ++i) {
             bw[23u + i] = rep.bcmAddr[i];
-            bw[31u + i] = rep.bwVote[0][i];
-            bw[39u + i] = rep.bwVote[1][i];
+            for (uint32_t n = 0; n <= points; ++n) bw[31u + 8u * n + i] = rep.bwVote[n][i];
+        }
+        // a6xx_hfi_enable_acd: the feature on (HFI_FEATURE_ACD 12), then its table without the header: version, the points that have a
+        // word (bit n for perf index n), stride, count, 32 words. Only if a point needs it; the caller has told the AOSS before.
+        const uint32_t acdOn[3] = {12u, 1u, 0u};
+        uint32_t acd[36] = {1u, 0u, 1u, 0u};
+        for (uint32_t n = 1; n <= points; ++n) {
+            if (!arena.point[n - 1u].acd) continue;
+            acd[1] |= 1u << n;
+            acd[4u + acd[3]++] = arena.point[n - 1u].acd;
         }
         const uint32_t zero[2] = {0u, 0u};
-        const uint32_t vote[3] = {1u, 1u, 1u};   // ack_type blocking, perf index 1, bus index 1
-        const bool started = step(0u, "hfi-perf-fail", 15u, perf, 16u) && step(1u, "hfi-bw-fail", 3u, bw, 159u) &&
+        const uint32_t vote[3] = {1u, arena.start, arena.start};   // ack_type blocking, perf index, bus index
+        const bool started = step(0u, "hfi-perf-fail", 15u, perf, perfWords) && step(1u, "hfi-bw-fail", 3u, bw, 159u) &&
+                             (!acd[3] || (step(5u, "hfi-acd-feature-fail", 11u, acdOn, 3u) && step(6u, "hfi-acd-fail", 7u, acd, 36u))) &&
                              step(2u, "hfi-cfw-fail", 14u, zero, 1u) && step(3u, "hfi-start-fail", 10u, nullptr, 0u) &&
                              step(4u, "hfi-vote-fail", 30u, vote, 3u);
         if (!started) {

@@ -1879,6 +1879,138 @@ void surfaceHangTest() {
     if (gSurfaceRestarts) runPublishedSelfTest(native_adreno_published_service());
 }
 
+// ---- the GPU's clock ----------------------------------------------------------------------------------------------------------------------
+// surface-gpu-opp: how far up the GPU table of glymur.dtsi the clock may go. 0: 310 MHz, 1: 410 MHz (every boot since 27), always. 2, 3, 4: from
+// 410 MHz up to 572, 760 or 915 MHz while there is work, back when there is none. The table wants the adaptive clock distribution (ACD) from
+// 572 MHz up, which stretches the clock when the supply dips under a load: Linux tells the always-on processor, then gives the GMU a word
+// for each point, and so does this. Without that answer the clock stays at 410 MHz (surface-gpu-acd=0 leaves ACD out on purpose, as boot 31).
+static const SurfaceGmuArena::Point kSurfacePoints[] = {
+    {410000u, 64u, 6074219u, 0u},               // LOW_SVS
+    {572000u, 128u, 12449219u, 0xe02d5ffdu},    // SVS
+    {760000u, 192u, 12449219u, 0xc0285ffdu},    // SVS_L1
+    {915000u, 256u, 16500000u, 0x882d5ffdu},    // NOM
+};
+extern "C" int surface_aoss_send(const char *text);     // SurfaceRails.cpp
+static struct {
+    uint32_t points, now, limit, votes, failed, hot, cooled, dropped, busy;
+    uint32_t khz[SurfaceGmuArena::kMaxPoints + 1u];
+    uint64_t spent[SurfaceGmuArena::kMaxPoints + 1u];   // ms at each point
+    volatile uint32_t *sensors;
+} gSurfaceClock;
+
+void surfaceChoosePoints(SurfaceGmuArena &arena) {
+    unsigned want = 1u, acd = 1u;
+    PE_parse_boot_argn("surface-gpu-opp", &want, sizeof(want));
+    PE_parse_boot_argn("surface-gpu-acd", &acd, sizeof(acd));
+    if (want > 4u) want = 1u;
+    int told = 0;
+    if (want > 1u && acd) {
+        told = surface_aoss_send("{class: gpu, res: acd, val: 1}");
+        if (told) want = 1u;
+    }
+    if (want) {
+        arena.points = want;
+        for (uint32_t n = 0; n < want; ++n) {
+            arena.point[n] = kSurfacePoints[n];
+            if (!acd) arena.point[n].acd = 0u;
+        }
+    }
+    gSurfaceClock.points = gSurfaceClock.limit = arena.points;
+    gSurfaceClock.now = arena.start;
+    for (uint32_t n = 0; n < arena.points; ++n) gSurfaceClock.khz[n + 1u] = arena.point[n].khz;
+    IOLog("Surface GPU clock: up to %u MHz in %u steps, ACD %s (%d)\n", arena.point[arena.points - 1u].khz / 1000u, arena.points,
+          want < 2u ? "not needed" : acd ? "on" : "left out", told);
+}
+
+// The hottest of the GPU's own sensors in tenths of a degree (tsens7, 1 to 9 in glymur.dtsi), 0 if none is valid.
+uint32_t surfaceGpuHeat() {
+    int32_t top = 0;
+    for (uint32_t n = 1; gSurfaceClock.sensors && n < 10u; ++n) {
+        uint32_t v = 0;
+        uint64_t esr = 0;
+        if (!yoga_safe_mmio_rd32(gSurfaceClock.sensors + (0xa0u + 4u * n) / 4u, &v, &esr)) { gSurfaceClock.sensors = nullptr; return 0; }
+        const int32_t t = static_cast<int32_t>(v << 20) >> 20;
+        if ((v >> 21 & 1u) && t > top && t < 1500) top = t;
+    }
+    return static_cast<uint32_t>(top);
+}
+
+bool surfaceVote(uint32_t point) {
+    const uint32_t vote[3] = {1u, point, point};
+    SurfaceGmuReport &rep = gSurfaceGmuRep;
+    const int32_t r = SurfaceGpuGmu::hfiMessage(
+        gGmuMisc.va + 0x8000u, 30u, vote, 3u, [](uint32_t dw) { return gpuRd(dw); }, [](uint32_t dw, uint32_t v) { gpuWr(dw, v); },
+        [](const void *va, size_t len) { cleanVa(va, len); }, [](unsigned us) { if (us >= 1000u) IOSleep(us / 1000u); else IODelay(us); }, rep);
+    ++gSurfaceClock.votes;
+    if (r) {
+        ++gSurfaceClock.failed;
+        IOLog("Surface GPU clock: %u MHz refused, %d (error %x)\n", gSurfaceClock.khz[point] / 1000u, r, rep.hfiErrCode);
+        return false;
+    }
+    gSurfaceClock.now = point;
+    return true;
+}
+
+// Busy time from the GMU's counter of 19.2 MHz ticks in which the core worked (a8xx_gpu_busy). Up at once, down one step after half a second
+// with little to do. Over 85 degrees one step less is allowed, every two seconds again; under 75 one more. A hang takes the top step away for
+// the rest of this boot, so a point that does not hold shows in the log and the desktop goes on.
+void surfaceClockThread(void *, wait_result_t) {
+    auto counter = []() {
+        uint32_t high = gpuRd(0x1fca1u), low = gpuRd(0x1fca0u);
+        const uint32_t again = gpuRd(0x1fca1u);
+        if (again != high) { high = again; low = gpuRd(0x1fca0u); }
+        return (uint64_t(high) << 32) | low;
+    };
+    auto ms = []() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000u; };
+    IOSleep(5000);
+    uint64_t busyAt = counter(), at = ms(), looked = at, idleSince = at;
+    uint32_t restarts = gSurfaceRestarts, ceiling = gSurfaceClock.points;
+    for (;;) {
+        IOSleep(50);
+        const uint64_t busyNow = counter(), now = ms(), passed = now - at;
+        if (!passed) continue;
+        const uint64_t share = (busyNow - busyAt) / (192u * passed);        // percent
+        gSurfaceClock.busy = share > 100u ? 100u : uint32_t(share);
+        gSurfaceClock.spent[gSurfaceClock.now] += passed;
+        busyAt = busyNow;
+        at = now;
+        if (restarts != gSurfaceRestarts) {
+            restarts = gSurfaceRestarts;
+            if (ceiling > 1u) --ceiling;
+            ++gSurfaceClock.dropped;
+            if (gSurfaceClock.limit > ceiling) gSurfaceClock.limit = ceiling;
+            IOLog("Surface GPU clock: the core hung at %u MHz, from now on %u MHz at most\n", gSurfaceClock.khz[gSurfaceClock.now] / 1000u,
+                  gSurfaceClock.khz[ceiling] / 1000u);
+        }
+        if (now - looked >= 2000u) {
+            looked = now;
+            const uint32_t heat = surfaceGpuHeat();
+            if (heat > gSurfaceClock.hot) gSurfaceClock.hot = heat;
+            if ((!heat || heat > 850u) && gSurfaceClock.limit > 1u) { gSurfaceClock.limit -= 1u; ++gSurfaceClock.cooled; }
+            else if (heat && heat < 750u && gSurfaceClock.limit < ceiling) gSurfaceClock.limit += 1u;
+        }
+        uint32_t want = gSurfaceClock.now;
+        if (share > 25u) idleSince = now;
+        if (share > 60u) want = gSurfaceClock.limit;
+        else if (want > 1u && now - idleSince >= 500u) { want -= 1u; idleSince = now; }
+        if (want > gSurfaceClock.limit) want = gSurfaceClock.limit;
+        if (want != gSurfaceClock.now && !surfaceVote(want)) break;
+    }
+    IOLog("Surface GPU clock: left at %u MHz\n", gSurfaceClock.khz[gSurfaceClock.now] / 1000u);
+    thread_terminate(current_thread());
+}
+
+void surfaceStartClock() {
+    if (gSurfaceClock.points < 2u) return;
+    IOMemoryMap *map = mapRange(0x0c233000u, 0x1000u, kIOMapInhibitCache, kIOMapReadOnly);
+    gSurfaceClock.sensors = map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
+    const uint32_t heat = surfaceGpuHeat();
+    IOLog("Surface GPU clock: its sensors say %u.%u C%s\n", heat / 10u, heat % 10u, heat ? "" : ": none valid, staying at the first step");
+    if (!heat) return;                                      // nothing would stop it from getting too hot
+    thread_t thread = nullptr;
+    if (kernel_thread_start(surfaceClockThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+
 bool surfaceLiveBringup() {
     native_adreno_vm_now_us = vmNowUs;
 
@@ -1910,21 +2042,7 @@ bool surfaceLiveBringup() {
     // Stage 2: GMU cold boot, HFI start and GX power-on, left running (SurfaceGpuGmu mode 4).
     surfaceStage(2u, "gmu");
     SurfaceGmuArena arena = {};
-    // surface-gpu-opp: the GPU's operating point, a row of the GPU table of glymur.dtsi (kHz, RPMh level, bus kB/s).
-    // 0 ran in every boot up to 26; 1 is the default since round 27 (boot 27: 3.7 frames a second against 2.8, the clock's
-    // ratio). The table marks only 0 and 1 "ACD is disabled"; 2 and 3 carry an ACD level there, and this port sends no ACD
-    // table and has no channel to the AOSS to switch ACD, so they are experiments (boot-menu.toml).
-    static const uint32_t kSurfaceOpp[4][3] = {
-        {310000u, 56u, 2136719u},    // LOW_SVS_D1
-        {410000u, 64u, 6074219u},    // LOW_SVS
-        {572000u, 128u, 12449219u},  // SVS
-        {760000u, 192u, 12449219u},  // SVS_L1
-    };
-    unsigned wantOpp = 1u;
-    PE_parse_boot_argn("surface-gpu-opp", &wantOpp, sizeof(wantOpp));
-    if (wantOpp > 3u) wantOpp = 1u;
-    arena.gpuFreqKhz = kSurfaceOpp[wantOpp][0]; arena.gpuLevel = kSurfaceOpp[wantOpp][1]; arena.gpuBwKbps = kSurfaceOpp[wantOpp][2];
-    IOLog("Surface GPU live opp: asked=%u kHz=%u level=%u bw_kBps=%u\n", wantOpp, arena.gpuFreqKhz, arena.gpuLevel, arena.gpuBwKbps);
+    surfaceChoosePoints(arena);
     arena.cb1TablesVa = gCb1Pt.va;
     arena.cb1TablesPa = gCb1Pt.pa;
     arena.cb1TablesBytes = gCb1Pt.bytes;
@@ -1991,8 +2109,10 @@ bool surfaceLiveBringup() {
     IOLog("Surface GPU live GMU: phase=%s step=%u faults=%u ver=%x init=%x/%u hfi=%x err=%d oob=%x pwr=%x gx=%u rbbm=%x slices=%x\n",
           rep.phase, rep.lastStep, rep.faultCount, rep.coreFwVer, rep.fwInitResult, rep.fwInitPolls, rep.hfiStepMask,
           rep.hfiLastErr, rep.oobG2h, rep.gxPwrStatus, unsigned(rep.gxOn), rep.rbbmStatus, rep.sliceMask);
-    IOLog("Surface GPU live votes: gx=%x/%x dep=%x cx=%x bw=%x/%x/%x\n", rep.gxVote[0], rep.gxVote[1], rep.depVote[1], rep.cxVote[1],
-          rep.bwVote[1][0], rep.bwVote[1][1], rep.bwVote[1][2]);
+    for (uint32_t n = 1; n <= arena.points; ++n) {
+        IOLog("Surface GPU live votes %u: gx=%x/%x dep=%x cx=%x bw=%x/%x/%x\n", n, rep.gxVote[0], rep.gxVote[n], rep.depVote[n], rep.cxVote[1],
+              rep.bwVote[n][0], rep.bwVote[n][1], rep.bwVote[n][2]);
+    }
     for (unsigned i = 0; i < rep.faultCount && i < 6u; ++i) {
         IOLog("Surface GPU live GMU FAULT[%u]: step=%u region=%u off=0x%x %s esr=0x%llx\n", i, unsigned(rep.faults[i].step),
               unsigned(rep.faults[i].region), rep.faults[i].off, rep.faults[i].isWrite ? "WR" : "RD",
@@ -2238,6 +2358,7 @@ bool surfaceLiveBringup() {
               unsigned(gMetalStatus), gMetalRegistered);
     }
     surfaceStage(14u, "done");
+    surfaceStartClock();
     return true;
 }
 
@@ -2266,6 +2387,12 @@ extern "C" void surface_vm_report(void) {
 }
 extern "C" void surface_gpu_live_report(void) {
     if (gSurface && __atomic_load_n(&gLiveActive, __ATOMIC_ACQUIRE)) yoga_gpu_live_status_report();
+    if (gSurfaceClock.points > 1u) {
+        const auto &c = gSurfaceClock;
+        IOLog("Surface GPU clock: now %u MHz, limit %u, busy %u%%, votes %u (%u refused), %u.%u C at most, held back %u times, hangs %u; s at 410/572/760/915: %llu/%llu/%llu/%llu\n",
+              c.khz[c.now] / 1000u, c.khz[c.limit] / 1000u, c.busy, c.votes, c.failed, c.hot / 10u, c.hot % 10u, c.cooled, c.dropped,
+              c.spent[1] / 1000u, c.spent[2] / 1000u, c.spent[3] / 1000u, c.spent[4] / 1000u);
+    }
 }
 
 // The Metal plugin's own account of the render server, as the framework driver keeps it: up to 48 text rows the plugin sends through

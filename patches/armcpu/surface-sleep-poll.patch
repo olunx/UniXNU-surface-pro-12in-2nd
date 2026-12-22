@@ -1,0 +1,27 @@
+diff --git a/ArmCpu.cpp b/ArmCpu.cpp
+index 48926dc..4c38a5d 100644
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -1202,7 +1202,8 @@ static void sleepBootWait (void)
+   armcpu_sleep_keep (saved, board != nullptr ? board->wake_spis : nullptr, board != nullptr ? board->wake_spi_count : 0, keep);
+   const uint64_t start = counter ();
+   const uint64_t wakeAt = armcpu_sleep_deadline (start, gSleepWakeAfterS, gCounterHz);
+-  if (!armcpu_sleep_armed (keep) && wakeAt == ARMCPU_SLEEP_NEVER) {
++  // Surface: a board with a tick looks at its wake sources itself (below), so it needs no interrupt and no deadline.
++  if (!armcpu_sleep_armed (keep) && wakeAt == ARMCPU_SLEEP_NEVER && (board == nullptr || board->tick == nullptr || board->tick_s == 0)) {
+     st.unarmed = st.unarmed + 1;
+     st.last_reason = ArmcpuWakeNone;
+     st.phase = 5;
+@@ -1240,6 +1241,12 @@ static void sleepBootWait (void)
+       if (event == ArmcpuTimerTick) {
+         board->tick ();
+         st.ticks = st.ticks + 1;
++        // Surface: the pins and the power key are read in the tick. 1023, no interrupt: has one of them asked for the wake?
++        if (board->should_wake != nullptr && board->should_wake (ARMCPU_SLEEP_SPURIOUS)) {
++          intid = ARMCPU_SLEEP_SPURIOUS;
++          reason = ArmcpuWakeSource;
++          break;
++        }
+       }
+       sleepArmTimer (event == ArmcpuTimerWake ? ARMCPU_SLEEP_NEVER : armcpu_sleep_next (wakeAt, tickAt));   // the line drops
+       sleepAcknowledge ();

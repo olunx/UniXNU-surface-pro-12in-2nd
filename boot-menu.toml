@@ -8,17 +8,17 @@
 
 timeout = 8
 
-# Branch "drivers", round 41 (2026-12-22). The main entry has what has shown on the device that it works: desktop, touchscreen, keyboard cover, battery,
+# Branch "drivers", rounds 41 to 43 (2026-12-22). The main entry has what has shown on the device that it works: desktop, touchscreen, keyboard cover, battery,
 # saved data; and, new, the touchpad as one of Apple's with scrolling and gestures, and the time of day from the firmware. What is new is
-# in entry 2 all at once, and by itself in the ones after it, so that one that stops the system says which it was. The entries after 9 have no
+# by itself in an entry of its own, so that one that stops the system says which it was. The entries after 9 have no
 # number key: up/down and Enter, or tools/make-surface-usb-disk.py --update-loader --entry ID.
 
-# The Wi-Fi radio's whole driver with en0 as a Wi-Fi interface: the Wi-Fi menu finds networks and joins them, a service in user space checks the password.
-# Bluetooth's radio started, the modem asked for its state.
+# SuperSpeed for the system disk: the lanes of its port with the supplies Windows turns on for them, one way round and then the other. Without a link
+# the disk starts on USB 2 as always, some five seconds later. The cable has to have the fast wires; a charging cable has none.
 [[variant]]
-id = "all"
-title = "2  Everything new: Wi-Fi, Bluetooth radio, 5G (look)"
-add = ["surface-on=wifi:4,bt,5g:2,probe,audio"]
+id = "usb3"
+title = "2  USB 3 for the system disk (T7)"
+add = ["surface-usb3=1"]
 
 # A data connection as an Ethernet interface. It uses the SIM's data plan. In the home network only; "modemroam" is for the others.
 [[variant]]
@@ -32,22 +32,24 @@ id = "mousepad"
 title = "4  Touchpad as a plain mouse (as before)"
 add = ["surface-trackpad=0"]
 
+# System sleep (SurfaceSleep.cpp): Apple menu, short press of the power key, or closing the cover. Woken by the power key, a touch or opening the
+# cover; after five minutes in any case, so that a wake source that does not work can be told from a wake that does not.
 [[variant]]
-id = "modemlook"
-title = "5  5G modem only: SIM and signal, no connection"
-add = ["surface-on=5g:2"]
+id = "sleep"
+title = "5  Sleep (wakes by itself after 5 minutes)"
+add = ["platform-sleep=1", "platform-sleep-wake-after=300"]
 
 [[variant]]
 id = "wifi"
 title = "6  Wi-Fi only"
 add = ["surface-on=wifi:4"]
 
-# 572 MHz. Boot 31 hung with it, but with the 14 GiB window, which fails by itself at times: to be tried with 6 GiB, now that the GPU
-# comes back after a hang (round 38's test).
+# The GPU's clock follows the work, 410 to 760 MHz, with the adaptive clock distribution Linux uses from 572 MHz up. Less when it gets hot; after a hang
+# one step less for the rest of the boot. Boot 31 hung at 572 MHz without that, and with the 14 GiB window.
 [[variant]]
-id = "opp572"
-title = "7  GPU at 572 MHz (experiment)"
-add = ["surface-gpu-opp=2"]
+id = "gpufast"
+title = "7  GPU up to 760 MHz"
+add = ["surface-gpu-opp=3"]
 
 # Bluetooth given to macOS as the serial device its own service opens (SurfaceInput.cpp). A first look: the log says which commands the service sends.
 [[variant]]
@@ -60,6 +62,28 @@ add = ["surface-on=bt:2"]
 id = "sound"
 title = "9  Audio processor (first look, no sound yet)"
 add = ["surface-on=audio:2"]
+
+[[variant]]
+id = "opp572"
+title = "-  GPU up to 572 MHz"
+add = ["surface-gpu-opp=2"]
+
+[[variant]]
+id = "opp915"
+title = "-  GPU up to 915 MHz (warmer)"
+add = ["surface-gpu-opp=4"]
+
+# The Wi-Fi radio's whole driver with en0 as a Wi-Fi interface: the Wi-Fi menu finds networks and joins them, a service in user space checks the password.
+# Bluetooth's radio started, the modem asked for its state.
+[[variant]]
+id = "all"
+title = "-  Everything new: Wi-Fi, Bluetooth radio, 5G (look)"
+add = ["surface-on=wifi:4,bt,5g:2,probe,audio"]
+
+[[variant]]
+id = "modemlook"
+title = "-  5G modem only: SIM and signal, no connection"
+add = ["surface-on=5g:2"]
 
 # Round 41. Every entry waits for the GPU before it shows a frame, against the flashing of the whole screen. nowait: as before, to compare.
 [[variant]]

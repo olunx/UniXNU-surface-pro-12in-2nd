@@ -305,10 +305,10 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
 
 say "Build the kernel"
 # The CPU driver's patches build on each other (the third changes lines of the first), so an already patched checkout from
-# an earlier run cannot be checked patch by patch: put its files back as the pinned revision has them, then apply all three.
+# an earlier run cannot be checked patch by patch: put its files back as the pinned revision has them, then apply all of them.
 armcpu="$UNIXNU_OUT_DIR/tree/drivers/ArmCpu"
 as_pinned "$armcpu"
-for patch in hamoa-12-cpu.patch surface-gicv4.patch surface-el2-secondary.patch; do
+for patch in hamoa-12-cpu.patch surface-gicv4.patch surface-el2-secondary.patch surface-sleep-poll.patch; do
     git -C "$armcpu" apply "$DEVICE/patches/armcpu/$patch"
 done
 (cd UniXNU && ./unixnu build kernel --skip-prelink)

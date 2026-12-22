@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// System sleep (boot argument platform-sleep=1). macOS puts its programs and drivers to sleep, the kernel turns five cores off and the CPU driver
+// lets the last one wait (ArmCpu's platform sleep, patches/xnu/surface-platform-sleep.patch). This file says what ends the wait, and puts the
+// panel's light out for its length: so a dark screen means that the machine really sleeps.
+// - The wait looks five times a second at the cover's magnet switch (pin 2, low when closed), the touchscreen's interrupt pin (43, low when it
+//   has something to say) and the power key (PMK8850, real-time status). No interrupt has to be set up for that. platform-sleep-wake-after=N
+//   ends it after N seconds in any case.
+// - Asleep is asked for from the Apple menu, by a short press of the power key, or by closing the cover.
+// The USB controllers, memory and the GPU stay powered, so nothing has to be started again; the disk driver's clock leaves the sleep out.
+// Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
+// tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/IOService.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+
+// ArmCpuSleep.h of the CPU driver, whose headers are not in reach here; sizes as its own test has them.
+struct armcpu_sleep_board {
+    void (*prepare)(void);
+    int (*should_wake)(uint32_t intid);
+    void (*restore)(void);
+    const uint32_t *wake_spis;
+    uint32_t wake_spi_count;
+    void (*tick)(void);
+    uint32_t tick_s;
+};
+struct armcpu_sleep_stats {
+    uint32_t phase, entries, spurious, last_intid, last_reason, cpu_off_failures;
+    uint64_t asleep_ticks;
+    uint32_t masked, ticks, unarmed;
+};
+static_assert(sizeof(armcpu_sleep_board) == 56 && sizeof(armcpu_sleep_stats) == 48, "not the CPU driver's layout");
+
+extern "C" {
+extern int armcpu_sleep_register(const struct armcpu_sleep_board *board);
+extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
+extern volatile int32_t armcpu_sleep_last_cpu_off_rc;
+extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
+extern volatile uint64_t surface_slept_ticks;               // YogaUsbTransport.cpp: left out of the disk driver's time
+void surface_sleep_probe(void);
+}
+
+namespace {
+constexpr uint64_t kPins = 0x0f100000, kArbiter = 0x0c400000, kArbiterMap = 0x0c403000, kArbiterOwner = 0x0c42a000, kArbiterRead = 0x0c4c0000;
+constexpr uint32_t kCover = 2, kLight = 18, kTouch = 43;
+constexpr uint32_t kPowerKey = 0x1310, kPressed = 1u << 7;  // chip 0, block 0x13, real-time status; its power key bit
+constexpr IOOptionBits kWakeEvent = 1;                      // kIOPMWakeEventSource (IOPMPrivate.h)
+enum Reason : uint32_t { Nothing, Cover, Touch, Key };
+const char *const kNames[] = {"nothing", "cover", "touch", "power key"};
+
+struct Page {
+    volatile uint32_t *at = nullptr;
+    bool open(uint64_t physical, uint32_t bytes)
+    {
+        IODeviceMemory *memory = IODeviceMemory::withRange(physical, bytes);
+        IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (memory) memory->release();
+        if (!map) return false;
+        at = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+        uint32_t v = 0;
+        uint64_t esr = 0;
+        if (yoga_safe_mmio_rd32(at, &v, &esr)) return true;
+        IOLog("Surface sleep: %llx does not answer (%llx)\n", physical, esr);
+        at = nullptr;
+        return false;
+    }
+    uint32_t read(uint32_t offset) const { return at[offset / 4]; }
+    void write(uint32_t offset, uint32_t v) const { at[offset / 4] = v; __asm__ volatile("dsb sy" ::: "memory"); }
+};
+Page gPins, gReads;
+uint32_t gKeyChannel;                                       // where the arbiter reads the power key's block, 0: not found
+volatile uint32_t gReason, gLast;                           // what asks for the wake; what ended the last sleep
+bool gCoverClosed, gTouchReady, gKeyUp, gLightOff;          // as the wait began, or since
+uint32_t gLightWas;
+uint64_t gBegan;
+volatile uint32_t gSleeping, gSleeps;
+uint64_t gWoke;                                             // ms
+
+uint64_t ticks() { uint64_t t = 0; __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(t)); return t; }
+uint64_t rate() { uint64_t hz = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz)); return hz; }
+uint64_t milliseconds() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000; }
+bool high(uint32_t pin) { return gPins.read(pin * 0x1000 + 4) & 1; }
+
+// One byte of the power chip through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
+int powerKey()
+{
+    if (!gKeyChannel) return -1;
+    const uint32_t at = gKeyChannel;
+    gReads.write(at, 1u << 27 | (kPowerKey & 0xff) << 4);   // read a byte, long address
+    const uint64_t end = ticks() + rate() / 1000;
+    for (;;) {
+        const uint32_t status = gReads.read(at + 8);
+        if (status & 0x7e) return -1;
+        if (status & 1) return (gReads.read(at + 0x18) & kPressed) ? 1 : 0;
+        if (ticks() > end) return -1;
+    }
+}
+
+// The arbiter's table says which of its channels goes to which block of which chip; the one that belongs to this side comes first.
+bool findKey()
+{
+    Page core, map, owner;
+    if (!core.open(kArbiter, 0x1000) || !map.open(kArbiterMap, 0x8000) || !owner.open(kArbiterOwner, 0x8000) || !gReads.open(kArbiterRead, 0x40000)) return false;
+    const uint32_t version = core.read(0), count = core.read(4) & 0x1fff;
+    int found = -1;
+    for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
+        const uint32_t entry = map.read(4 * n);
+        if (!entry || (entry & 0x1fff) != kPowerKey >> 8) continue;
+        const bool ours = !(owner.read(4 * n) & 7);
+        if (found < 0 || ours) found = static_cast<int>(n);
+        if (ours) break;
+    }
+    if (version >> 28 == 8 && found > 0) gKeyChannel = 0x20u * static_cast<uint32_t>(found);
+    const int now = powerKey();
+    IOLog("Surface sleep: power chip arbiter %x, %u channels, the key's is %d, key now %d\n", version, count, found, now);
+    if (now < 0) gKeyChannel = 0;
+    return gKeyChannel != 0;
+}
+
+// ---- called by the CPU driver on the one core that is left, with interrupts masked ----------------------------------------------------------
+void look()
+{
+    if (gReason) return;
+    const bool closed = !high(kCover), quiet = high(kTouch);
+    if (closed) gCoverClosed = true;
+    else if (gCoverClosed) gReason = Cover;
+    if (quiet) gTouchReady = true;
+    else if (gTouchReady && !closed) gReason = Touch;       // not through a closed cover
+    const int key = powerKey();
+    if (!key) gKeyUp = true;
+    else if (key > 0 && gKeyUp) gReason = Key;
+}
+void prepare()
+{
+    gReason = Nothing;
+    gCoverClosed = !high(kCover);
+    gTouchReady = high(kTouch);
+    gKeyUp = powerKey() == 0;
+    gBegan = ticks();
+    // Panel light: only if the pin is what the device tree says, an output that is high.
+    gLightWas = gPins.read(kLight * 0x1000 + 4);
+    unsigned light = 1;
+    PE_parse_boot_argn("surface-sleep-light", &light, sizeof(light));
+    gLightOff = light && (gPins.read(kLight * 0x1000) & 0x23c) == 0x200 && (gLightWas & 2);
+    if (gLightOff) gPins.write(kLight * 0x1000 + 4, gLightWas & ~2u);
+}
+int shouldWake(uint32_t) { return gReason != Nothing; }
+void restore()
+{
+    if (gLightOff) gPins.write(kLight * 0x1000 + 4, gLightWas | 2u);
+    gLast = gReason;
+    surface_slept_ticks = surface_slept_ticks + (ticks() - gBegan);
+    gSleeps = gSleeps + 1;
+}
+// Once a second for 0.9 seconds: a look, then the core waits for its own timer, five times. The CPU driver sets that timer again afterwards.
+void tick()
+{
+    const uint64_t step = rate() * 180 / 1000;
+    for (unsigned n = 0; n < 5; ++n) {
+        look();
+        if (gReason) return;
+        const uint64_t until = ticks() + step, on = 1;
+        __asm__ volatile("msr cntv_cval_el0, %0\n msr cntv_ctl_el0, %1\n isb" :: "r"(until), "r"(on) : "memory");
+        while (ticks() < until) __asm__ volatile("dsb sy\n wfi\n isb" ::: "memory");
+    }
+}
+const armcpu_sleep_board kBoard = {prepare, shouldWake, restore, nullptr, 0, tick, 1};
+
+// ---- macOS's side ---------------------------------------------------------------------------------------------------------------------------
+IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_size_t)
+{
+    IOPMrootDomain *root = IOService::getPMRootDomain();
+    static uint32_t before;
+    switch (message) {
+    case kIOMessageSystemWillSleep:
+        gSleeping = 1;
+        before = gSleeps;
+        gLast = Nothing;
+        IOLog("Surface sleep: going to sleep, cover %s, touch pin %s\n", high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
+        break;
+    case kIOMessageSystemWillPowerOn:
+        if (root && gLast) root->claimSystemWakeEvent(root, kWakeEvent, kNames[gLast]);
+        break;
+    case kIOMessageSystemWillNotSleep:
+    case kIOMessageSystemHasPoweredOn: {
+        const volatile struct armcpu_sleep_stats &s = ::armcpu_sleep_stats;
+        gSleeping = 0;
+        gWoke = milliseconds();
+        const uint64_t hz = rate();
+        IOLog("Surface sleep: %s by %s%s after %llu s; phase %u, reason %u, looks %u, cores that would not go off %u (%d), light %u\n",
+              gSleeps == before ? "did not get to sleep, stopped" : "woken", kNames[gLast & 3], s.last_reason == 2 ? " (time limit)" : "", s.asleep_ticks / hz, s.phase,
+              s.last_reason, s.ticks, s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, unsigned(gLightOff));
+        if (root && message == kIOMessageSystemHasPoweredOn) root->requestUserActive(root, "surface wake");
+        break;
+    }
+    default:
+        break;
+    }
+    return kIOReturnSuccess;
+}
+
+void sleepNow(const char *why)
+{
+    IOPMrootDomain *root = IOService::getPMRootDomain();
+    if (!root || gSleeping || milliseconds() - gWoke < 5000) return;
+    IOLog("Surface sleep: asked for by the %s\n", why);
+    const IOReturn r = root->sleepSystem();
+    if (r) IOLog("Surface sleep: refused (%x)\n", r);
+}
+
+void body(void *, wait_result_t)
+{
+    int r = -1;
+    for (unsigned n = 0; n < 240 && r; ++n) {               // the CPU driver may not have started yet
+        r = armcpu_sleep_register(&kBoard);
+        if (r) IOSleep(250);
+    }
+    IONotifier *notifier = nullptr;
+    for (unsigned n = 0; n < 240 && !r && !notifier; ++n) {
+        if (IOService::getPMRootDomain()) notifier = registerSleepWakeInterest(sleepWake, nullptr, nullptr);
+        if (!notifier) IOSleep(250);
+    }
+    IOLog("Surface sleep: CPU driver %d, notifications %u, cover %s, touch pin %s\n", r, unsigned(notifier != nullptr), high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
+    if (r || !notifier) thread_terminate(current_thread());
+    IOSleep(60000);                                         // not while the desktop is still coming up
+    bool wasDown = true, wasClosed = true, armed = false;
+    uint64_t down = 0, closed = 0;
+    for (;;) {
+        IOSleep(100);
+        const uint64_t now = milliseconds();
+        if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; continue; }
+        const int key = powerKey();
+        if (key > 0 && !wasDown) down = now;
+        if (!key && wasDown && down && now - down < 1500) sleepNow("power key");
+        if (!key) down = 0;
+        if (key >= 0) wasDown = key > 0;
+        const bool shut = !high(kCover);                    // closed for two seconds, having been open
+        if (!shut) armed = true;
+        if (shut && !wasClosed) closed = now;
+        wasClosed = shut;
+        if (shut && armed && now - closed > 2000) {
+            armed = false;
+            sleepNow("cover");
+        }
+    }
+}
+}  // namespace
+
+extern "C" void surface_sleep_probe(void)
+{
+    unsigned wanted = 0;
+    if (!PE_parse_boot_argn("platform-sleep", &wanted, sizeof(wanted)) || wanted != 1) return;
+    if (!gPins.open(kPins, 0x2c000)) return;
+    (void)findKey();
+    thread_t thread = nullptr;
+    if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}

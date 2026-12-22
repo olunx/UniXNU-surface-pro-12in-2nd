@@ -128,10 +128,14 @@ extern "C" void xhci_delay_us(uint64_t us)
     if (us) IODelay(static_cast<unsigned>(us));
 }
 
+// What the machine slept (SurfaceSleep.cpp): the disk's deadlines do not run on meanwhile.
+extern "C" volatile uint64_t surface_slept_ticks;
+volatile uint64_t surface_slept_ticks;
 extern "C" uint64_t xhci_now_us(void)
 {
     uint64_t ticks;
     asm volatile("mrs %0, cntvct_el0" : "=r"(ticks));
+    ticks -= surface_slept_ticks;
     // Hamoa's 19.2 MHz architectural counter, independent of the CPU clock.
     return (ticks / 96) * 5 + (ticks % 96) * 5 / 96;
 }

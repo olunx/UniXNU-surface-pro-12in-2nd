@@ -4,9 +4,10 @@
 //
 // Addresses, clocks, resets and power domains: Linux glymur.dtsi (usb_0_qmpphy, usb_1_qmpphy), gcc-glymur.c, tcsrcc-glymur.c. The order
 // of the steps: qmp_combo_com_init and qmp_combo_usb_power_on of phy-qcom-qmp-combo.c in its USB3-only mode, and
-// dwc3_qcom_select_utmi_clk of dwc3-qcom.c. Register values: SurfaceUsb3Tables.h, generated from the same driver. The supplies the
-// PHY needs are not touched: the firmware leaves them as it used them, and there is no regulator interface here to ask.
+// dwc3_qcom_select_utmi_clk of dwc3-qcom.c. Register values: SurfaceUsb3Tables.h, generated from the same driver. The supplies are those
+// the machine's own power table (ACPI PEP0, URS0.USB0 and URS1.USB1 in D0) asks for, at its voltages.
 #include "SurfaceUsb3.h"
+#include "SurfaceRails.h"
 #include "SurfaceUsb3Tables.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -162,9 +163,21 @@ extern "C" void surface_usb3_stop(unsigned index)
     phy.change(kUsb3BlockUsb3Pcs + kPcsPower, 1u, 0);
 }
 
+// Boot 35 left them as the firmware had them, and the lanes started but saw no device. The bias of the lane drivers (L2F) is among them.
+static void powerUp(unsigned index)
+{
+    static bool asked[kPortCount];
+    if (asked[index]) return;
+    asked[index] = true;
+    const int bias = surface_rail_on("L2F_E0", 936), pll = surface_rail_on("L4H_E0", 1200);
+    const int lanes = index ? surface_rail_on("L1H_E0", 936) : surface_rail_on("L3F_E0", 912), reference = surface_rail_on("C6A_E0", 0);
+    IOLog("Surface USB3: port %u supplies: bias=%d pll=%d lanes=%d reference clock=%d\n", index, bias, pll, lanes, reference);
+}
+
 extern "C" int surface_usb3_start(unsigned index, unsigned reversed)
 {
     if (!openPort(index)) return 1;
+    powerUp(index);
     const Port &p = kPorts[index];
     const Window &phy = gPhy[index];
     clockFromUtmi(index, true);
