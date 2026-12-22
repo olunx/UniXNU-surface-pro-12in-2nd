@@ -1,0 +1,241 @@
+# 在 Surface Pro 12 寸（二代）上运行 macOS
+
+[English](README.md) | **简体中文**
+
+把 macOS 27.3（`26C5035r`）移植到 **Microsoft Surface Pro 12 寸二代**（型号 2150，5G 商用版，Snapdragon X2 Plus `X2P-42-100`，代号 Kalambo）的实验项目，基于 [UniXNU](https://github.com/UniXNU/UniXNU)。系统直接跑在这台机器上：原厂 Surface UEFI 从外置 USB 硬盘启动 UniXNU 引导程序，再由它启动苹果开源的 XNU 内核。不是虚拟机，也不是远程桌面。
+
+**当前进度（2026-12-22）。** 约 55 秒进入 macOS 桌面，显卡加速、键盘盖、触控板、触摸屏、电量显示和 5G 上网可用。Wi‑Fi、蓝牙、声音、睡眠还不能用，Safari 还打不开网页。**现在不能日常使用，也不是安装器。**
+
+| | |
+| --- | --- |
+| 最近一次上机验证的构建 | `555d2d6`（`drivers` 分支） |
+| 最新代码 | `drivers` 分支；比上面那个构建多出来的内容，下表用 🧪 标出 |
+| 验证过的机器 | 一台：机主自己的 2150，16 GB / 512 GB，固件 10.5150.155 |
+| 内置硬盘 | 不使用、不写入，Windows 保持原样 |
+
+下面每一条状态都来自机主在这一台机器上的实际启动。每条结论的记录在 [porting.toml](porting.toml)。
+
+## 目录
+
+- [驱动适配状态](#驱动适配状态)：[第一层 基本走通](#第一层基本走通)、[第二层 性能优化](#第二层性能优化)
+- [硬件](#硬件)
+- [启动过程](#启动过程)
+- [构建和运行](#构建和运行)
+- [启动菜单](#启动菜单)
+- [已知问题](#已知问题)
+- [接下来做什么](#接下来做什么)
+- [仓库结构](#仓库结构)
+- [仓库里没有什么](#仓库里没有什么)
+- [风险](#风险)
+- [致谢与许可](#致谢与许可)
+
+## 驱动适配状态
+
+| 标记 | 含义 |
+| :-: | --- |
+| ✅ | 可用，已在机器上看到 |
+| 🟡 | 部分可用 |
+| 🧪 | 已写好并通过模拟测试，还没上机 |
+| ❌ | 还不能用 |
+| ⬜ | 还没开始 |
+| ⏸ | 试过，暂时放下 |
+
+### 第一层：基本走通
+
+硬件在 macOS 下能不能完成它最基本的功能。
+
+| 子系统 | 硬件 | 状态 | 机器上看到的结果 |
+| --- | --- | :-: | --- |
+| 引导链 | 原厂 Surface UEFI，关闭 Secure Boot | ✅ | UniXNU 菜单、DarwinBoot、XNU。固件在 EL2 交接，内核运行在 EL1 |
+| 处理器 | 6 个 Oryon 核心 | ✅ | 六核全部运行。中断控制器（GICv3/v4）和定时器正常 |
+| 内存 | 16 GB LPDDR5X | 🟡 | macOS 使用 16 GiB 里的一段 6 GiB |
+| 屏幕 | 12 寸 2196×1464 | ✅ | 通过固件的帧缓冲出图；可在系统设置里选放大的分辨率 |
+| 亮度 | 背光 | ⬜ | |
+| 显卡 | Adreno X2-45 | ✅ | 桌面有 Metal 加速；显卡卡死后 3 秒内自动重启 |
+| 系统盘 | 外置 USB 硬盘（三星 T7） | ✅ | 系统和数据卷都在盘上，设置和文件重启后还在。只有 USB 2 速度 |
+| 内置硬盘 | 512 GB UFS | 🟡 | 只读测试通过（识别 511 GB，约 1.97 GB/s）。没有用来装系统 |
+| USB | USB-C 接口 | 🟡 | USB 2：硬盘、鼠标、扩展坞可用。USB 3 一直连不上 ⏸ |
+| 键盘盖 | Surface 键盘（经 SAM） | ✅ | 打字、启动菜单按键 |
+| 触控板 | 键盘盖触控板 | ✅ | 移动、轻点、重按、按住拖动、两指滚动；系统设置里出现“触控板”页 |
+| 触摸屏 | I2C-HID | 🟡 | 单指，当指针用。没有多点触控 |
+| 电池 | 经 SAM | ✅ | 菜单栏显示电量和充电状态 |
+| 关机、重启 | | ✅ | 从苹果菜单操作 |
+| 睡眠 | | ❌ | 内核拒绝进入睡眠；修复在最新代码里 🧪 |
+| 时钟 | 固件时钟 | ✅ | 开机后时间正确；时区手动选一次 |
+| 登录 | | ✅ | 用构建时生成的账户自动登录 |
+| 5G | Snapdragon X65，PCIe（MHI、MBIM） | ✅ | 注册、拨号，macOS 把它当网卡使用。只有选了 5G 启动项才打开；漫游时不连接，除非机主自己打开 |
+| 5G 菜单栏小工具 | `package/cell-menu` | 🟡 | 能显示状态、信号和流量。开关切换（需管理员密码）还没确认 🧪 |
+| Wi‑Fi | FastConnect 7800 | ❌ | 网卡固件运行，驱动能扫到网络；macOS 连不上 |
+| 蓝牙 | FastConnect 7800 | ❌ | 芯片固件运行；系统的蓝牙服务不去打开它 |
+| 声音 | 音频处理器、扬声器功放 | ❌ | 音频处理器还没启动起来；下一步在最新代码里 🧪 |
+| Safari | | ❌ | 能启动；每个网页进程都被系统库里的一条检查中止 |
+| 外接显示器 | USB-C DisplayPort | ⬜ | |
+| 摄像头 | | ⬜ | 暂不计划 |
+
+### 第二层：性能优化
+
+第一层已经走通的部分，在速度、发热、续航和细节上做得怎么样。
+
+| 项目 | 状态 | 现状 |
+| --- | :-: | --- |
+| 显卡从开机就启动 | ✅ | 约 55 秒进桌面（原来约 86 秒），不再弹“WindowServer 意外退出”。从最新代码起成为默认 🧪 |
+| 显卡频率 | 🟡 | 默认 410 MHz。按负载在 410–760 MHz 之间变频已通过测试（启动项 7：无卡死，最高 70 °C），还不是默认 |
+| 显卡卡死恢复 | ✅ | 3 秒内重启显卡，桌面保留 |
+| 多窗口时整屏闪烁 | ✅ | 已消除 |
+| 放大（HiDPI）分辨率 | ✅ | 可选。重启后是否保持，还没确认 |
+| 菜单栏高度 | 🧪 | 已按这块屏幕调整，还没有反馈 |
+| 处理器频率 | 🟡 | 核心运行在固件留下的 3.9 GHz，没有调频 |
+| 处理器空闲省电 | ⬜ | 六个核心一直满频：发热和耗电的主要原因 |
+| 6 GiB 以上内存 | ❌ | 试过 14 GiB，不稳定 |
+| 系统盘速度 | ❌ | USB 2 约 18 MB/s，开机慢就是因为它。USB 3 ⏸；计划把系统搬到内置硬盘 |
+| 5G 后台流量 | ✅ | 网卡标记为按流量计费，系统后台流量降到原来的一小部分 |
+| 触摸屏多点触控 | ⬜ | |
+| 睡眠功耗 | ⬜ | 等睡眠能用之后 |
+
+## 硬件
+
+| 部件 | Surface Pro 12 寸二代（2150） |
+| --- | --- |
+| 芯片 | Snapdragon X2 Plus `X2P-42-100`（Kalambo）：Glymur 平台，只启用 CPU 簇 1，6 个 Oryon 核心 |
+| 内存 | 16 GiB LPDDR5X |
+| 存储 | 512 GB UFS |
+| 显卡 | Adreno X2-45 |
+| Wi‑Fi / 蓝牙 | FastConnect 7800，PCI `17cb:1107` |
+| 基带 | Snapdragon X65，PCIe，PCI `17cb:0308` |
+| 屏幕 | 12 寸 2196×1464，经原厂 UEFI GOP |
+| 键盘、触控板、电池 | Surface Aggregator Module（SAM） |
+| 固件 | 原厂 Surface UEFI 10.5150.155（2026-11-05） |
+
+数值来自机主这台机器的 ACPI 表和 Windows 下的硬件清单，与主线 Linux 的 `glymur.dtsi`、`kalambo.dtsi` 一致。本项目开始时，没有查到其他 X2 系列机器的移植。
+
+## 启动过程
+
+```
+Surface UEFI（关闭 Secure Boot） →  UniXNU.efi（菜单） →  DarwinBoot.efi  →  XNU 内核  →  macOS 27.3
+```
+
+所有东西都在一块外置 USB 硬盘上，由 `tools/make-surface-usb-disk.py` 划分：
+
+| 分区 | 内容 |
+| --- | --- |
+| 1 | EFI 系统分区：引导程序、内核、启动菜单 |
+| 2 | macOS 系统镜像，按扇区号读取 |
+| 3、4 | 启动日志（最近 64 次）和无线固件 |
+| 5 | macOS 数据卷 |
+
+更新引导和内核（`--update-loader`）不动第 2 到第 5 分区，已装的系统、保存的数据和日志都保留。
+
+## 构建和运行
+
+需要一台装了 Xcode 的 Mac、一块会被清空的外置 USB 硬盘，以及已关闭 Secure Boot、并保存好 BitLocker 恢复密钥的 Surface。仓库不提供任何预编译产物：构建时从你 Mac 上的苹果官方恢复镜像里取 macOS 系统镜像。
+
+```sh
+mkdir -p ~/surface-macos-build && cd ~/surface-macos-build
+git clone https://github.com/olunx/UniXNU-surface-pro-12in-2nd
+UniXNU-surface-pro-12in-2nd/tools/build-local.sh --check           # 只检查缺什么，不改任何东西
+UniXNU-surface-pro-12in-2nd/tools/build-local.sh --install-tools   # 安装 Homebrew 包和 Rust 工具链
+UniXNU-surface-pro-12in-2nd/tools/build-local.sh                   # 构建
+```
+
+构建结束时会打印 `device repository : <提交号>`，以及把结果写入硬盘的命令。
+
+```sh
+# 第一次：硬盘会被清空。--list 可以列出外置硬盘。
+sudo python3 UniXNU-surface-pro-12in-2nd/tools/make-surface-usb-disk.py \
+    --ipsw UniversalMac_27.3_26C5035r_Restore.ipsw --bundle bundles/surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
+
+# 以后每次构建完：只换引导和内核，数据和日志保留。
+sudo python3 UniXNU-surface-pro-12in-2nd/tools/make-surface-usb-disk.py \
+    --update-loader --bundle bundles/surface-pro-12in-2nd-usb-root-esp.zip
+
+# 把盘上所有启动的日志导出成一个 zip。
+sudo python3 UniXNU-surface-pro-12in-2nd/tools/make-surface-usb-disk.py --dump-log surface-logs.zip
+```
+
+`--new-data` 会重置数据卷，里面保存的东西全部丢失。更新时不要加。
+
+不需要设备就能跑的检查：
+
+```sh
+python3 tests/boot-args.py
+python3 tests/kernel-patches.py <UniXNU 目录> <XNU 目录>
+python3 <UniXNU 目录>/scripts/porting-record.py check --device .
+```
+
+## 启动菜单
+
+按数字键直接启动对应的项；不按键启动第一项。
+
+| 按键 | 启动项 |
+| :-: | --- |
+| 不按 | 主启动项：所有已验证可用的功能 |
+| 2 | 显卡在开机一分钟后才启动（旧方式） |
+| 3 | Wi‑Fi、5G、蓝牙、声音一起（**会用 SIM 卡流量**） |
+| 4 | 触控板当普通鼠标 |
+| 5 | 睡眠测试（5 分钟后自己唤醒） |
+| 6 | 只开 Wi‑Fi |
+| 7 | 显卡最高 760 MHz |
+| 8 | 蓝牙 |
+| 9 | 音频处理器 |
+
+其余没有按键的启动项（其他显卡频率、14 GiB 内存、内置硬盘只读测试、单独关掉某个驱动）见 [boot-menu.toml](boot-menu.toml)。每个新驱动都有自己的开关，写成 `surface-<名字>=N` 或列表 `surface-on=wifi:4,bt:2`，某一项出问题时不用重新构建就能关掉。
+
+## 已知问题
+
+- 开机慢，因为系统盘只有 USB 2 速度。
+- 机身发热、耗电快：处理器核心不降频、不休眠。
+- Safari 打不开网页。
+- 定位服务每次开机会异常退出一次。
+- 屏幕顶边偶尔有一条花纹。
+- 5G：macOS 会在后台下载。不用时关掉移动数据，或者关机。
+
+## 接下来做什么
+
+1. 睡眠；查清 Safari 网页进程被中止的原因。
+2. 声音、Wi‑Fi、蓝牙。
+3. 把系统装进内置硬盘，解决速度问题。这一步会清空 Windows，要等机主做好备份并明确同意。
+4. 处理器空闲省电、亮度、多点触控、更多内存、外接显示器。
+
+## 仓库结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `board.toml`、`boot-menu.toml` | 机型信息、默认启动参数、启动菜单 |
+| `dts/`、`configs/` | 设备树和构建配置 |
+| `package/yoga-usb/` | 驱动：`Surface*.cpp` 和 `surface_*.c` 是本机的；`Yoga*` 文件来自 X1E 基线 |
+| `package/snap-i2c/`、`snap-touchpad/`、`wcn/`、`qbt/`、`yoga-cdc/` | 触摸屏、触控板、无线固件加载、蓝牙传输、USB 控制台 |
+| `package/cell-menu/` | 5G 菜单栏小工具（Swift） |
+| `patches/` | 对 XNU、ArmCpu、显卡驱动和 Mesa 的修改 |
+| `tools/` | 构建、制盘、日志工具 |
+| `tests/` | 驱动的模拟测试，以及对启动参数和补丁的检查 |
+| `porting.toml` | 每一轮修改、每一次启动的记录 |
+| `AGENTS.md` | 本仓库的工作约定 |
+
+## 仓库里没有什么
+
+- 没有 macOS 镜像、苹果的二进制文件或预编译内核。构建时读取你自己 Mac 上的苹果恢复镜像。
+- 没有厂商固件。Wi‑Fi 和蓝牙固件在构建时从 linux-firmware 下载，按 SHA-256 核对。音频固件只存在于每台机器自己的 Windows 驱动包里，从你自己导出的驱动中读取。
+- 没有密钥、设备标识和原始日志。
+
+构建出来的包里有你建的账户，还有不能转发的固件，只能自己留着。
+
+## 风险
+
+- 这是针对一台机器的研究性移植，可能卡死、重启、发烫，也可能丢失数据卷里的数据。
+- 不要在其他型号上运行。这里的寄存器地址和供电设置只属于这块主板。
+- 关闭 Secure Boot 后，Windows 会要求输入 BitLocker 恢复密钥。先把密钥保存好。
+- 目前没有任何代码写入内置硬盘。计划中的“装进内置硬盘”会清空 Windows。
+- 5G 上网按你的套餐计费，漫游更贵。
+- 改动启动方式之前，先向微软确认保修。
+- 苹果的软件许可只允许在 Apple 品牌的硬件上安装 macOS。请自行确认适用于你的条款；这不是法律意见。
+
+## 致谢与许可
+
+- [UniXNU](https://github.com/UniXNU/UniXNU)：引导程序、引导链和本移植所依赖的框架。
+- [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)：本仓库从它的 `2ad5ffd` 派生。X1E 基线（引导链、补丁、驱动源码、CI）是该项目的成果；沿用下来的文件保留 `yoga` 前缀。
+- UniXNU-sheng（一加平板的移植）：Wi‑Fi、蓝牙、睡眠的参考。
+- 主线 Linux（`glymur.dtsi`、`kalambo.dtsi`，Surface Aggregator、Adreno、MHI、ath12k 驱动）和 Omarchy 为这台机器写的设备树：硬件描述的来源。
+- Mesa（Turnip）：显卡的用户态驱动。
+- [Snapintosh](https://github.com/Snapintosh)：X2 显卡部分的对照参考。
+
+各文件带有自己的许可声明，继承来的软件包保留各自的 `LICENSE` 文件。本项目是独立项目，与 Apple、Microsoft、Qualcomm 没有任何关联。所有内容按现状提供，不作任何保证。

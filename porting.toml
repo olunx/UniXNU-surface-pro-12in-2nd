@@ -4,7 +4,7 @@ schema_version = 1
 name = "surface-pro-12in-2nd"
 soc = "X2P-42-100"
 os_profile = "macos-27.3-26C5035r"
-summary = "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (X2P-42-100, Kalambo): Stage 1 macOS 27.3 bring-up repository via the stock ARM64 UEFI, derived from the ccmd16 UniXNU-yoga-slim7x baseline. Hardware: NOT RUN."
+summary = "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (X2P-42-100, Kalambo): macOS 27.3 bring-up repository via the stock ARM64 UEFI, derived from the ccmd16 UniXNU-yoga-slim7x baseline. Hardware, last build run on the device 555d2d6 (2026-12-22): boots from an external USB disk to the desktop with GPU acceleration, keyboard cover, touchpad, touchscreen, battery gauge and 5G data; Wi-Fi, Bluetooth, audio, sleep and Safari pages do not work. The per-subsystem table is in README.md (README.zh-CN.md in Chinese)."
 
 # Every area is "planned". First hardware boot on 2026-12-20: the loader ran, the kernel was not seen to start.
 
