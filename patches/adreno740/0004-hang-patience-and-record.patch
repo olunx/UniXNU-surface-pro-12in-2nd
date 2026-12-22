@@ -1,0 +1,140 @@
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index 04e3322..ee0f0c4 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -1522,6 +1522,54 @@ IOReturn NativeAdrenoSubmit::finishRetireCompleted(const RetireBatch &batch)
+     }
+     return result;
+ }
++/* Surface Pro 12-inch 2nd Edition: how many hang checks (500 ms apart) in a row must see nothing move before it is a hang. 1 is the
++ * framework's rule, which ends a job that runs one shader for over half a second; a job with all its commands read has no other way
++ * to show progress. */
++extern "C" {volatile uint32_t native_adreno_hang_checks=1;}
++/* What the hung job was, for the board's restart hook: [0] the hang's number, [1] the process, [2] its IBs, [3] their bytes, [4] 1 for
++ * the compositor, [5] milliseconds since its submission; then the newest dwords of the IB1 the CP was in and of its IB2: address
++ * (two words), dwords, how many of the last ones follow. */
++extern "C" {
++volatile uint32_t native_adreno_hang_job[6];
++volatile uint32_t native_adreno_hang_ib[2][4+NativeAdrenoHangTail];
++}
++static void hangTail(const NativeAdrenoVm *vm,uint64_t iova,uint32_t dwords,volatile uint32_t *out)
++{
++    const uint32_t take=dwords<NativeAdrenoHangTail?dwords:uint32_t(NativeAdrenoHangTail);
++    out[0]=(uint32_t)iova;out[1]=(uint32_t)(iova>>32);out[2]=dwords;out[3]=take;
++    for(uint32_t at=0;at<take;at+=16) {
++        uint32_t words[16]={};
++        const uint32_t n=take-at<16?take-at:16;
++        const bool read=vm->peekWordsUncached(iova+4ull*(dwords-take+at),words,n)==kIOReturnSuccess;
++        for(uint32_t i=0;i<n;++i)out[4+at+i]=read?words[i]:0xdeadbeef;
++    }
++}
++void NativeAdrenoSubmit::describeHang(uint32_t fence,uint64_t now)
++{
++    for(auto &ib:native_adreno_hang_ib)for(unsigned i=0;i<4;++i)ib[i]=0;
++    for(unsigned i=0;i<6;++i)native_adreno_hang_job[i]=0;
++    native_adreno_hang_job[0]=(uint32_t)stats_.hangs;
++    const Job *job=find(fence);
++    if(!job)return;
++    native_adreno_hang_job[1]=(uint32_t)job->owner;native_adreno_hang_job[2]=(uint32_t)(job->word_count/4);
++    native_adreno_hang_job[3]=job->ib_bytes;native_adreno_hang_job[4]=job->is_ws?1:0;
++    native_adreno_hang_job[5]=now>job->submit_us && job->submit_us?(uint32_t)((now-job->submit_us)/1000):0;
++    const NativeAdrenoVm *vm=job->vm?job->vm:vm_;
++    /* native_adreno_stall[2+10..11] is the IB1 the CP was in (stallState); without a match the job's last one. */
++    const uint64_t at=(uint64_t)native_adreno_stall[13]<<32|native_adreno_stall[12];
++    uint64_t base=0;uint32_t dwords=0;
++    for(size_t i=0;i+3<job->word_count;++i)if(indirectBuffer(job->words[i])) {
++        const uint64_t start=(uint64_t)job->words[i+2]<<32|job->words[i+1];
++        const uint32_t size=job->words[i+3]&0xfffffu;
++        i+=3;
++        base=start;dwords=size;
++        if(at>=start && at<=start+4ull*size)break;
++    }
++    if(dwords)hangTail(vm,base,dwords,native_adreno_hang_ib[0]);
++    /* findIb2 found the packet that names the IB2 the CP was in: words [5..10] are the two before it and its four. */
++    if(native_adreno_stall_find[0] && indirectBuffer(native_adreno_stall_find[7]))
++        hangTail(vm,(uint64_t)native_adreno_stall_find[9]<<32|native_adreno_stall_find[8],native_adreno_stall_find[10]&0xfffffu,native_adreno_hang_ib[1]);
++}
+ bool NativeAdrenoSubmit::madeProgress()
+ {
+     if(progress_retries_>=3)return false;
+@@ -1574,13 +1622,16 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
+     NativeAdrenoRing *const r=ringOfFence(last)?ringOfFence(last):ring(0);
+     uint32_t fence=0;
+     if(r->observeFence(last,nullptr,0,&fence)==NativeAdrenoRingFencePoisoned)return poison();
+-    if(fence!=hang_fence_) {hang_fence_=fence;progress_retries_=0;return kIOReturnSuccess;}
+-    if(fence>=last || madeProgress())return kIOReturnSuccess;
+-    progress_retries_=0;++stats_.hangs;*hung=true;
++    if(fence!=hang_fence_) {hang_fence_=fence;progress_retries_=0;quiet_checks_=0;return kIOReturnSuccess;}
++    if(fence>=last) {quiet_checks_=0;return kIOReturnSuccess;}
++    if(madeProgress())return kIOReturnSuccess;
++    if(++quiet_checks_<native_adreno_hang_checks)return kIOReturnSuccess;
++    progress_retries_=0;quiet_checks_=0;++stats_.hangs;*hung=true;
+     /* Where the CP stopped, before the restart clears it. */
+     native_adreno_stall_hang=0;
+     snapshot(fence+1,last,clock_now_?clock_now_(clock_cookie_):0,0,r);
+     native_adreno_stall_hang=(uint32_t)stats_.hangs;
++    describeHang(fence+1,clock_now_?clock_now_(clock_cookie_):0);
+     return kIOReturnSuccess;
+ }
+ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,const NativeAdrenoRingClock *clock,
+diff --git a/NativeAdrenoSubmit.h b/NativeAdrenoSubmit.h
+index bd8ca7c..0952580 100644
+--- a/NativeAdrenoSubmit.h
++++ b/NativeAdrenoSubmit.h
+@@ -83,6 +83,7 @@ struct NativeAdrenoSubmitStats {
+  * unmapped handle, table pool or a range that includes unreadable bytes.
+  * A failed ring commit that poisons the ring keeps every reference and the
+  * submit object unusable; only an independent reset may reclaim them. */
++enum : unsigned {NativeAdrenoHangTail=512};   /* dwords kept of a hung job's command buffer */
+ class NativeAdrenoSubmit final {
+ public:
+     /* Everything the switch needs beyond the rings: the GPU's register window for the trigger registers, the GPU addresses of
+@@ -137,7 +138,9 @@ private:
+     /* msm hangcheck state: the fence seen at the last check, the progress retries spent on it and the CP state then (a6xx_progress),
+      * with the BV thread's (NativeAdrenoRing::bvProgressState): a visibility pass that BR waits for is progress too. */
+     uint32_t hang_fence_=0,progress_retries_=0,last_cp_[6]{},last_bv_[5]{};
++    uint32_t quiet_checks_=0;
+     bool madeProgress();
++    void describeHang(uint32_t fence,uint64_t now);
+     NativeAdrenoVm *vm_=nullptr;   /* the default VM: the kernel's table, installed at bring-up */
+     /* Page table switching between processes: mode 0 none (one table for everything), 1 the CPU writes TTBR0 while the GPU is idle,
+      * 2 the CP switches in the ring (CP_SMMU_TABLE_UPDATE). table_vm_ is the VM whose table the GPU runs after the queued work. */
+diff --git a/tests/test_submit.cpp b/tests/test_submit.cpp
+index 78a64cd..0cb5981 100644
+--- a/tests/test_submit.cpp
++++ b/tests/test_submit.cpp
+@@ -14,6 +14,7 @@ extern volatile uint32_t native_adreno_stall_capture_status;
+ extern volatile uint32_t native_adreno_stall[24];
+ extern volatile uint32_t native_adreno_stall_fault[32];
+ extern volatile uint32_t native_adreno_switch_timeouts;
++extern volatile uint32_t native_adreno_hang_checks,native_adreno_hang_job[6],native_adreno_hang_ib[2][4+NativeAdrenoHangTail];
+ }
+ static bool test_boot_aging_set=false;
+ static uint32_t test_boot_aging_val=0;
+@@ -388,6 +389,26 @@ int main()
+         CHECK(p.submit.recover([](void *,NativeAdrenoRing *,uint32_t)->IOReturn {return kIOReturnIOError;},nullptr,&ringclock,&result)==kIOReturnIOError);
+         CHECK(p.submit.poisoned());
+     }
++    /* A job that needs more checks before it counts as hung: nothing is said before the last one, a finished fence starts the count
++     * again, and the record names the job and holds the end of its commands. */
++    {
++        Path p;CHECK(exposed(p)==kIOReturnSuccess);
++        auto *words=static_cast<uint32_t *>(p.object.mapping());
++        for(unsigned i=0;i<1024;++i)words[i]=0x1000+i;
++        NativeAdrenoSubmitBuffer buffer{p.handle,0x800000,4096};uint32_t fence=0;
++        native_adreno_hang_checks=4;
++        CHECK(p.submit.submit(&buffer,1,0,&fence)==kIOReturnSuccess && fence==1);
++        CHECK(p.submit.submit(&buffer,1,0,&fence)==kIOReturnSuccess && fence==2);
++        cp.regs[0x0928]=0x800000;cp.regs[0x0929]=0;
++        bool hung=false;unsigned checks=0;
++        while(!hung && checks<20) {CHECK(p.submit.hangCheck(&hung)==kIOReturnSuccess);++checks;if(checks==3) {CHECK(!hung);fencemem[1]=1;}}
++        CHECK(hung && checks>=7 && checks<=9);   /* the first job ended at the third check: four quiet ones after that */
++        CHECK(native_adreno_stall[0]==2 && native_adreno_hang_job[0]==1 && native_adreno_hang_job[2]==1 && native_adreno_hang_job[3]==4096);
++        CHECK(native_adreno_hang_ib[0][0]==0x800000 && native_adreno_hang_ib[0][2]==1024 && native_adreno_hang_ib[0][3]==512);
++        CHECK(native_adreno_hang_ib[0][4]==0x1000+512 && native_adreno_hang_ib[0][4+511]==0x1000+1023 && !native_adreno_hang_ib[1][3]);
++        native_adreno_hang_checks=1;
++        std::puts("PASS a hang needs the asked number of quiet checks and leaves a record of its job");
++    }
+     /* The BV thread's progress counts as the CP's: with concurrent binning BR waits for the visibility pass, so BR's own words stand
+      * still while BV's dwords left go down. Three such checks are progress; with BV still too the fence is hung. */
+     {

@@ -44,18 +44,18 @@ id = "ramdata"
 title = "6  Data in memory only (nothing is saved)"
 add = ["surface-data-off=1"]
 
-# Round 35. The system disk on SuperSpeed too. The start of the disk depends on it, so not the main entry until the other port has
-# shown that the lanes come up; without a link the disk starts on USB 2.
+# Round 36. The GPU is hung on purpose once, before any program uses it, to see it come back.
 [[variant]]
-id = "usb3disk"
-title = "7  USB 3 for the system disk (experiment)"
-remove = ["surface-usb3"]
-add = ["surface-usb3=3"]
+id = "gputest"
+title = "7  GPU recovery test (adds a few seconds)"
+add = ["surface-gpu-hang-test=1"]
 
+# SuperSpeed on the port that does not carry the system disk. Boot 35: the lanes start, no link in either orientation, and the mouse
+# waits 14 s for it. Not in the main entry any more.
 [[variant]]
-id = "usb2only"
-title = "8  No USB 3 at all"
-remove = ["surface-usb3"]
+id = "usb3dock"
+title = "8  USB 3 trial on the dock's port"
+add = ["surface-usb3=2"]
 
 # Round 35. Only the panel's own resolution, should a scaled one that macOS has saved keep the picture from appearing.
 [[variant]]

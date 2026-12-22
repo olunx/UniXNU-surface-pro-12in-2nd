@@ -1179,6 +1179,7 @@ static constexpr unsigned kSurfaceUnitCount = sizeof(kSurfaceUnits) / sizeof(kSu
 static bool gSurfaceUnitsOn;
 extern "C" {
 extern volatile uint32_t native_adreno_job_time[8];
+extern volatile uint32_t native_adreno_hang_checks, native_adreno_hang_job[6], native_adreno_hang_ib[2][4 + NativeAdrenoHangTail];
 extern volatile uint64_t native_adreno_slow_jobs[16][8];
 }
 
@@ -1730,11 +1731,152 @@ int surfaceGmuTimerRead(void *, uint32_t reg, uint32_t *val) {
     return yoga_safe_mmio_rd32(gGpu + (kSurfaceGmuWindow + reg) / 4u, val, &esr) ? 0 : 1;
 }
 
-// Recovery after a hang is not implemented for this board yet: refuse, so the driver stops instead of
-// resetting the core with the X1E sequence.
-IOReturn surfaceGpuRestart(void *, NativeAdrenoRing *, uint32_t) {
+volatile uint32_t gSurfaceRestarts = 0;
+
+// The hung core before it is reset: which units say they are busy, and what the shader cores did in the 50 ms between two looks. A
+// shader that never ends shows instructions going up; a core that waits for something shows none.
+void surfaceDescribeHang() {
+    const uint32_t before[3] = {gpuRd(kA8xxRbbmStatus), gpuRd(0x0013u), gpuRd(0x0015u)};
+    if (gSurfaceUnitsOn) {
+        static uint64_t first[kSurfaceUnitCount];
+        auto flush = [] {
+            gpuWr(0x0044cu, 1u);
+            gpuWr(0x005ebu, 1u);
+            for (unsigned waited = 0; !(gpuRd(0x001a1u) & 1u) && waited < 200u; ++waited) IODelay(10);
+        };
+        flush();
+        for (unsigned n = 0; n < kSurfaceUnitCount; ++n) first[n] = surfaceCounter(kSurfaceUnits[n].counter);
+        IOSleep(50);
+        flush();
+        char text[240];
+        int at = 0;
+        text[0] = '\0';
+        for (unsigned n = 0; n < kSurfaceUnitCount; ++n) {
+            const uint64_t more = surfaceCounter(kSurfaceUnits[n].counter) - first[n];
+            const int room = static_cast<int>(sizeof(text)) - 1 - at;
+            const int w = more && room > 0 ? snprintf(text + at, static_cast<size_t>(room), " %s=%llu", kSurfaceUnits[n].name,
+                                                      static_cast<unsigned long long>(more)) : 0;
+            if (w > 0) at += w < room ? w : room;
+        }
+        IOLog("Surface GPU hang: 50 ms of units:%s\n", at ? text : " none moved");
+    }
+    IOLog("Surface GPU hang: busy=%x/%x/%x then %x int0=%x global=%x gmu_pwr=%x\n", before[0], before[1], before[2], gpuRd(kA8xxRbbmStatus),
+          gpuRd(kA8xxRbbmInt0Status), gpuRd(kA8xxCpIntStatusGlobal), gpuRd(SurfaceGpuGmu::kPwrClkStatus));
+    IOLog("Surface GPU hang: pid=%u compositor=%u ibs=%u bytes=%u age_ms=%u\n", native_adreno_hang_job[1], native_adreno_hang_job[4],
+          native_adreno_hang_job[2], native_adreno_hang_job[3], native_adreno_hang_job[5]);
+    if (gSurfaceRestartAsks > 3u) return;                  // the commands of the first ones are enough
+    for (unsigned level = 0; level < 2u; ++level) {
+        const volatile uint32_t *ib = native_adreno_hang_ib[level];
+        const uint32_t kept = ib[3] <= NativeAdrenoHangTail ? ib[3] : 0u;
+        if (!kept) continue;
+        IOLog("Surface GPU hang: IB%u at %x%08x, %u dwords, the last %u:\n", level + 1u, ib[1], ib[0], ib[2], kept);
+        for (uint32_t n = 0; n < kept; n += 16u) {
+            char line[160];
+            int at = 0;
+            line[0] = '\0';
+            for (uint32_t k = n; k < kept && k < n + 16u; ++k)
+                at += snprintf(line + at, sizeof(line) - static_cast<size_t>(at), " %x", ib[4u + k]);
+            IOLog("Surface GPU IB%u %x:%s\n", level + 1u, ib[2] - kept + n, line);
+        }
+    }
+}
+
+// The core after a hang, without its power domain or the GMU being touched: what a8xx_recover and a6xx_gpu_sw_reset do in Linux
+// (command processor stopped, bus traffic stopped and acknowledged, RBBM_SW_RESET_CMD held for 100 us), then the registers of the
+// first start again. Snapintosh runs the same order on the X2-90 (compat/adreno-ib.c, MIT). GPU_SET stays held, so the GMU keeps the
+// core's power on throughout; the SMMU context is outside the reset. `completed` is the fence the ring goes on from.
+IOReturn surfaceGpuRestart(void *, NativeAdrenoRing *ring, uint32_t completed) {
     ++gSurfaceRestartAsks;
-    return kIOReturnUnsupported;
+    if (!ring) return kIOReturnBadArgument;
+    surfaceDescribeHang();
+    unsigned wanted = 1u;
+    PE_parse_boot_argn("surface-gpu-recover", &wanted, sizeof(wanted));
+    if (!wanted) return kIOReturnUnsupported;
+    auto failed = [](const char *step, IOReturn status) {
+        IOLog("Surface GPU restart: stopped at %s status=%x busy=%x fsr=%x sqe=%x r=%x w=%x\n", step, unsigned(status), gpuRd(kA8xxRbbmStatus),
+              cb0Fsr(), gpuRd(SurfaceGpuGmu::kCpSqeCntl), gpuRd(SurfaceGpuGmu::kCpRbRptr), gpuRd(SurfaceGpuGmu::kCpRbWptr));
+        return status ? status : kIOReturnIOError;
+    };
+    if (gpuRd(SurfaceGpuGmu::kPwrClkStatus) & 3u) return failed("power", kIOReturnNoPower);
+
+    gpuWr(kA8xxRbbmInt0Mask, 0u);
+    gpuWr(SurfaceGpuGmu::kCpSqeCntl, 3u);
+    const IOReturn halted = ring->busHalt(true, 100000u);
+    // Linux goes on when the bus does not acknowledge, and so does this: the reset is the last thing left to try.
+    if (halted) IOLog("Surface GPU restart: the bus did not acknowledge (%x)\n", unsigned(halted));
+    constexpr uint32_t kSwReset = 0x0073u;
+    gpuWr(kSwReset, 1u);
+    (void)gpuRd(kSwReset);
+    IODelay(200);
+    gpuWr(kSwReset, 0u);
+    (void)gpuRd(kSwReset);
+    IODelay(10);
+    if (gpuRd(SurfaceGpuGmu::kCpSqeCntl) & 3u) return failed("reset", kIOReturnNotResponding);
+
+    auto wr = [](uint32_t dw, uint32_t v) { gpuWr(dw, v); };
+    auto rd = [](uint32_t dw) { return gpuRd(dw); };
+    gSurfaceGmemProtect = SurfaceGpuGmu::hwInitRegs(wr, rd);
+    gpuWr(kA8xxRbbmIntClear, 0xffffffffu);
+    gpuWr(kA8xxRbbmInt0Mask, 0u);
+    gpuWr64(SurfaceGpuGmu::kCpSqeInstrBase, gGpuBuffers[0].iova);
+    gpuWr64(SurfaceGpuGmu::kCpAqeInstrBase0, gGpuBuffers[5].iova);
+    IOReturn status = ring->restart(completed);
+    if (status) return failed("ring", status);
+    gpuWr64(SurfaceGpuGmu::kCpRbRptrAddrBv, gGpuBuffers[2].iova + 8u);
+    gpuWr(SurfaceGpuGmu::kCpSqeCntl, 1u);
+
+    // CP_ME_INIT without a fence of its own: the numbers belong to the jobs that are replayed next.
+    static const NativeAdrenoRingIo rio{nullptr, ringWrite, ringRead, ringBarrier, nullptr, nullptr};
+    static const NativeAdrenoRingClock clock{nullptr, ringNow, ringIdle};
+    const NativeAdrenoCpInitConfig cfg{gGpuBuffers[0].iova, gGpuBuffers[3].iova, 1u, gGpuBuffers[5].iova};
+    NativeAdrenoCpInit init;
+    uint32_t fence = 0;
+    status = init.run(&rio, ring, &cfg, &fence, false);
+    if (!status) status = ring->idle(&clock, 1000000u);
+    if (status) return failed("cp init", status);
+    gpuWr(SurfaceGpuGmu::kSecvidTrustCntl, 0u);
+    if (gpuRd(SurfaceGpuGmu::kSecvidTrustCntl)) return failed("secure exit", kIOReturnNotPermitted);
+    gpuWr(SurfaceGpuGmu::kApertureHost, SurfaceGpuGmu::kPipeBr << 12);
+    gpuWr(SurfaceGpuGmu::kRbGmemProtect, gSurfaceGmemProtect);
+    gpuWr(SurfaceGpuGmu::kApertureHost, 0u);
+
+    unsigned wantHwcg = 1u;
+    PE_parse_boot_argn("surface-gpu-hwcg", &wantHwcg, sizeof(wantHwcg));
+    uint32_t p2s = 0;
+    const bool gated = wantHwcg && SurfaceGpuGmu::enableHwcg(wr, rd, [](unsigned us) { IODelay(us); }, p2s);
+    if (gSurfaceUnitsOn) surfaceSelectUnits();
+    if (gGpuIrqAttached && gIrq.programMask(nullptr)) return failed("interrupt mask", kIOReturnIOError);
+    gSurfaceRestarts = gSurfaceRestarts + 1u;
+    IOLog("Surface GPU restart: #%u done, going on after fence %u (bus %x, gating %u, busy %x)\n", gSurfaceRestarts, completed,
+          unsigned(halted), unsigned(gated), gpuRd(kA8xxRbbmStatus));
+    return kIOReturnSuccess;
+}
+
+// surface-gpu-hang-test=1 (menu entry gputest): a command the core never finishes, before any program uses the GPU, to see that the
+// hang is noticed and the core comes back: then the same self-test as after the first start.
+void surfaceHangTest() {
+    unsigned wanted = 0;
+    PE_parse_boot_argn("surface-gpu-hang-test", &wanted, sizeof(wanted));
+    if (!wanted) return;
+    auto *scratch = reinterpret_cast<volatile uint32_t *>(gGpuCpu[4]);
+    scratch[8] = 0u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    const uint64_t at = gGpuBuffers[4].iova + 32u;
+    uint32_t words[7] = {}, fence = 0, seen = 0;
+    if (AdrenoPM4Type7(0x3cu, 6u, &words[0]) != AdrenoPM4Success) return;      // CP_WAIT_REG_MEM: memory equal to a value nobody writes
+    words[1] = 3u | (1u << 4);
+    words[2] = static_cast<uint32_t>(at);
+    words[3] = static_cast<uint32_t>(at >> 32);
+    words[4] = 0x600d600du;
+    words[5] = 0xffffffffu;
+    words[6] = 16u;
+    const IOReturn sent = gRing.submit(words, 7u, &fence);
+    IOLog("Surface GPU hang test: sent=%x fence=%u\n", unsigned(sent), fence);
+    // The restart itself counts, not the fence: the ring's fence is set in the middle of it.
+    for (unsigned n = 0; !sent && !gSurfaceRestarts && n < 200u; ++n) IOSleep(50);
+    (void)gRing.fenceValue(&seen);
+    IOLog("Surface GPU hang test: %s, restarts=%u fence=%u of %u\n", gSurfaceRestarts ? "recovered" : "NOT recovered", gSurfaceRestarts, seen, fence);
+    if (gSurfaceRestarts) runPublishedSelfTest(native_adreno_published_service());
 }
 
 bool surfaceLiveBringup() {
@@ -2060,6 +2202,10 @@ bool surfaceLiveBringup() {
         return false;
     }
     native_adreno_set_restart(surfaceGpuRestart, nullptr);
+    // Four looks half a second apart with nothing moving: a job that only takes long is left to end (surface-gpu-hang-checks).
+    unsigned hangChecks = 4u;
+    PE_parse_boot_argn("surface-gpu-hang-checks", &hangChecks, sizeof(hangChecks));
+    native_adreno_hang_checks = hangChecks >= 1u && hangChecks <= 60u ? hangChecks : 4u;
 
     // Stage 11: publish the user-client service. The SMMU aperture call that lets the CP switch page tables
     // itself is not made on this board yet, so the driver switches them from the CPU (table mode 1).
@@ -2079,6 +2225,7 @@ bool surfaceLiveBringup() {
     // buffer with three CP_MEM_WRITEs, a submission and its fence, all through the published user client.
     surfaceStage(12u, "selftest");
     runPublishedSelfTest(native_adreno_published_service());
+    surfaceHangTest();
 
     // Stage 13: the Metal accelerator service only on request (gpu-metal=1); the user-space plugin for this
     // generation does not exist yet.

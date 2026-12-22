@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "board.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "board.toml: changed for round 35 (SuperSpeed lanes, power off and restart). Nothing else specific to this area changed.",
   "board.toml: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
   "board.toml: vm_compression_limit=262144 added to the kernel arguments after boot 30 (see memory). Nothing else specific to this area changed.",
@@ -146,6 +147,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "board.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "board.toml: changed for round 35 (SuperSpeed lanes, power off and restart). Nothing else specific to this area changed.",
   "board.toml: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
   "board.toml: vm_compression_limit=262144 added to the kernel arguments after boot 30 (see memory). Nothing else specific to this area changed.",
@@ -201,7 +203,7 @@ evidence = [
 id = "display"
 status = "planned"
 components = ["GopFramebuffer"]
-paths = ["patches/xnu/yoga-gui-progress.patch", "patches/xnu/yoga-console-scroll.patch", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "dts/surface_pro_12in_2nd.dts", "tools/pack-stage1-esp.py", "tools/uefi-font/**", "patches/unixnu/**", "patches/xnu/yoga-arm-init-markers.patch", "tests/surface-scale.cpp"]
+paths = ["patches/xnu/yoga-gui-progress.patch", "patches/xnu/yoga-console-scroll.patch", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "dts/surface_pro_12in_2nd.dts", "tools/pack-stage1-esp.py", "tools/uefi-font/**", "patches/unixnu/**", "patches/xnu/yoga-arm-init-markers.patch", "tests/surface-scale.cpp", "patches/adreno740/0004-hang-patience-and-record.patch"]
 inputs = [
   "UEFI GOP framebuffer of the 12-inch 2196x1464 eDP panel.",
 ]
@@ -212,6 +214,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "Boot 35: scaling works on the device. macOS came up with the resolution it had saved: 'scaling 1920x1280 to 2196x1464 at 0,0', 113 frames shown and none refused, 7.1 ms mean for the copy. The picture stopped at 113 because the GPU hung (see gpu). The menu bar is missing on the desktop, as before this round by the owner's report; its processes run and use the GPU, cause not looked at.",
   "The first local build with SurfaceScale.h stopped in the prelink (owner's log, 2026-12-22): 'Native __DATA overlaps a retained segment'. The kernel's own data has to fit the room before the first retained kext's (XnuPrelink 34c8064, fileset_layout.py); the scaler's lines were 128 KiB of static memory. They are allocated now, and so is the USB input driver's 25 KiB state, so static data is below round 34's, which was placed. Everything before that step passed, the kernel's compile and link included. The owner's photo of the next boot of the round 34 build shows macOS had saved the resolution: every swap refused from the start, only the console text visible. The scaler also takes a destination smaller than the panel now (black around it), and the source is the rectangle that fits the surface.",
   "Owner's log after choosing another resolution in System Settings (2026-12-22, round 34 build, log of 651 s): the picture stood still, the system did not. From 532.5 s the validator refused every swap, reason 3 (the request's rectangles or dimensions are not the panel's), 60 a second, 6619 by 642 s; WindowServer kept running. macOS renders a scaled mode at another size and leaves the fitting to display hardware, which the driver advertised (IOMFBScalingLimits) and does not have. Round 35 scales in the copy (SurfaceScale.h: bilinear, integer; half-float, XR10 and BGRA surfaces), advertises at most half-size reduction, and logs the rectangles of refused swaps. surface-fb-scale=0 (menu entry nativeres) advertises none. tests/surface-scale.cpp compares it with a floating-point reference at seven sizes (at most 3.1 of 255 off); the driver with the changes compiles here against XNU's headers and the generated family header. Which rectangle is the source is taken from which one is the panel's; the two were not logged before. Not yet run.",
   "package/yoga-usb/YogaDisplay.cpp: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
@@ -255,6 +258,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaAdrenoRuntime.cpp: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceScale.h: static memory moved to allocations (round 35). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceScale.h: changed for scaled resolutions (round 35). Nothing else specific to this area changed.",
   "Round 35, not yet built (2026-12-22): SuperSpeed. At hand-off the SuperSpeed root port of both controllers reads 0x20002a0 (powered, RxDetect, nothing connected) in every boot since 19. SurfaceUsb3.cpp sets up the QMP combo PHY after Linux (glymur_usb3dpphy_cfg, tables generated by tools/gen-surface-usb3-tables.py; clocks, resets and domains of gcc-glymur.c): the controller goes to its USB 2 clock, domain, resets, clocks, tables, start, wait for PHYSTATUS, then the PHY's pipe clock; both ways round are tried because no driver here reads the cable's orientation. The other port is tried first (surface-usb3=2, from the input thread, with the disk's log running); the entry usb3disk does it for the disk before its start and falls back to USB 2. The PHY's supplies are assumed on and logged only by effect. tests/usb3-lanes.sh checks order, values and fallback on a register model; no hardware result yet.",
@@ -326,6 +330,9 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Snapintosh (github.com/Snapintosh, 940eeb9, read 2026-12-22) drives the X2-90 of the same generation without an ACD table up to 1185 MHz by its own status page, so the ACD entries of glymur.dtsi are not proof that 572 MHz cannot hold here. Its MIT repositories are references for the touchscreen's GENI I2C path (SnapI2CHID) and the CPU's SCMI performance requests (tools/a16-cpu-perf.py).",
+  "Round 36, not yet built (2026-12-22). (1) surfaceGpuRestart resets the core and goes on: SQE stopped, bus halted with acknowledgement (RBBM_GBIF_HALT, GBIF_HALT), RBBM_SW_RESET_CMD 0x0073 held 200 us, hwInitRegs, microcode addresses, ring, CP_ME_INIT, secure exit, clock gating, counters, interrupt mask. The order is that of Linux a8xx_recover and a6xx_gpu_sw_reset and of Snapintosh's compat/adreno-ib.c (MIT, run on the X2-90); no code was copied. The GMU, the power domain (GPU_SET stays held) and the SMMU context are not touched. The driver then replays the later jobs; the hung one is dropped and its process keeps its device. surface-gpu-recover=0 refuses as before. (2) patches/adreno740/0004: a hang needs four checks half a second apart with nothing moving (surface-gpu-hang-checks; the framework's rule is one), and the hung job's process, size, age and the last 512 dwords of its IB1 and IB2 are kept and logged, with what the shader cores did in 50 ms: a shader that never ends shows instructions, a core that waits shows none. (3) Menu entry gputest hangs the core once with a CP_WAIT_REG_MEM before any program uses it. The hang and recovery tests of the driver (test_submit.cpp, with one added for the count and the record) pass on Linux; the reset itself has not run on hardware.",
+  "Boot 35 (2026-12-22, dev at c541020, owner's log and report): the GPU hung on fence 125 at 110.7 s and the driver, which had no restart on this board, refused every job after it (kIOReturnNotReady); the picture stood still with the restored System Settings window, macOS and the mouse went on. All commands of the job had been read (IB1 and IB2 with 0 dwords left, the ring's read pointer at the fence packets), no SMMU fault, RBBM_INT_0_STATUS 0 (the hardware's own hang detection, 0xcfffff cycles, said nothing), RBBM_STATUS 0xfe15a7: HLSQ and UCHE busy. That is the picture of boot 31 (fence 101, 0xec1225: HLSQ busy) register for register, which ran 14 GiB and 572 MHz against 6 GiB and 410 MHz here: neither the window nor the clock is the cause of this hang. Cause not known. Boots 32 to 34 passed the same stage and ran 4302 to 6350 jobs.",
   "board.toml: changed for round 35 (SuperSpeed lanes, power off and restart). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",
   "Boot 32 (6 GiB window, 410 MHz, system-memory rendering): no GPU fault, 5697 of 5697 fences. The slow frames belong to one page: Language Chooser (pid 357) sends frames of 6684 bytes of commands that take 154 to 170 ms each, 39 above 100 ms; none after it. In the 40 s after the language was chosen 1821 frames were shown, about 45 a second, with the longest job 22 ms, later 41 ms. Counters up to 98.5 s: SP busy half of the core's cycles, ALU working a third, about 20 fragment instructions for each texture instruction, so that page is mostly shader arithmetic and not memory. The counters go back to zero with the core's power, which the report took for a huge difference, and its second line was longer than one log line; both corrected.",
@@ -439,6 +446,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "board.toml: changed for round 35 (SuperSpeed lanes, power off and restart). Nothing else specific to this area changed.",
   "The 14 GiB window is not reliable (owner's report, 2026-12-22, after boot 31; no log, it was cleared by writing the 6 GiB entry): with the arguments of boot 30 (vm_compression_limit=262144) a further boot showed the pointer and no picture, and window-auto=0 brought the picture back. One success and one failure with the same configuration; the cause is not known. The default is the 6 GiB window again (window-auto=0, without vm_compression_limit, as in boot 27), and the large window is the menu entry mem14g.",
   "Boot 30 (2026-12-22, dev at 16888fe, default entry with vm_compression_limit=262144 through --args; log of 210 s): the 14 GiB window runs with a picture. Ranges: compressor 6 GiB, zones 16 GiB, kmem_io 1 GiB, the three kmem ranges 2883 MiB each; no kmem_alloc failure and no 'ubc_upl_map kr=0x3'. pmap_startup 3537439 page entries, 138560 pages adopted outside. The second WindowServer (60 s) stayed, 2196x1464 surfaces, 214 frames from 142 s to 202 s (3.6 a second, boot 27's rate, as expected of a GPU-bound frame). 'Yoga VM' at 202 s: free=5618M wired=3090M anon=1717M file=4433M compressed=0M. board.toml passes vm_compression_limit=262144 from the next build. The pool of 1 GiB bounds how much the compressor can hold; under real memory pressure that is the limit to revisit, with the large address layout.",
@@ -497,6 +505,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Boot 35: SuperSpeed trial on the dock's port: the lane PHY reports ready in both orientations, no link in either within 3 s (portsc 0x2a0, RxDetect), after which USB 2 started again and the mouse worked (759 reports, 0 errors), 18 s after the kernel's start instead of 2. The trial is no longer in the main entry (menu entry usb3dock).",
   "package/yoga-usb/SurfaceUsbInput.cpp: static memory moved to allocations (round 35). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceUsbInput.cpp: changed for round 35 (SuperSpeed lanes, power off and restart). Nothing else specific to this area changed.",
   "Boot 32 (2026-12-22, owner's report and log): the USB mouse works. The second controller was taken at 1.7 s; behind the USB-C dock's four-port hub the driver found the 2.4 GHz receiver and attached its keyboard and mouse interfaces (resource, attach and start all 1), AppleUserHIDEventDriver opened both, and 4941 mouse reports arrived with no error and no failed transfer. The owner chose a language with it. The keyboard interface is attached but no key has been typed. usbsts=0x1019 seen earlier on this controller was cleared by the reset. The keyboard cover, trackpad and touch are still without a driver.",
@@ -707,6 +716,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for scaled resolutions (round 35). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for round 35 (SuperSpeed lanes, power off and restart). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",
