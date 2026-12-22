@@ -1,5 +1,5 @@
-The addon's own builds of system daemons and their library are shown over /usr/sbin and /usr/lib only in a boot whose menu entry
-passes surface-sbin=1. The framework's macos-addon-sbin.patch shows them whenever the directories exist, and they exist on the Data volume
+The addon's own builds of system daemons and their library are shown over /usr/sbin and /usr/lib unless the boot passes surface-sbin=0
+(until round 65: only with surface-sbin=1; the owner then had Bluetooth work across sleep in the everyday entry, boot 39 of 2026-12-23). The framework's macos-addon-sbin.patch shows them whenever the directories exist, and they exist on the Data volume
 from the first boot of a bundle that carries them. 2026-12-22, with the Bluetooth daemon the owner agreed to (tools/build-bluetooth-service.py).
 
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
@@ -10,10 +10,10 @@ index ad26c9d..7470bee 100644
  {
  	static const char *const binds[][2] = {{"/private/var/ngpu/lib", "/usr/lib"}, {"/private/var/ngpu/sbin", "/usr/sbin"}};
  	int status = 0;
-+	/* Surface: only in a boot whose menu entry asks for it (surface-sbin=1). The addon's files stay on the Data volume once written,
-+	 * and this board's build of the Bluetooth daemon is to run in the entry that tries it, not in every boot from then on. */
-+	uint32_t shown = 0;
-+	if (!PE_parse_boot_argn("surface-sbin", &shown, sizeof(shown)) || shown != 1) {
++	/* Surface: shown unless the boot says surface-sbin=0. The addon's files stay on the Data volume once written; this is the way
++	 * to start without this board's build of the Bluetooth daemon. */
++	uint32_t shown = 1;
++	if (PE_parse_boot_argn("surface-sbin", &shown, sizeof(shown)) && shown != 1) {
 +		printf("owner Data: addon sbin and lib are not shown in this boot (surface-sbin)\n");
 +		return;
 +	}

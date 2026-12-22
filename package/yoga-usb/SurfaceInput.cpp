@@ -590,7 +590,7 @@ int bluetoothStart()
     r = hci_ready(&port, v);
     IOLog("Surface Bluetooth: running: %d hci=%x.%02x%02x lmp=%x maker=%02x%02x\n", r, v[0], v[2], v[1], v[3], v[5], v[4]);
     if (r) return r;
-    if (surfaceSwitch("bt", 0) >= 2) return bluetoothServe();
+    if (surfaceSwitch("bt", 2) >= 2) return bluetoothServe();
     r = hci_listen(&port, 8000);
     IOLog("Surface Bluetooth: listened 8 s: %d, %u advertising reports\n", r, port.reports);
     return r;
@@ -598,7 +598,7 @@ int bluetoothStart()
 
 void bluetoothThread(void *, wait_result_t)
 {
-    const bool serve = surfaceSwitch("bt", 0) >= 2;
+    const bool serve = surfaceSwitch("bt", 2) >= 2;
     IOSleep(serve ? 10000 : 20000);
     const int failed = bluetoothStart();
     if (gBluetooth && gBluetooth->line.io.rd) geni_uart_stop(&gBluetooth->line);
@@ -610,7 +610,7 @@ void bluetoothThread(void *, wait_result_t)
 
 void begin(const char *argument, void (*body)(void *, wait_result_t), volatile int &state)
 {
-    if (surfaceSwitch(argument, argument[0] != 'b') < 1) return;      // touch and cover have shown that they work: on unless switched off
+    if (surfaceSwitch(argument, 1) < 1) return;                        // cover, touch and (since round 65) Bluetooth have shown that they work: on unless switched off
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else state = -1;
@@ -622,7 +622,7 @@ extern "C" void surface_input_probe(void)
 {
     begin("cover", coverThread, gCoverState);
     begin("touch", touchThread, gTouchState);
-    if (surfaceSwitch("bt", 0) >= 2) bluetoothPublish();
+    if (surfaceSwitch("bt", 2) >= 2) bluetoothPublish();
     begin("bt", bluetoothThread, gBluetoothState);
 }
 

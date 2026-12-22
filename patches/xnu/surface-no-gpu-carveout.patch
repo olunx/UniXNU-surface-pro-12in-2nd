@@ -1,0 +1,46 @@
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 2e3cc4e..81bdca8 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -3381,6 +3381,23 @@ ml_get_vm_reserved_regions(bool vm_is64bit, const struct vm_reserved_region **re
+ 	 * regions should safely fall outside of the max user VA for 32-bit processes.
+ 	 */
+ 	if (vm_is64bit) {
++		/*
++		 * Surface: the first of the regions is the GPU carveout, 384 GiB from 64 GiB up, kept free of anything else for
++		 * Apple's graphics drivers. This port's user address space is 512 GiB (three levels of 4 KiB tables), so with it a
++		 * process has two pieces of about 50 GiB left, and WebKit's page process, which reserves 128 GiB in one piece in its
++		 * first step (Gigacage::ensureGigacage), is refused and ends (boot 40 of 2026-12-23: "was refused 131072 MiB ...; its
++		 * map is 427375 MiB of 520184"). The graphics driver of this port does not use the carveout. It is left out;
++		 * surface-carveout=1 keeps it. The commpage's region stays.
++		 */
++		static int surface_carveout = -1;
++		if (surface_carveout < 0) {
++			uint32_t value = 0;
++			surface_carveout = PE_parse_boot_argn("surface-carveout", &value, sizeof(value)) && value;
++		}
++		if (!surface_carveout) {
++			*regions = &vm_reserved_regions[1];
++			return ARRAY_COUNT(vm_reserved_regions) - 1;
++		}
+ 		*regions = vm_reserved_regions;
+ 		return ARRAY_COUNT(vm_reserved_regions);
+ 	} else {
+diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
+index 1270e3c..d641584 100644
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -4248,6 +4248,13 @@ BailOut:
+ 			    (unsigned long long)(size >> 20), (unsigned long long)mask,
+ 			    (int)!vmk_flags.vmf_fixed, result, (unsigned long long)(map->size >> 20),
+ 			    (unsigned long long)((vm_map_max(map) - vm_map_min(map)) >> 20));
++#if CONFIG_MAP_RANGES
++			/* Where such a request is looked for a place: the map's ranges, in MiB, and whether they are in use. */
++			printf("Surface VM: ranges in use %d: default %llu to %llu, data %llu to %llu; reserved regions %d\n",
++			    (int)map->uses_user_ranges, (unsigned long long)(map->default_range.min_address >> 20),
++			    (unsigned long long)(map->default_range.max_address >> 20), (unsigned long long)(map->data_range.min_address >> 20),
++			    (unsigned long long)(map->data_range.max_address >> 20), (int)map->reserved_regions);
++#endif
+ 		}
+ 	}
+ #endif

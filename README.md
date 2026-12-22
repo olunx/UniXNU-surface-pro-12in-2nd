@@ -4,7 +4,7 @@
 
 An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 12-inch 2nd Edition**, model 2150 (5G for Business), Snapdragon X2 Plus `X2P-42-100` (Kalambo), built on [UniXNU](https://github.com/UniXNU/UniXNU). The system runs on the machine itself: the stock Surface UEFI starts the UniXNU loader from an external USB disk, and the loader starts Apple's open-source XNU kernel. No virtual machine and no remote desktop are involved.
 
-**Where it stands (2026-12-23).** The machine boots to the macOS desktop in about 55 seconds with GPU acceleration, a sharp display at a choice of sizes, brightness control, the keyboard cover, the touchpad, the touchscreen, the battery gauge, 5G data and sleep; a Bluetooth mouse works in the test entry. Wi‑Fi, sound and web pages in Safari do not work yet. **It is not usable for daily work, and it is not an installer.**
+**Where it stands (2026-12-23).** The machine boots to the macOS desktop in about 55 seconds with GPU acceleration, a sharp display at a choice of sizes, brightness control, the keyboard cover, the touchpad, the touchscreen, the battery gauge, 5G data, sleep and Bluetooth (a mouse, also after sleep). Wi‑Fi, sound and web pages in Safari do not work yet. **It is not usable for daily work, and it is not an installer.**
 
 | | |
 | --- | --- |
@@ -61,15 +61,15 @@ Whether the hardware does its basic job under macOS at all.
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
 | Battery | Through SAM | ✅ | Charge level and charging state in the menu bar |
 | Shutdown, restart | | ✅ | From the Apple menu |
-| Sleep | | 🟡 | In the main entry. Sleeps from the Apple menu, by the power key and by closing the cover; the power key and opening the cover wake it and the desktop is there at once (build `988b144`). Going to sleep takes half a minute since the brightness service is on, with the screen dimmed meanwhile; the newest code accepts the swap that was refused at that moment 🧪. Waking by a touch is not confirmed |
+| Sleep | | 🟡 | In the main entry. Sleeps from the Apple menu, by the power key and by closing the cover; the power key and opening the cover wake it and the desktop is there at once (build `988b144`). Going to sleep took half a minute while the display driver refused a frame at that moment; with that frame accepted it takes about 6 seconds from the menu to a dark screen, a third of a second of it in the kernel (build `adfba6d`). Waking by a touch, and sleep with Wi‑Fi or 5G running, are not done |
 | Clock | Firmware clock | ✅ | Time is right after boot; the time zone is chosen by hand once |
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
 | Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks; macOS does not join one |
-| Bluetooth | FastConnect 7800 | 🟡 | Works in the test entry: devices are found and a Bluetooth mouse connects and moves the pointer (build `988b144`). It uses a service built for this controller on the owner's Mac. Not in the main entry until it has been through a sleep (menu entry 5) 🧪 |
+| Bluetooth | FastConnect 7800 | 🟡 | Devices are found, a Bluetooth mouse connects and moves the pointer, and it still does after sleeping and waking twice (build `adfba6d`, the everyday entry with Bluetooth added). It uses a service built for this controller on the owner's Mac. Part of every entry in the newest code 🧪; menu entry 5 starts without it. Keyboards, audio and file transfer have not been tried |
 | Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock (build `988b144`). No sound yet. The newest code takes one look at the two speaker amplifiers on their bus (who answers) 🧪; the amplifier driver, the audio path in the processor and a device for macOS are still to do |
-| Safari | | ❌ | Starts; every page process ends in WebKit's first step, `Gigacage::ensureGigacage()`, the reservation of its large address ranges (from the system's own crash report, build `988b144`). The newest code tells WebKit to go without that cage and logs the refused reservation 🧪 |
+| Safari | | ❌ | Starts; every page process ends in WebKit's first step, `Gigacage::ensureGigacage()`. The kernel's own record says why (build `adfba6d`): WebKit asks for 128 GiB of address space in one piece, and of the 512 GiB a process has in this port 384 GiB are kept free for Apple's graphics drivers (the "GPU carveout"), which this port does not use. The newest code leaves that reservation out 🧪 |
 
 ### Layer 2: it works well
 
@@ -173,7 +173,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | 2 | Main with a 5G data connection (**uses the SIM's data plan**) |
 | 3 | Wi‑Fi, 5G, Bluetooth and sound together, no sleep (**uses the SIM's data plan**) |
 | 4 | Way back: screen at its own size, no brightness control |
-| 5 | Under test: Bluetooth in the everyday entry, with sleep |
+| 5 | Way back: no Bluetooth |
 | 6 | Way back: no sleep |
 | 7 | Under test: USB 3 for the system disk; its cable is taken out and put back when the screen says so (falls back to USB 2) |
 | 8 | One size: as Windows at 175% (looks like 1254×836) |

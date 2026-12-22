@@ -17,7 +17,7 @@ only: it is not in this repository and must not be passed on, like the bundle.
 
 OUTPUT gets sbin/bluetoothd, sbin/BlueTool and lib/QcaBTType0.dylib, the layout tools/build-surface-gpu-addon-ci.py --extra packs. On the
 device they land in /private/var/ngpu/sbin and lib, which the kernel shows over /usr/sbin and /usr/lib in a boot whose menu entry passes
-surface-sbin=1 (the framework's macos-addon-sbin.patch, patches/xnu/surface-addon-sbin-switch.patch): the system's own launchd jobs then
+every boot except one with surface-sbin=0 (the framework's macos-addon-sbin.patch, patches/xnu/surface-addon-sbin-switch.patch): the system's own launchd jobs then
 start these builds by their usual paths.
 
 The system image is attached read-only and detached again; nothing else is touched. Anything missing (no Xcode, no image, another macOS

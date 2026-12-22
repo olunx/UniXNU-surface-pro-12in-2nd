@@ -52,10 +52,12 @@ add = ["surface-looks=0", "surface-backlight=0"]
 # Round 61: Bluetooth with sleep. Bluetooth worked in entry 3 (boot 37 of 2026-12-23: devices found, a mouse connected and usable),
 # where sleep is left out. This is the main entry with Bluetooth added, to see whether sleeping and waking leave it working, before
 # it becomes part of the main entry. The audio processor alone, which had this key, is gone: it runs in entry 3 without trouble.
+# Round 65: it does (boot 39 of 2026-12-23: a mouse in use before and after two sleeps), and Bluetooth with this board's build of its
+# daemon is part of every entry now, by default and not by argument (the line's length). This key is the way back.
 [[variant]]
-id = "btsleep"
-title = "5  Under test: Bluetooth in the everyday entry, with sleep"
-add = ["surface-on=bt:2", "surface-sbin=1"]
+id = "nobt"
+title = "5  Way back: no Bluetooth (as before round 65)"
+add = ["surface-bt=0", "surface-sbin=0"]
 
 # A way back for sleep. Sleep and the scheduler being told of all six cores (ArmCpu, surface-cpudone) are defaults since round 53.
 [[variant]]
