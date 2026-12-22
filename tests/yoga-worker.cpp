@@ -28,6 +28,7 @@ int surface_usb3_start(unsigned, unsigned) { abort(); }
 void surface_usb3_stop(unsigned) { abort(); }
 unsigned surface_usb3_orientation(unsigned) { abort(); }
 void xhci_stop(struct xhci *) { abort(); }
+uint16_t xhci_link_seen[4];
 uint32_t xhci_portsc(struct xhci *, uint32_t) { abort(); }
 uint32_t yoga_usb_msc_fast_ms;
 volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram_block_failures;
