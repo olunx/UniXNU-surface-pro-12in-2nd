@@ -151,6 +151,8 @@ def main():
     parser.add_argument('--kernel', required=True, type=Path)
     parser.add_argument('--root-policies', type=Path)
     parser.add_argument('--data-seed', type=Path)
+    parser.add_argument('--build-note', help='JSON about the build that travels with the logs')
+    parser.add_argument('--wireless-fw', type=Path, help='image of tools/fetch-wireless-fw.py; travels in the bundle beside the EFI files')
     parser.add_argument('--trust-cache', type=Path)
     parser.add_argument('--gpu-addon', type=Path)
     parser.add_argument('--output-dir', required=True, type=Path)
@@ -248,7 +250,7 @@ def main():
             # The kernel is sealed once, for the main arguments; these three flip code the seal does not model.
             if item.lstrip('-').split('=', 1)[0] in ('validation_disables', 'serverperfmode', 'lcks'):
                 raise SystemExit(f'boot-menu.toml {identifier}: {item} is not allowed with one sealed kernel')
-        menu_variants.append((identifier, str(variant['title']), ' '.join(kept + added)))
+        menu_variants.append((identifier, str(variant['title']), ' '.join([*kept, *added, f'surface-entry={identifier}'])))
     if len({kernel_args, *(item[2] for item in menu_variants)}) != 1 + len(menu_variants):
         raise SystemExit('boot-menu.toml: two menu entries would start with the same arguments')
     early_reset_args = f'yoga-early-reset=1 {kernel_args}'
@@ -330,7 +332,9 @@ def main():
     font_notice = out_dir / 'FONT-NOTICE.txt'
     notice = font.read_text(encoding='utf-8').split('**/', 1)[0].removeprefix('/**')
     font_notice.write_text(notice.strip('\n') + '\n', encoding='utf-8')
-    files = sorted(p for p in [out_dir / 'deploy-usb.ps1', font_notice, *esp_dir.rglob('*')] if p.is_file())
+    if args.wireless_fw:
+        shutil.copy2(args.wireless_fw, out_dir / 'wireless-fw.img')
+    files = sorted(p for p in [out_dir / 'deploy-usb.ps1', out_dir / 'wireless-fw.img', font_notice, *esp_dir.rglob('*')] if p.is_file())
     hashes = {}
     for path in files:
         with path.open('rb') as stream:
@@ -339,6 +343,8 @@ def main():
         'boot_args': kernel_args,
         'boot_args_variants': {identifier: entry_args for identifier, _, entry_args in menu_variants},
         'usb_root_extent_required': usb_root,
+        'build': json.loads(args.build_note) if args.build_note else {},
+        'boot_logs': 1,          # the kernel takes surface-logs= (package/yoga-usb/YogaBootLog.cpp)
         'unique_chip_id': args.unique_chip_id,
         'files': {p.relative_to(out_dir).as_posix(): p.stat().st_size for p in files},
         'sha256': hashes,

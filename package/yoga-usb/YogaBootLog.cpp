@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "YogaUsbTransport.h"
 #include "usb_msc.h"
+#include "SurfaceLogArchive.h"
 
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
@@ -197,6 +198,30 @@ void worker(void *, wait_result_t)
 }
 }
 
+bool yogaUsbLogsArgument(uint64_t *first, unsigned *count, uint8_t identity[4])
+{
+    char text[48] = {};
+    if (!PE_parse_boot_arg_str("surface-logs", text, sizeof(text))) return false;
+    uint64_t value[2] = {};
+    unsigned part = 0, digits = 0;
+    const char *s = text;
+    for (; *s && part < 2; ++s) {
+        if (*s == ',' && digits) { ++part; digits = 0; continue; }
+        if (*s < '0' || *s > '9' || ++digits > 15) return false;
+        value[part] = value[part] * 10 + unsigned(*s - '0');
+    }
+    if (part != 2 || !value[1] || value[1] > 256) return false;
+    for (unsigned i = 0; i < 4; ++i, s += 2) {
+        const int high = hexDigit(s[0]), low = high < 0 ? -1 : hexDigit(s[1]);
+        if (low < 0) return false;
+        identity[i] = static_cast<uint8_t>(high << 4 | low);
+    }
+    if (*s) return false;
+    *first = value[0];
+    *count = static_cast<unsigned>(value[1]);
+    return true;
+}
+
 bool yogaCriticalPending()
 {
     return __atomic_load_n(&criticalState, __ATOMIC_ACQUIRE) != 0;
@@ -307,14 +332,19 @@ extern "C" void yoga_bootlog_start(void)
     uint64_t lba = 0;
     char id[33] = {};
     uint8_t identity[16];
-    if (!PE_parse_boot_argn("yoga-usb-log-lba", &lba, sizeof(lba)) ||
-        !PE_parse_boot_arg_str("yoga-usb-log-id", id, sizeof(id)) ||
-        id[32] != '\0') return;
-    for (unsigned i = 0; i < sizeof(identity); ++i) {
-        const int high = hexDigit(id[2 * i]);
-        const int low = hexDigit(id[2 * i + 1]);
-        if (high < 0 || low < 0) return;
-        identity[i] = static_cast<uint8_t>((high << 4) | low);
+    uint64_t firstLog = 0;
+    unsigned wanted = 0;
+    const bool several = yogaUsbLogsArgument(&firstLog, &wanted, identity);
+    if (!several) {
+        if (!PE_parse_boot_argn("yoga-usb-log-lba", &lba, sizeof(lba)) ||
+            !PE_parse_boot_arg_str("yoga-usb-log-id", id, sizeof(id)) ||
+            id[32] != '\0') return;
+        for (unsigned i = 0; i < sizeof(identity); ++i) {
+            const int high = hexDigit(id[2 * i]);
+            const int low = hexDigit(id[2 * i + 1]);
+            if (high < 0 || low < 0) return;
+            identity[i] = static_cast<uint8_t>((high << 4) | low);
+        }
     }
     // The native kernel's prelink segment cannot fit a multi-MiB static console buffer.
     transfer = static_cast<uint8_t *>(IOMalloc(kChunkBytes));
@@ -329,13 +359,34 @@ extern "C" void yoga_bootlog_start(void)
     const uint64_t skipped = __atomic_load_n(&earlyDropped, __ATOMIC_RELAXED);
     if (skipped) printf("Yoga boot log: %llu early bytes exceeded the static buffer\n", (unsigned long long)skipped);
     // The root transport calls here before publishing its first media.
-    if (!yogaUsbLogOpen(lba, kFileBlocks, identity)) {
+    static constexpr uint32_t slots[] = {1, 1 + kSlotBlocks};
+    char entry[24] = "xnu";
+    (void)PE_parse_boot_arg_str("surface-entry", entry, sizeof(entry));
+    SurfaceLogArchive archive;
+    const bool archived = several && archive.choose(firstLog, wanted, kFileBlocks * (4096 / YOGA_USB_SECTOR_BYTES),
+        [&](uint64_t at) { return yogaUsbLogOpen(at, kFileBlocks, identity, 4); },
+        [&](uint64_t *newest) {
+            for (uint32_t slot : slots) {
+                Snapshot old;
+                if (!yogaUsbLogRead(slot, transfer, 1)) return false;
+                memcpy(&old, transfer, sizeof(old));
+                if (!memcmp(old.magic, "YOGASNP1", 8) && old.bytes && old.bytes <= kLogBytes && old.sequence < (1ull << 48) && old.sequence > *newest)
+                    *newest = old.sequence;
+            }
+            return true;
+        });
+    if (archived) {
+        nextSequence = archive.sequence;
+        printf("Surface boot: entry=%s log=%u of %u\n", entry, archive.chosen + 1, archive.count);
+    } else {
+        printf("Surface boot: entry=%s log=single\n", entry);
+    }
+    if (!archived && (several || !yogaUsbLogOpen(lba, kFileBlocks, identity))) {
         printf("Yoga boot log: external save unavailable (invalid log region)\n");
         return;
     }
     // Read the committed headers before writing a new generation.
-    constexpr uint32_t slots[] = {1, 1 + kSlotBlocks};
-    for (uint32_t slot : slots) {
+    if (!archived) for (uint32_t slot : slots) {
         if (!yogaUsbLogRead(slot, transfer, 1)) {
             printf("Yoga boot log: could not read the snapshot headers\n");
             return;

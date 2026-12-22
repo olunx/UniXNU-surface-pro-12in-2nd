@@ -336,7 +336,7 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
     return result;
 }
 
-bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t identity[16])
+bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t *identity, unsigned known)
 {
     const uint64_t sectors = static_cast<uint64_t>(blocks) * kSectorsPerBlock;
     if (!storageReady || !lba || (lba % kSectorsPerBlock) || lba >= storage.sectors ||
@@ -346,7 +346,7 @@ bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t identity[16])
     uint8_t header[28];
     const volatile uint8_t *dma = storage.buffer;
     for (unsigned i = 0; i < sizeof(header); ++i) header[i] = dma[i];
-    if (memcmp(header, "YOGALOG1", 8) || memcmp(header + 8, identity, 16)) return false;
+    if (memcmp(header, "YOGALOG1", 8) || memcmp(header + 8, identity, known)) return false;
     uint32_t declaredBlocks;
     memcpy(&declaredBlocks, header + 24, sizeof(declaredBlocks));
     if (declaredBlocks != blocks) return false;
@@ -664,6 +664,27 @@ extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *out
         memcpy(buf, storage.buffer, bytes);
         if (outBytes) *outBytes = bytes;
     }
+    releaseBus();
+    IOLockUnlock(ioLock);
+    return ok;
+}
+
+bool yogaUsbFirmwareRead(uint32_t block, uint8_t *bytes, uint32_t count)
+{
+    constexpr uint32_t limit = 16384;                       // kSurfaceFirmwareBlocks
+    uint64_t lba = 0;
+    unsigned regions = 0;
+    uint8_t identity[4];
+    if (!yogaUsbLogsArgument(&lba, &regions, identity) || !lba || lba % kSectorsPerBlock) return false;
+    lba += (1ull << 30) / YOGA_USB_SECTOR_BYTES;            // FW_OFFSET in tools/make-surface-usb-disk.py
+    if (!count) return true;
+    const uint64_t first = lba + block * uint64_t(kSectorsPerBlock);
+    if (!storageReady || !bytes || block >= limit || count > limit - block || count > YOGA_USB_READ_BYTES / 4096 || first >= storage.sectors ||
+        count * kSectorsPerBlock > storage.sectors - first || first > UINT32_MAX) return false;
+    IOLockLock(ioLock);
+    if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+    const bool ok = !yoga_usb_msc_read(&storage, static_cast<uint32_t>(first), count * kSectorsPerBlock);
+    if (ok) memcpy(bytes, storage.buffer, count * 4096);
     releaseBus();
     IOLockUnlock(ioLock);
     return ok;

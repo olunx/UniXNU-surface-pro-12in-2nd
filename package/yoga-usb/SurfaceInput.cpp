@@ -4,7 +4,10 @@
 // on a register ends that thread, not the system. Where things are: the ACPI tables of this machine (SSH on UR23, ITCH on I2C9) and
 // Linux's glymur.dtsi and gcc-glymur.c.
 #include "SurfaceInput.h"
+#include "SurfaceFirmware.h"
+#include "SurfaceSwitch.h"
 #include "surface_geni.h"
+#include "surface_hci.h"
 #include "surface_sam.h"
 #include "surface_touch.h"
 #include "usb_hid.h"
@@ -377,62 +380,90 @@ void touchThread(void *, wait_result_t)
 }
 
 // ---- The Bluetooth half of the wireless card ----------------------------------------------------------------------------------------
-// surface-bt=1: switched on (pin 116) and asked once for its version, as Linux's btqca.c does first. Nothing is loaded into it and no
-// Bluetooth device appears in macOS. Its address is not read.
+// surface-bt=1: switched on (pin 116), asked for its version, given its patch and settings from the system disk (SurfaceFirmware.h), reset, and left
+// listening for eight seconds to count what advertises nearby (surface_hci.c). No Bluetooth device appears in macOS yet. Its address is not read, and
+// nothing that names another device is logged.
 
-struct Bluetooth { Registers gcc, uart, pins; geni_uart line; };
+struct Bluetooth { Registers gcc, uart, pins; geni_uart line; hci port; };
 Bluetooth *gBluetooth;
 
-int bluetoothAsk()
+int bluetoothLoad(const char *name)
+{
+    uint8_t *file = nullptr;
+    size_t size = 0;
+    int r = surface_firmware_get(name, &file, &size);
+    if (r) {
+        IOLog("Surface Bluetooth: no %s on the disk (%d)\n", name, r);
+        return r;
+    }
+    uint64_t begin = 0, end = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &begin);
+    r = hci_load(&gBluetooth->port, file, static_cast<uint32_t>(size));
+    absolutetime_to_nanoseconds(mach_absolute_time(), &end);
+    IOLog("Surface Bluetooth: %s, %lu bytes in %llu ms: %d (events=%u line errors=%llu)\n", name, size, (end - begin) / 1000000, r, gBluetooth->port.events, gBluetooth->line.errors);
+    IOFreeData(file, (size + 4095) & ~size_t(4095));
+    return r;
+}
+
+int bluetoothStart()
 {
     gBluetooth = static_cast<Bluetooth *>(IOMallocZero(sizeof(Bluetooth)));
-    if (!gBluetooth) return -2;
+    if (!gBluetooth) return -12;
     Registers &pins = gBluetooth->pins;
-    if (!pins.open(kPins, 0x75000)) return -3;
+    if (!pins.open(kPins, 0x75000)) return -13;
     for (unsigned n = 56; n < 60; ++n)
-        if (!pinFunction("Bluetooth", pins, n, 1, 0)) return -3;
-    if (!clocks(kBluetoothEngine, gBluetooth->gcc)) return -4;
-    if (!gBluetooth->uart.open(kBluetoothEngine.registers, 0x4000)) return -5;
+        if (!pinFunction("Bluetooth", pins, n, 1, 0)) return -13;
+    if (!clocks(kBluetoothEngine, gBluetooth->gcc)) return -14;
+    if (!gBluetooth->uart.open(kBluetoothEngine.registers, 0x4000)) return -15;
     static const geni_uart_io io = {nullptr, [](void *, uint32_t at) { return gBluetooth->uart.read(at); },
                                     [](void *, uint32_t at, uint32_t v) { gBluetooth->uart.write(at, v); }, [](void *, uint32_t us) { IODelay(us); }};
     const int started = geni_uart_start(&gBluetooth->line, &io, wrapperVersion(kBluetoothEngine), 4);
     IOLog("Surface Bluetooth: UART %d: protocol=%u version=%x fault=%u\n", started, gBluetooth->line.protocol, gBluetooth->line.version, unsigned(gBluetooth->uart.faulted));
-    if (started || gBluetooth->uart.faulted) return -6;
+    if (started || gBluetooth->uart.faulted) return -16;
     if (pinHigh("Bluetooth", pins, 116)) IOSleep(200);
-    static const uint8_t ask[] = {0x01, 0x00, 0xfc, 0x01, 0x19};
-    uint8_t answer[64];
-    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    hci &port = gBluetooth->port;
+    port.send = [](void *, const uint8_t *bytes, uint32_t length) { return geni_uart_send(&gBluetooth->line, bytes, length); };
+    port.receive = [](void *, uint8_t *bytes, uint32_t room) { return geni_uart_receive(&gBluetooth->line, bytes, room); };
+    port.wait_ms = [](void *, uint32_t ms) { IOSleep(ms); };
+    hci_version version = {};
+    int r = HCI_SILENT;
+    for (unsigned attempt = 0; attempt < 3 && r; ++attempt) {
         if (attempt == 2) gBluetooth->uart.write(0x25c, gBluetooth->uart.read(0x25c) | 2u);      // without waiting for its flow control
-        while (geni_uart_receive(&gBluetooth->line, answer, sizeof(answer))) {}
-        const int sent = geni_uart_send(&gBluetooth->line, ask, sizeof(ask));
-        uint32_t length = 0;
-        for (unsigned n = 0; n < 50 && length + 4 <= sizeof(answer); ++n) {
-            IOSleep(10);
-            length += geni_uart_receive(&gBluetooth->line, answer + length, sizeof(answer) - length);
-        }
-        char line[2 * sizeof(answer) + 1] = "";
-        for (uint32_t n = 0; n < length; ++n) snprintf(line + 2 * n, 3, "%02x", answer[n]);
-        IOLog("Surface Bluetooth: version asked: sent=%d answer=%u bytes %s (irq=%x rx=%x)\n", sent, length, line, gBluetooth->line.last_irq, gBluetooth->line.last_rx);
-        if (length >= 7 && answer[0] == 0x04) return 0;
-        if (gBluetooth->uart.faulted) return -7;
+        r = hci_version_get(&port, &version);
+        IOLog("Surface Bluetooth: version: %d product=%x soc=%x rom=%x patch=%x (irq=%x rx=%x skipped=%u)\n", r, version.product, version.soc, version.rom, version.patch,
+              gBluetooth->line.last_irq, gBluetooth->line.last_rx, port.skipped);
+        if (gBluetooth->uart.faulted) return -17;
     }
-    return -8;
+    if (r) return r;
+    IOSleep(2200);                                          // on the disk before the next step
+    if (version.rom != 0x200) return -18;                   // the files on the disk are for this ROM (names end in 20)
+    if ((r = bluetoothLoad("hmtbtfw20.tlv"))) return r;
+    IOSleep(10);
+    const int board = hci_board_get(&port, &version);
+    IOLog("Surface Bluetooth: board %x (%d)\n", version.board, board);
+    if ((r = bluetoothLoad(version.board == 0x10f ? "hmtnv20.b10f" : version.board == 0x112 ? "hmtnv20.b112" : "hmtnv20.bin"))) return r;
+    uint8_t v[8] = {};
+    r = hci_ready(&port, v);
+    IOLog("Surface Bluetooth: running: %d hci=%x.%02x%02x lmp=%x maker=%02x%02x\n", r, v[0], v[2], v[1], v[3], v[5], v[4]);
+    if (r) return r;
+    r = hci_listen(&port, 8000);
+    IOLog("Surface Bluetooth: listened 8 s: %d, %u advertising reports\n", r, port.reports);
+    return r;
 }
 
 void bluetoothThread(void *, wait_result_t)
 {
     IOSleep(20000);
-    const int failed = bluetoothAsk();
+    const int failed = bluetoothStart();
     if (gBluetooth && gBluetooth->line.io.rd) geni_uart_stop(&gBluetooth->line);
     gBluetoothState = failed ? failed : 1;
-    IOLog("Surface Bluetooth: %s (%d)\n", failed ? "no answer" : "the chip answers", failed);
+    IOLog("Surface Bluetooth: %s (%d)\n", failed ? "stopped" : "works", failed);
     thread_terminate(current_thread());
 }
 
 void begin(const char *argument, void (*body)(void *, wait_result_t), volatile int &state)
 {
-    unsigned wanted = 0;
-    if (!PE_parse_boot_argn(argument, &wanted, sizeof(wanted)) || wanted != 1) return;
+    if (surfaceSwitch(argument) != 1) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else state = -1;
@@ -442,9 +473,9 @@ void begin(const char *argument, void (*body)(void *, wait_result_t), volatile i
 
 extern "C" void surface_input_probe(void)
 {
-    begin("surface-cover", coverThread, gCoverState);
-    begin("surface-touch", touchThread, gTouchState);
-    begin("surface-bt", bluetoothThread, gBluetoothState);
+    begin("cover", coverThread, gCoverState);
+    begin("touch", touchThread, gTouchState);
+    begin("bt", bluetoothThread, gBluetoothState);
 }
 
 extern "C" void surface_input_report(void)

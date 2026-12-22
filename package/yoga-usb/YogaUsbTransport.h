@@ -7,12 +7,17 @@
 bool yogaUsbStart(const char **reason);
 bool yogaUsbRootRange(uint64_t *first, uint64_t *last, const char **reason);
 IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer);
-bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t identity[16]);
+// known: how many bytes of the identity are given (16, or 4 with surface-logs=).
+bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t *identity, unsigned known = 16);
+// surface-logs=<first sector>,<regions>,<first 4 bytes of the disk's identity>: the logs, 1 GiB further on the wireless firmware image.
+bool yogaUsbLogsArgument(uint64_t *first, unsigned *count, uint8_t identity[4]);
 bool yogaUsbLogLock(bool panic, bool queue = false);
 void yogaUsbLogUnlock(bool panic);
 bool yogaUsbLogRead(uint32_t block, uint8_t *bytes, uint32_t count);
 bool yogaUsbLogWrite(uint32_t block, const uint8_t *bytes, uint32_t count);
 bool yogaUsbLogSync();
+// The wireless firmware image, read only. count 0 asks whether there is a surface-logs argument to find it by.
+bool yogaUsbFirmwareRead(uint32_t block, uint8_t *bytes, uint32_t count);
 // The Data partition (surface-data=): the persistent store's window, in 4096-byte blocks from its start.
 bool yogaUsbDataConfigured();
 bool yogaUsbDataOpen(uint64_t blocks, const char **why);

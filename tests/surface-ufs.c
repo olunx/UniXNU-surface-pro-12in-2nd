@@ -1,0 +1,88 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* cc -Ipackage/yoga-usb tests/surface-ufs.c package/yoga-usb/surface_ufs.c */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "surface_ufs.h"
+
+#define BUS 0x8c0000000ull
+static uint32_t regs[0x100 / 4], hang, ocs, sense, faultAt, count, doorbells, commands[256];
+static uint8_t *memory;
+static uint32_t size = UFS_DATA_AT + 0x40000;
+static uint8_t *at(uint64_t bus, uint32_t n) { assert(bus >= BUS && bus + n <= BUS + size); return memory + (bus - BUS); }
+static uint32_t le(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static void serve(void)
+{
+    uint8_t *d = at(regs[0x50 / 4] | (uint64_t)regs[0x54 / 4] << 32, 32);
+    assert(regs[0x60 / 4] == 1 && le(d) >> 28 == 1 && d[8] == 0x0f && !(le(d) >> 23 & 1));       /* no inline encryption */
+    const uint32_t direction = le(d) >> 25 & 3;
+    uint8_t *c = at(le(d + 16) | (uint64_t)le(d + 20) << 32, 0x420), *r = c + 4 * (d[26] | d[27] << 8), *p = c + 4 * (d[30] | d[31] << 8);
+    ++doorbells;
+    if (hang) return;
+    d[8] = (uint8_t)ocs;
+    if (c[0] == 0) { r[0] = 0x20; regs[0x58 / 4] = 0; return; }
+    assert(c[0] == 1);
+    const uint8_t *cdb = c + 16;
+    ++commands[cdb[0]];
+    assert(strchr("\x03\x12\x25\x28\xa0", cdb[0]) || !cdb[0]);
+    const uint32_t want = (uint32_t)c[12] << 24 | c[13] << 16 | c[14] << 8 | c[15];
+    r[0] = 0x21; r[2] = c[2];
+    if (sense) { --sense; r[7] = 2; regs[0x58 / 4] = 0; return; }
+    if (want) {
+        assert(direction == 2 && c[1] == 0x40 && d[28] == 1 && le(p + 12) + 1 == want);
+        uint8_t *o = at(le(p) | (uint64_t)le(p + 4) << 32, want);
+        if (cdb[0] == 0x25) { const uint8_t a[8] = {0, 0x1d, 0xff, 0xff, 0, 0, 0x10, 0}; memcpy(o, a, 8); }
+        if (cdb[0] == 0x28) { assert(want == 4096u * (cdb[7] << 8 | cdb[8])); memset(o, cdb[5], want); }
+    } else assert(!direction && !c[1]);
+    regs[0x58 / 4] = 0;
+}
+static int rd(void *x, uint32_t o, uint32_t *v) { (void)x; if (faultAt && ++count == faultAt) return 1; *v = regs[o / 4]; return 0; }
+static int wr(void *x, uint32_t o, uint32_t v)
+{
+    (void)x;
+    if (faultAt && ++count == faultAt) return 1;
+    assert(o == 0x50 || o == 0x54 || o == 0x58 || o == 0x60);       /* never the enable, link or interrupt registers */
+    regs[o / 4] = v;
+    if (o == 0x58) serve();
+    return 0;
+}
+static void nap(void *x, uint32_t us) { (void)x; (void)us; }
+static void publish(void *x) { (void)x; }
+static struct ufs start(void)
+{
+    memset(regs, 0, sizeof regs);
+    regs[0] = 1u << 24 | 31; regs[8 / 4] = 0x300; regs[0x30 / 4] = 0x10f; regs[0x34 / 4] = 1;
+    hang = ocs = sense = faultAt = count = 0;
+    return (struct ufs){.rd = rd, .wr = wr, .wait_us = nap, .publish = publish, .memory = memory, .address = BUS, .bytes = size};
+}
+int main(void)
+{
+    memory = aligned_alloc(4096, size);
+    uint32_t blocks, bytes;
+    struct ufs u = start();
+    assert(!ufs_take(&u) && u.version == 0x300);
+    sense = 1;
+    assert(!ufs_capacity(&u, 0, &blocks, &bytes) && blocks == 0x1e0000 && bytes == 4096);
+    assert(!ufs_read(&u, 0, 1, 1, bytes) && memory[UFS_DATA_AT] == 1 && !ufs_read(&u, 0, 7, 64, bytes) && memory[UFS_DATA_AT + 0x3ffff] == 7);
+    assert(ufs_read(&u, 0, 7, 65, bytes) == UFS_NO_ROOM);
+    const uint32_t before = doorbells;
+    for (unsigned op = 0; op < 256; ++op) {                 /* of all commands there are, only these reach the drive */
+        uint8_t command[16] = {(uint8_t)op};
+        const int r = ufs_command(&u, 0, command, 10, 0);
+        assert(r == (op == 0 || op == 3 || op == 0x12 || op == 0x25 || op == 0x28 || op == 0xa0 ? UFS_OK : UFS_FORBIDDEN));
+    }
+    assert(doorbells == before + 6 && !commands[0x2a] && !commands[0x42] && !commands[0x55] && !commands[4]);
+    ufs_leave(&u);
+    assert(!regs[0x60 / 4] && ufs_read(&u, 0, 1, 1, 4096) == UFS_NOT_RUNNING);
+    u = start(); regs[0x34 / 4] = 0; assert(ufs_take(&u) == UFS_NOT_RUNNING && !regs[0x50 / 4]);
+    u = start(); regs[0] |= 3u << 29; assert(ufs_take(&u) == UFS_NOT_RUNNING);
+    u = start(); regs[0x30 / 4] = 0; assert(ufs_take(&u) == UFS_NOT_RUNNING);
+    u = start(); regs[0x58 / 4] = 4; assert(ufs_take(&u) == UFS_BUSY && !regs[0x50 / 4]);
+    u = start(); hang = 1; assert(ufs_take(&u) == UFS_TIMEOUT);
+    u = start(); ocs = 5; assert(ufs_take(&u) == UFS_FAILED && u.last_ocs == 5);
+    u = start(); assert(!ufs_take(&u)); sense = 9; assert(ufs_capacity(&u, 0, &blocks, &bytes) == UFS_CHECK);
+    for (unsigned n = 1; n < 12; ++n) { u = start(); faultAt = n; assert(ufs_take(&u) == UFS_FAULT || n > 11 || count < n); }
+    printf("PASS: internal storage read, every writing command refused, controller off, busy, hanging and faulting\n");
+    return 0;
+}

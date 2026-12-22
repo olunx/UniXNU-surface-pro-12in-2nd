@@ -7,6 +7,7 @@
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include "SurfaceSwitch.h"
 
 extern "C" {
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
@@ -122,8 +123,7 @@ void body(void *, wait_result_t)
 
 extern "C" void surface_probe_probe(void)
 {
-    unsigned wanted = 0;
-    if (!PE_parse_boot_argn("surface-probe", &wanted, sizeof(wanted)) || wanted != 1) return;
+    if (surfaceSwitch("probe") != 1) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

@@ -22,43 +22,49 @@ add = ["surface-gpu-hang-test=1"]
 [[variant]]
 id = "cover"
 title = "3  Keyboard cover, touchpad and battery"
-add = ["surface-cover=1"]
+add = ["surface-on=cover"]
 
 # The touchscreen as a pointer: tap, drag, two fingers scroll, long press for the right button. surface-touch-map=1, 2, 4 (or their sum)
 # swaps the axes, mirrors x, mirrors y.
 [[variant]]
 id = "touch"
 title = "4  Touchscreen"
-add = ["surface-touch=1"]
+add = ["surface-on=touch"]
 
 # The processor's sustained level, asked of its power controller; back to the firmware's when it gets hot.
 [[variant]]
 id = "perf"
 title = "5  Faster processor"
-add = ["surface-perf=1"]
+add = ["surface-on=perf"]
 
-# The wireless card: its PCIe link and identity, and the version of its Bluetooth half. No network and no Bluetooth yet.
+# The wireless card: both halves get their firmware and are started; Bluetooth counts what advertises nearby. No network and no Bluetooth in macOS yet.
 [[variant]]
 id = "wifi"
-title = "6  Wireless card: first contact, no network yet"
-add = ["surface-wifi=1", "surface-bt=1"]
+title = "6  Wireless card: start its firmware, no network yet"
+add = ["surface-on=wifi:3,bt"]
 
 # Reads only: PCIe ports, internal storage controller, pins.
 [[variant]]
 id = "probe"
 title = "7  Look at parts without a driver (reads only)"
-add = ["surface-probe=1"]
+add = ["surface-on=probe"]
 
-# To be used once the entries 3 to 5 have worked one by one.
+# Everything above from 3 on in one boot: the quickest way through them. If it does not come up, the entries by themselves say which one it was.
 [[variant]]
-id = "drivers"
-title = "8  Cover, touchscreen and faster processor together"
-add = ["surface-cover=1", "surface-touch=1", "surface-perf=1"]
+id = "all"
+title = "8  All new drivers together"
+add = ["surface-on=cover,touch,perf,wifi:3,bt,probe"]
+
+# The internal storage, reading only (size, partition table, speed); every writing command is refused in the driver. Not part of "all".
+[[variant]]
+id = "ufs"
+title = "9  Internal storage: read-only test"
+add = ["surface-on=ufs"]
 
 # 572 MHz. Boot 31 hung with it, but with the 14 GiB window, which fails by itself at times: to be tried once with 6 GiB.
 [[variant]]
 id = "opp572"
-title = "9  GPU at 572 MHz (experiment)"
+title = "-  GPU at 572 MHz (experiment)"
 add = ["surface-gpu-opp=2"]
 
 # Turnip renders through tile memory again. Boot 22 showed misplaced tiles with it; the GPU's unit counters tell what it saves.

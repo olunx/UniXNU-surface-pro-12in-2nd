@@ -207,9 +207,75 @@ int pcie_card_find(struct pcie_port *p, struct pcie_card *card)
     return p->faults ? PCIE_FAULT : r;
 }
 
+/* One window of the translation unit; inbound ones (from the card) sit 0x100 behind the outbound ones. */
+static int translate(struct pcie_port *p, uint32_t at, uint32_t type, uint64_t from, uint32_t bytes, uint64_t to)
+{
+    const uint64_t last = from + bytes - 1;
+    wr(p, PCIE_ATU, at + 0x04, 0);
+    wr(p, PCIE_ATU, at + 0x00, type);
+    wr(p, PCIE_ATU, at + 0x08, (uint32_t)from);
+    wr(p, PCIE_ATU, at + 0x0c, (uint32_t)(from >> 32));
+    wr(p, PCIE_ATU, at + 0x10, (uint32_t)last);
+    wr(p, PCIE_ATU, at + 0x20, (uint32_t)(last >> 32));
+    wr(p, PCIE_ATU, at + 0x14, (uint32_t)to);
+    wr(p, PCIE_ATU, at + 0x18, (uint32_t)(to >> 32));
+    wr(p, PCIE_ATU, at + 0x04, 1u << 31);
+    return until(p, PCIE_ATU, at + 0x04, 1u << 31, 1u << 31, 1000) && rd(p, PCIE_ATU, at + 0x14) == (uint32_t)to && rd(p, PCIE_ATU, at + 0x18) == (uint32_t)(to >> 32);
+}
+
+int pcie_card_open(struct pcie_port *p, const struct pcie_card *card, uint64_t physical, uint32_t bytes, struct pcie_window *window)
+{
+    enum { BAR = 0x78400000, ROOM = 0x400000, SEEN = 0xa0000000 };
+    *window = (struct pcie_window){0};
+    if (!bytes || physical & 0xffffu || bytes & 0xffffu || bytes > 0x10000000u) return PCIE_NO_ROOM;
+
+    /* SMMUv3: CR0 0x20 (acknowledged at 0x24), what a stream does while it is off: GBPA 0x44, bit 20 abort, bit 31 update. */
+    const uint32_t on = rd(p, PCIE_SMMU, 0x20), bypass = rd(p, PCIE_SMMU, 0x44);
+    window->smmu = on;
+    window->gbpa = bypass;
+    if (on & 1u) {
+        wr(p, PCIE_SMMU, 0x20, 0);
+        if (!until(p, PCIE_SMMU, 0x24, 0xf, 0, 10000)) return p->faults ? PCIE_FAULT : PCIE_SMMU_STAYS;
+    }
+    if (bypass >> 20 & 1u) {
+        if (!until(p, PCIE_SMMU, 0x44, 1u << 31, 0, 10000)) return p->faults ? PCIE_FAULT : PCIE_SMMU_STAYS;
+        wr(p, PCIE_SMMU, 0x44, (rd(p, PCIE_SMMU, 0x44) & ~(1u << 20)) | 1u << 31);
+        if (!until(p, PCIE_SMMU, 0x44, 1u << 31 | 1u << 20, 0, 10000)) return p->faults ? PCIE_FAULT : PCIE_SMMU_STAYS;
+    }
+
+    if (!translate(p, 0x000, 4, 0x78005000u, 0x100000, 1u << 24) || !translate(p, 0x200, 0, BAR, ROOM, BAR)) return PCIE_FAULT;
+    wr(p, PCIE_DBI, 0x20, ((BAR + ROOM - 1) & 0xfff00000u) | (BAR >> 16 & 0xfff0u));
+    const uint32_t was = rd(p, PCIE_CONFIG, 0x10);
+    wr(p, PCIE_CONFIG, 0x10, ~0u);
+    const uint32_t mask = rd(p, PCIE_CONFIG, 0x10), size = ~(mask & ~0xfu) + 1;
+    if (p->faults) return PCIE_FAULT;
+    if (mask & 1u || !size || size & (size - 1) || size > ROOM || size < 0x200000u) {
+        wr(p, PCIE_CONFIG, 0x10, was);
+        return PCIE_NO_BAR;
+    }
+    wr(p, PCIE_CONFIG, 0x10, BAR);
+    if ((mask & 6u) == 4u) wr(p, PCIE_CONFIG, 0x14, 0);
+    if (card->pcie_cap) change(p, PCIE_CONFIG, card->pcie_cap + 0x10u, 3, 0);      /* no power saving of the link while the firmware loads */
+
+    window->registers = BAR;
+    window->bytes = size;
+    window->pcie_cap = card->pcie_cap;
+    window->msi_cap = card->msi_cap;
+    window->memory = SEEN;
+    if (!translate(p, 0x100, 0, SEEN, bytes, physical)) {
+        if (p->faults) return PCIE_FAULT;
+        wr(p, PCIE_ATU, 0x104, 0);                          /* no inbound window in this controller: the plain address, then */
+        window->memory = physical;
+    }
+    change(p, PCIE_DBI, 0x04, 0xffff, 6);
+    change(p, PCIE_CONFIG, 0x04, 0xffff, 6);
+    return p->faults ? PCIE_FAULT : PCIE_OK;
+}
+
 const char *pcie_step(int result)
 {
     static const char *const text[] = {"card found", "power domain stays off", "a clock does not start", "the firmware left the lanes without settings",
-                                       "the firmware left the pins alone", "the lanes do not get ready", "no link", "link, but no answer from a card", "an access faulted"};
+                                       "the firmware left the pins alone", "the lanes do not get ready", "no link", "link, but no answer from a card", "an access faulted",
+                                       "no usable register window", "the PCIe SMMU cannot be opened", "memory block not usable"};
     return result >= 0 && result < (int)(sizeof(text) / sizeof(text[0])) ? text[result] : "?";
 }

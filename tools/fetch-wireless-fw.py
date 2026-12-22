@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Fetch the wireless card's firmware (WCN7850: Wi-Fi and Bluetooth) from linux-firmware, each file pinned by size and SHA-256, and pack it
+into the image tools/make-surface-usb-disk.py writes behind the boot logs on partition 4. The kernel reads it from there
+(package/yoga-usb/SurfaceFirmware.cpp). The files are redistributable (linux-firmware WHENCE, LICENSE.qcom and the ath12k notice); they are
+not committed to this repository. Files that are in --cache already and match are not fetched again.
+
+    fetch-wireless-fw.py OUTPUT.img [--cache DIRECTORY]
+"""
+import argparse
+import hashlib
+import importlib.util
+from pathlib import Path
+import struct
+import zlib
+
+spec = importlib.util.spec_from_file_location('gpu_fw', Path(__file__).resolve().parent / 'fetch-yoga-gpu-fw.py')
+gpu = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gpu)                       # its COMMIT, mirrors and retry
+
+BLOCK = 4096
+FILES = (
+    ('ath12k/WCN7850/hw2.0/amss.bin', 6090816, '43aadfd3df887f27de74020273aee484bac6a31dd53068f91baf2a9b094d6a68'),
+    ('ath12k/WCN7850/hw2.0/m3.bin', 299660, '0e72f44df7defc269fe92dcea25d4d409046c04b77d41c510c52879b3dfc1055'),
+    ('ath12k/WCN7850/hw2.0/board-2.bin', 2253964, '1abee7132dbccb523cca44a8de4e8968aa7bf5a5fcc032c338f687f94ea5bf4e'),
+    ('qca/hmtbtfw20.tlv', 270120, 'f1c00f4640a5c4e5dc36a2574d3d1d0afcfd1ab58a84f217dce4b1bb73cba981'),
+    ('qca/hmtnv20.bin', 9508, 'c26b340bbc8b617304610c774627ac4879194705eea7a7c7b13e3593903befd9'),
+    ('qca/hmtnv20.b10f', 9556, 'f8d027c5f0ea54456d23b903c55e1a87b06df97ff26b83e3fd02ac6b265b5264'),
+    ('qca/hmtnv20.b112', 9556, 'f8d027c5f0ea54456d23b903c55e1a87b06df97ff26b83e3fd02ac6b265b5264'),
+)
+
+
+def pack(files):
+    """Block 0: SURFFW01, count, total blocks, CRC-32 of the entries; then per file name[48], first block, bytes, CRC-32. Files follow on blocks."""
+    entries, bodies, block = b'', b'', 1
+    for name, data in files:
+        if len(name.encode()) > 47:
+            raise SystemExit(f'{name}: name too long')
+        entries += struct.pack('<48sIII', name.encode(), block, len(data), zlib.crc32(data))
+        padded = data + bytes(-len(data) % BLOCK)
+        bodies += padded
+        block += len(padded) // BLOCK
+    head = struct.pack('<8sIII', b'SURFFW01', len(files), block, zlib.crc32(entries)) + entries
+    if len(head) > BLOCK:
+        raise SystemExit('too many files')
+    return head + bytes(BLOCK - len(head)) + bodies
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--cache', type=Path)
+    args = parser.parse_args()
+    files = []
+    for path, size, digest in FILES:
+        name = path.rsplit('/', 1)[1]
+        kept = args.cache / name if args.cache else None
+        data = kept.read_bytes() if kept and kept.is_file() else b''
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            data = gpu.download(path)
+            if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+                raise SystemExit(f'{path}: {len(data)} bytes, not the pinned file')
+            if kept:
+                args.cache.mkdir(parents=True, exist_ok=True)
+                kept.write_bytes(data)
+        files.append((name, data))
+    image = pack(files)
+    args.output.write_bytes(image)
+    print(f'{args.output}: {len(files)} files, {len(image)} bytes')
+
+
+if __name__ == '__main__':
+    main()

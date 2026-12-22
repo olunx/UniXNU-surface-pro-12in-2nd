@@ -206,6 +206,7 @@ say "Check the porting record and run the host tests"
 (cd UniXNU && python3 scripts/porting-record.py check --device ../UniXNU-surface-pro-12in-2nd)
 python3 UniXNU-surface-pro-12in-2nd/tests/yoga-launch-policy.py UniXNU
 python3 UniXNU-surface-pro-12in-2nd/tests/yoga-worker.py
+python3 UniXNU-surface-pro-12in-2nd/tests/boot-args.py
 
 say "Resolve the configuration, fetch components and system image members, assemble the tree"
 (
@@ -243,6 +244,7 @@ export YOGA_ISC_HEADER="$RUNNER_TEMP/YogaIscSeed.h"
 say "Fetch the hash-pinned public GPU firmware"
 python3 UniXNU-surface-pro-12in-2nd/tools/fetch-yoga-gpu-fw.py "$RUNNER_TEMP/YogaGen70500Fw.h"
 export YOGA_GPU_FW_HEADER="$RUNNER_TEMP/YogaGen70500Fw.h"
+python3 UniXNU-surface-pro-12in-2nd/tools/fetch-wireless-fw.py "$RUNNER_TEMP/wireless-fw.img" --cache "$WORK/cache/wireless-fw"
 
 say "Bundle the original trust caches, verify the APFS windows and generate Data"
 UNIXNU_OUT_DIR="$(cd UniXNU && ./unixnu status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')"
@@ -303,6 +305,12 @@ if [[ -f "$WORK/private/account-data.dbr" ]]; then
     say "Use the Data volume with your account ($data_seed). The bundle then holds that account's password: do not upload it"
 fi
 
+# What the next step of the port has to know about this build; it comes back with the logs. Not worth failing for.
+room="$(python3 UniXNU-surface-pro-12in-2nd/tools/kernel-room.py "$UNIXNU_OUT_DIR/kernel/kernel.macho" || echo '{}')"
+[[ -n "$room" ]] || room='{}'
+build_note="{\"revision\": \"$(git -C "$DEVICE" rev-parse HEAD)\", \"room\": $room}"
+echo "$build_note"
+
 say "Seal and verify the USB root loader bundle"
 rm -rf stage1-out
 python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
@@ -313,6 +321,8 @@ python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
     --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
     --root-policies "$UNIXNU_OUT_DIR/tree/build/sheng-source-storage/root-policies.bin" \
     --data-seed "$data_seed" \
+    --wireless-fw "$RUNNER_TEMP/wireless-fw.img" \
+    --build-note "$build_note" \
     --trust-cache "$RUNNER_TEMP/yoga-owner.trustcache" \
     --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
     --output-dir stage1-out

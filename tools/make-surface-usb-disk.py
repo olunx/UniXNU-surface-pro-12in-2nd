@@ -6,10 +6,12 @@
         --bundle surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
     sudo python3 make-surface-usb-disk.py --update-loader --bundle surface-pro-12in-2nd-usb-root-esp.zip
     sudo python3 make-surface-usb-disk.py --update-loader --new-data --bundle surface-pro-12in-2nd-usb-root-esp.zip
-    sudo python3 make-surface-usb-disk.py --dump-log kernel-boot-log.bin
+    sudo python3 make-surface-usb-disk.py --dump-log surface-logs.zip
 
 --update-loader replaces only the loader, kernel and boot menu on partition 1 of a disk this tool made;
-the system images and the partition table stay as they are, and the boot log is emptied.
+the system images and the partition table stay as they are, and so do the logs of the boots so far.
+--dump-log writes the logs of all boots on the disk, one text file each, into one zip file. The disk holds the last 64; --clear-logs, with
+--update-loader, drops them. (A file name that does not end in .zip gets the newest boot's raw log region, for tools/read-yoga-boot-log.py.)
 --new-data, with --update-loader, gives macOS on the Surface a Data partition (partition 5, in the free space behind the others;
 nothing else on the disk moves), or marks the one that is there to be started over, which drops everything saved in it. The
 kernel then keeps the Data volume there instead of in memory, and later --update-loader runs leave it alone. The saved Data belongs
@@ -23,8 +25,9 @@ The disk is ERASED. It gets a GPT with four partitions, all on 1 MiB boundaries:
 
     1  EFI system partition, FAT32   the UniXNU loader, kernel and boot menu from the CI bundle
     2  root windows, raw             SHNGROOT header and the OS, SystemOS and App images of the IPSW
-    3  boot log, raw                 YOGALOG1 header; the kernel writes its console log here
-    4  data journal, raw             reserved, left unused
+    3  boot log, raw                 YOGALOG1 header; the log of a kernel that does not know the logs on partition 4
+    4  boot logs, raw                64 regions laid out as partition 3, one for each boot, the oldest reused;
+                                     from 1 GiB on the wireless firmware of the bundle (public linux-firmware files)
     5  Data, raw                     only after --new-data: the changed pages of the macOS Data volume, not encrypted
 
 The kernel reads partitions 2 and 3 by absolute sector numbers that this tool appends to the boot
@@ -46,6 +49,7 @@ import json
 import os
 import plistlib
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -79,6 +83,11 @@ ESP_START = 2048                    # sectors: 1 MiB
 ESP_SECTORS = 2 * 1024 * MIB // SECTOR
 LOG_BLOCKS = 1027                   # 4096-byte blocks, as YogaBootLog expects
 LOG_SECTORS = 8 * MIB // SECTOR
+LOG_SNAPSHOTS = (1, 514)            # blocks of the two snapshot headers
+NOTE_OFFSET = 1020 * MIB            # one block: what the bundle says about its build, for the export of the logs
+FW_OFFSET = 1024 * MIB              # of the wireless firmware image in partition 4, behind the logs
+FW_LIMIT = 64 * MIB
+LOG_BOOTS = 64                      # log regions at the start of partition 4, package/yoga-usb/SurfaceLogArchive.h
 JOURNAL_SECTORS = 4 * 1024 * MIB // SECTOR
 DATA_SECTORS = 256 * 1024 * MIB // SECTOR        # at most; a smaller disk gives what it has
 DATA_NEW = b'SURFNEW1'                      # first block of a Data partition the kernel is to start over
@@ -376,8 +385,8 @@ def write_root(fd, base, placed, header, total):
     assert total % MIB == 0
 
 
-def write_log(fd, base):
-    identity = uuid.uuid4().bytes
+def write_log(fd, base, identity=None):
+    identity = identity or uuid.uuid4().bytes
     header = bytearray(4096)
     header[0:8] = b'YOGALOG1'
     header[8:24] = identity
@@ -388,6 +397,117 @@ def write_log(fd, base):
     if read_at(fd, base, 4096) != bytes(header):
         raise Refused('log header readback mismatch')
     return identity.hex()
+
+
+def log_regions(parts):
+    return [parts[4][0] * SECTOR + index * LOG_BLOCKS * 4096 for index in range(LOG_BOOTS)]
+
+
+def newest_snapshot(fd, base):
+    """The highest snapshot number in a log region, 0 if it holds none (what SurfaceLogArchive.h looks at)."""
+    best = 0
+    for block in LOG_SNAPSHOTS:
+        magic, sequence, _, size = struct.unpack_from('<8sQQI', read_at(fd, base + block * 4096, 4096), 0)
+        if magic == b'YOGASNP1' and 0 < size <= 2 * MIB and sequence < 1 << 48:
+            best = max(best, sequence)
+    return best
+
+
+def prepare_logs(fd, parts, clear):
+    """Make room for the logs of LOG_BOOTS boots, or keep what is there. Returns (log identity, boots kept)."""
+    regions = log_regions(parts)
+    first = read_at(fd, regions[0], 4096)
+    whole = first[:8] == b'YOGALOG1' and first[8:24] != bytes(16) and all(read_at(fd, base, 4096) == first for base in regions)
+    single = parts[3][0] * SECTOR
+    if whole and not clear:
+        if read_at(fd, single, 4096) != first:
+            write_log(fd, single, first[8:24])
+        return first[8:24].hex(), sum(newest_snapshot(fd, base) != 0 for base in regions)
+    identity = write_log(fd, single)
+    header = read_at(fd, single, 4096)
+    for base in regions:
+        for block in LOG_SNAPSHOTS:
+            write_at(fd, base + block * 4096, bytes(4096))
+    os.fsync(fd)
+    for base in regions:
+        write_at(fd, base, header)
+    os.fsync(fd)
+    if any(read_at(fd, base, 4096) != header or newest_snapshot(fd, base) for base in regions):
+        raise Refused('boot log regions: readback mismatch')
+    return identity, 0
+
+
+def write_firmware(fd, parts, bundle, manifest):
+    """The bundle's wireless firmware onto the disk; the kernel finds it from surface-logs=. False if the bundle has none."""
+    digest = manifest['sha256'].get('wireless-fw.img')
+    if not digest:
+        return False
+    data = (bundle / 'wireless-fw.img').read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest or data[:8] != b'SURFFW01' or len(data) % 4096 or len(data) > FW_LIMIT:
+        raise Refused('wireless-fw.img does not match the bundle manifest')
+    base = parts[4][0] * SECTOR + FW_OFFSET
+    if read_at(fd, base, len(data)) != data:
+        write_at(fd, base, data)
+        os.fsync(fd)
+        if read_at(fd, base, len(data)) != data:
+            raise Refused('wireless firmware: readback mismatch')
+    return True
+
+
+def write_note(fd, parts, manifest):
+    """Keeps the bundle's note about its build, together with the entry list, for pack_boots. Older ones stay in front of it, as many as fit."""
+    base = parts[4][0] * SECTOR + NOTE_OFFSET
+    line = json.dumps({'build': manifest.get('build', {}), 'entries': ['xnu', *manifest.get('boot_args_variants', {})]}).encode() + b'\n'
+    old = read_at(fd, base, 4096).rstrip(b'\0')
+    old = old[8:] if old[:8] == b'SURFNOTE' else b''
+    if old.endswith(line):
+        return
+    lines = (old + line).splitlines(keepends=True)
+    while len(b''.join(lines)) > 4088 and len(lines) > 1:
+        lines.pop(0)
+    data = b'SURFNOTE' + b''.join(lines)[:4088]
+    write_at(fd, base, data + bytes(4096 - len(data)))
+
+
+def read_note(fd, parts):
+    data = read_at(fd, parts[4][0] * SECTOR + NOTE_OFFSET, 4096)
+    return data[8:].rstrip(b'\0') if data[:8] == b'SURFNOTE' else b''
+
+
+def read_boots(fd, parts):
+    """[(snapshot number, raw region)] of the boots on the disk, oldest first; the single region of partition 3 last if only it has a log."""
+    found = []
+    for base in log_regions(parts):
+        number = newest_snapshot(fd, base)
+        if number and read_at(fd, base, 8) == b'YOGALOG1':
+            found.append((number, base))
+    if not found and newest_snapshot(fd, parts[3][0] * SECTOR):
+        found.append((1, parts[3][0] * SECTOR))
+    return [(number, read_at(fd, base, LOG_BLOCKS * 4096)) for number, base in sorted(found)]
+
+
+def pack_boots(boots, target, note=b''):
+    """One text file a boot, and a list of them. Returns the lines of the list."""
+    read_log = runpy.run_path(str(Path(__file__).resolve().parent / 'read-yoga-boot-log.py'))['read_log']
+    lines = []
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for index, (_, raw) in enumerate(boots, 1):
+            try:
+                _, panic, text = read_log(raw)
+            except ValueError:
+                archive.writestr(f'{index:02d}-damaged.bin', raw)
+                lines.append(f'{index:2d}  damaged, raw copy kept')
+                continue
+            entry = re.search(rb'Surface boot: entry=([A-Za-z0-9_]+)', text)
+            entry = entry.group(1).decode() if entry else 'unknown'
+            times = re.findall(rb'^\[(\d+)us\]', text, re.M)
+            seconds = int(times[-1]) // 1000000 if times else 0
+            archive.writestr(f'{index:02d}-{entry}{"-panic" if panic else ""}.txt', text)
+            lines.append(f'{index:2d}  {entry:10s} {seconds:5d} s{"  panic" if panic else ""}')
+        archive.writestr('boots.txt', '\n'.join(lines) + '\n')
+        if note:
+            archive.writestr('builds.txt', note)
+    return lines
 
 
 # --- partitioning ---------------------------------------------------------------------------------
@@ -706,9 +826,10 @@ def install_esp(bundle, files, config, line, storage_args, mount, report):
 
 # --- main -----------------------------------------------------------------------------------------
 
-def storage_arguments(starts, total_bytes, log_id):
+def storage_arguments(starts, total_bytes, log_id, archive=True):
+    """archive: the bundle's kernel keeps a log for each boot (its manifest says boot_logs); an older one knows the single region only."""
     return (f'yoga-usb-root-lba={starts[2][0]} yoga-usb-root-sectors={total_bytes // SECTOR} '
-            f'yoga-usb-log-lba={starts[3][0]} yoga-usb-log-id={log_id}'
+            + (f'surface-logs={starts[4][0]},{LOG_BOOTS},{log_id[:8]}' if archive else f'yoga-usb-log-lba={starts[3][0]} yoga-usb-log-id={log_id}')
             + (f' surface-data={starts[5][0]},{starts[5][1]}' if 5 in starts else ''))
 
 
@@ -731,13 +852,16 @@ def main():
     parser.add_argument('--new-data', action='store_true',
                         help='with --update-loader: make the partition that keeps the macOS Data volume, or start it over')
     parser.add_argument('--dump-log', type=Path, metavar='FILE',
-                        help='read-only: copy the boot log partition of the disk to FILE for tools/read-yoga-boot-log.py')
+                        help='read-only: the logs of all boots on the disk, as one zip file')
+    parser.add_argument('--clear-logs', action='store_true', help='with --update-loader: drop the logs of the boots so far')
     args = parser.parse_args()
     try:
         if sys.platform != 'darwin':
             raise Refused('This tool runs on macOS.')
         if args.new_data and not args.update_loader:
             raise Refused('--new-data goes with --update-loader and --bundle.')
+        if args.clear_logs and not args.update_loader:
+            raise Refused('--clear-logs goes with --update-loader and --bundle.')
         if args.list:
             list_disks()
             return
@@ -751,13 +875,21 @@ def main():
                 parts = read_gpt(fd)
                 if 3 not in parts or parts[3][1] != LOG_SECTORS:
                     raise Refused(f'{name} does not carry the layout of this tool.')
-                data = read_at(fd, parts[3][0] * SECTOR, LOG_BLOCKS * 4096)
+                if 4 not in parts or parts[4][1] != JOURNAL_SECTORS:
+                    raise Refused(f'{name} does not carry the layout of this tool.')
+                boots, note = read_boots(fd, parts), read_note(fd, parts)
             finally:
                 os.close(fd)
-            if data[:8] != b'YOGALOG1':
-                raise Refused(f'Partition 3 of {name} does not start with the boot log header.')
-            args.dump_log.write_bytes(data)
-            say(f'Wrote {args.dump_log} ({len(data)} bytes)')
+            if not boots:
+                raise Refused('No boot has written a log on this disk since it was prepared.')
+            if args.dump_log.suffix == '.zip':
+                for item in pack_boots(boots, args.dump_log, note):
+                    say(item)
+            else:
+                args.dump_log.write_bytes(boots[-1][1])
+            if os.environ.get('SUDO_UID', '').isdigit() and os.environ.get('SUDO_GID', '').isdigit():
+                os.chown(args.dump_log, int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID']))
+            say(f'Wrote {args.dump_log} ({args.dump_log.stat().st_size} bytes). It holds information about this machine: do not publish it.')
             return
         if args.update_loader:
             if not args.bundle or not args.bundle.exists():
@@ -792,14 +924,15 @@ def main():
                             add_data_partition(fd, *place)
                         mark_data_new(fd, place[0])
                     starts, total, _ = inspect_disk(fd)
-                    # A fresh, empty log: the next --dump-log then holds this boot only.
-                    log_id = write_log(fd, starts[3][0] * SECTOR)
+                    log_id, kept = prepare_logs(fd, starts, args.clear_logs)
+                    write_firmware(fd, starts, bundle, manifest)
+                    write_note(fd, starts, manifest)
                 finally:
                     os.close(fd)
                 if args.new_data:
                     time.sleep(3)        # macOS reads the partition table again when the writable node is closed
                 wait_for(name, f'/dev/r{name}s1')
-                storage_args = storage_arguments(starts, total, log_id)
+                storage_args = storage_arguments(starts, total, log_id, bool(manifest.get('boot_logs')))
                 report = {
                     'disk_bytes': int(info.get('TotalSize') or 0),
                     'partitions': {str(index): {'start_lba': start, 'sectors': sectors}
@@ -827,6 +960,7 @@ def main():
                 run('diskutil', 'eject', f'/dev/{name}', check=False, capture=True)
             say('')
             say(f'Done. Boot arguments: {storage_args}')
+            say(f'Logs: {kept} boots kept on the disk' if kept else 'Logs: empty; each boot from now on keeps its own')
             say({True: 'Data: starts new on partition 5 at the next boot; from then on it is kept.',
                  False: 'Data: kept on partition 5.' if 5 in starts else
                         'Data: in memory only, lost at power-off (--new-data makes a partition for it).'}[args.new_data])
@@ -863,11 +997,12 @@ def main():
                 starts = write_gpt(fd, total // SECTOR)
                 say('Writing the root windows (several minutes)')
                 write_root(fd, starts[2][0] * SECTOR, placed, header, total)
-                log_id = write_log(fd, starts[3][0] * SECTOR)
+                log_id = prepare_logs(fd, starts, True)[0]
+                write_firmware(fd, starts, bundle, manifest)
             finally:
                 os.close(fd)   # the last close of the writable whole-disk node makes macOS read the new table
             format_esp(name)
-            storage_args = storage_arguments(starts, total, log_id)
+            storage_args = storage_arguments(starts, total, log_id, bool(manifest.get('boot_logs')))
             report = {
                 'disk_bytes': int(info.get('TotalSize') or 0),
                 'partitions': {str(index): {'start_lba': start, 'sectors': sectors}

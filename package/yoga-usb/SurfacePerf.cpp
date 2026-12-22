@@ -3,6 +3,7 @@
 // after the other until the measured clock rises: a message to the first controller, one to the cluster's own controller, the cluster's
 // fast channel. The temperature sensors are read every two seconds; above 90 degrees the level goes back until they are under 80.
 // surface-perf=2 only looks and measures.
+#include "SurfaceSwitch.h"
 #include "surface_scmi.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -128,8 +129,7 @@ int setLevel(uint32_t level)
 
 void body(void *, wait_result_t)
 {
-    unsigned wanted = 0;
-    PE_parse_boot_argn("surface-perf", &wanted, sizeof(wanted));
+    const unsigned wanted = surfaceSwitch("perf");
     IOSleep(3000);
     gBefore = megahertz();
     for (unsigned n = 0; n < 8; ++n) (void)gSensors[n].open(0x0c22c000 + 0x1000 * n, 0x1000);
@@ -196,8 +196,8 @@ void body(void *, wait_result_t)
 
 extern "C" void surface_perf_probe(void)
 {
-    unsigned wanted = 0;
-    if (!PE_parse_boot_argn("surface-perf", &wanted, sizeof(wanted)) || !wanted || wanted > 2) return;
+    const unsigned wanted = surfaceSwitch("perf");
+    if (!wanted || wanted > 2) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else gState = -1;

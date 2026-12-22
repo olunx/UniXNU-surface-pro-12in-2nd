@@ -89,6 +89,7 @@ procedure = [
   "Build DarwinBoot.efi with tools/patch-darwinboot-el2.py and boot the plain Stage 1 ESP with Secure Boot off.",
 ]
 findings = [
+  "tools/pack-stage1-esp.py: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: changed in round 21 (see cpu, display, gpu and packaging). Nothing else specific to this area changed.",
   "tools/pack-stage1-esp.py: changed for the Stage 2 disk tool, host test and USB-root panic screen (see storage and diagnostics). Nothing specific to this area changed.",
   "tools/patch-darwinboot-el2.py: APSS watchdog base changed from 0x17410000 (Hamoa) to 0x17600000, the watchdog node of mainline glymur.dtsi. The watchdog is armed only at EL2 and only with yoga-early-reset=1 or yoga-watchdog-check=1.",
@@ -147,6 +148,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "package/yoga-usb/SurfacePerf.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): the processor's level over SCMI (SurfacePerf.cpp, surface_scmi.c). The kernel asks for no level at all today, so the clusters run at what the firmware left. surface-perf=1 measures the clock, asks for the sustained level of the cluster's domain, measures again and, if nothing changed, tries the cluster's own controller and then the fast channel; at 90 C on any CPU sensor it goes back to the first level until 80 C. surface-perf=2 only measures. The level above the sustained one (boost) is not used. Channels: Linux glymur.dtsi and qcom-cpucp-mbox.c, and Snapintosh tools/a16-cpu-perf.py. Host test tests/surface-scmi.c.",
   "board.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "board.toml: changed for round 35 (SuperSpeed lanes, power off and restart). Nothing else specific to this area changed.",
@@ -216,6 +218,7 @@ procedure = [
 ]
 findings = [
   "package/yoga-usb/YogaDisplay.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
+  "package/yoga-usb/YogaDisplay.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Boot 35: scaling works on the device. macOS came up with the resolution it had saved: 'scaling 1920x1280 to 2196x1464 at 0,0', 113 frames shown and none refused, 7.1 ms mean for the copy. The picture stopped at 113 because the GPU hung (see gpu). The menu bar is missing on the desktop, as before this round by the owner's report; its processes run and use the GPU, cause not looked at.",
   "The first local build with SurfaceScale.h stopped in the prelink (owner's log, 2026-12-22): 'Native __DATA overlaps a retained segment'. The kernel's own data has to fit the room before the first retained kext's (XnuPrelink 34c8064, fileset_layout.py); the scaler's lines were 128 KiB of static memory. They are allocated now, and so is the USB input driver's 25 KiB state, so static data is below round 34's, which was placed. Everything before that step passed, the kernel's compile and link included. The owner's photo of the next boot of the round 34 build shows macOS had saved the resolution: every swap refused from the start, only the console text visible. The scaler also takes a destination smaller than the panel now (black around it), and the source is the rectangle that fits the surface.",
   "Owner's log after choosing another resolution in System Settings (2026-12-22, round 34 build, log of 651 s): the picture stood still, the system did not. From 532.5 s the validator refused every swap, reason 3 (the request's rectangles or dimensions are not the panel's), 60 a second, 6619 by 642 s; WindowServer kept running. macOS renders a scaled mode at another size and leaves the fitting to display hardware, which the driver advertised (IOMFBScalingLimits) and does not have. Round 35 scales in the copy (SurfaceScale.h: bilinear, integer; half-float, XR10 and BGRA surfaces), advertises at most half-size reduction, and logs the rectangles of refused swaps. surface-fb-scale=0 (menu entry nativeres) advertises none. tests/surface-scale.cpp compares it with a floating-point reference at seven sizes (at most 3.1 of 255 off); the driver with the changes compiles here against XNU's headers and the generated family header. Which rectangle is the source is taken from which one is the panel's; the two were not logged before. Not yet run.",
@@ -249,7 +252,7 @@ evidence = [
 id = "storage"
 status = "device-verified"
 components = ["ShengUfs", "RamBlock", "VerifiedRoot", "VirtioMmioBlock"]
-paths = ["patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch", "tests/account-bundle.py", "tests/data-partition.cpp", "tests/data-partition.py", "tests/usb3-lanes.cpp", "tests/usb3-lanes.sh"]
+paths = ["patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch", "tests/account-bundle.py", "tests/data-partition.cpp", "tests/data-partition.py", "tests/usb3-lanes.cpp", "tests/usb3-lanes.sh", "package/yoga-usb/SurfaceUfs.cpp", "package/yoga-usb/surface_ufs.*", "tests/surface-ufs.c"]
 inputs = [
   "Internal Samsung KLUFG8RHKF 512 GB UFS (ACPI UFS0, QCOM24A5, at 0x1d84000) holding the Windows ESP, MSR, a BitLocker-protected system volume and a recovery partition. External USB stick for the ESP.",
 ]
@@ -260,6 +263,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 38, branch drivers, not yet built or run (2026-12-22): read-only test of the internal storage, surface-ufs=1, menu entry ufs, not part of the entry all. It uses the UFS host controller only if the firmware left it running, replaces its command list, and reads capacity, the partition table and 64 MiB for speed. surface_ufs.c refuses every SCSI command but test ready, sense, inquiry, capacity, read(10) and report units before it reaches the controller (tests/surface-ufs.c tries all 256), and writes only the list base, run and doorbell registers. No macOS disk is published; no names, serial numbers or contents are logged. The owner asked for this step on 2026-12-22.",
   "package/snap-i2c/LICENSE: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaAdrenoRuntime.cpp: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceScale.h: static memory moved to allocations (round 35). Nothing else specific to this area changed.",
@@ -333,6 +337,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Snapintosh (github.com/Snapintosh, 940eeb9, read 2026-12-22) drives the X2-90 of the same generation without an ACD table up to 1185 MHz by its own status page, so the ACD entries of glymur.dtsi are not proof that 572 MHz cannot hold here. Its MIT repositories are references for the touchscreen's GENI I2C path (SnapI2CHID) and the CPU's SCMI performance requests (tools/a16-cpu-perf.py).",
   "Round 36, not yet built (2026-12-22). (1) surfaceGpuRestart resets the core and goes on: SQE stopped, bus halted with acknowledgement (RBBM_GBIF_HALT, GBIF_HALT), RBBM_SW_RESET_CMD 0x0073 held 200 us, hwInitRegs, microcode addresses, ring, CP_ME_INIT, secure exit, clock gating, counters, interrupt mask. The order is that of Linux a8xx_recover and a6xx_gpu_sw_reset and of Snapintosh's compat/adreno-ib.c (MIT, run on the X2-90); no code was copied. The GMU, the power domain (GPU_SET stays held) and the SMMU context are not touched. The driver then replays the later jobs; the hung one is dropped and its process keeps its device. surface-gpu-recover=0 refuses as before. (2) patches/adreno740/0004: a hang needs four checks half a second apart with nothing moving (surface-gpu-hang-checks; the framework's rule is one), and the hung job's process, size, age and the last 512 dwords of its IB1 and IB2 are kept and logged, with what the shader cores did in 50 ms: a shader that never ends shows instructions, a core that waits shows none. (3) Menu entry gputest hangs the core once with a CP_WAIT_REG_MEM before any program uses it. The hang and recovery tests of the driver (test_submit.cpp, with one added for the count and the record) pass on Linux; the reset itself has not run on hardware.",
@@ -509,6 +514,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceInput.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): touchscreen. HID over I2C at 0x00a80000, address 0x41 or 0x16, polled (package/snap-i2c, copied from Snapintosh's SnapI2CHID, MIT, its LICENSE beside it). Its supply and reset pins 49, 38 and 48 are raised in the order of the ACPI power table LIXC. macOS on the Mac has no touchscreen input, so surface_touch.c turns the first contact into an absolute pointer: tap, drag, two fingers scroll, a long press is the right button. The direction of the axes is not known; surface-touch-map corrects it without a rebuild. Switch surface-touch=1, menu entry touch. Host test tests/surface-touch.c.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): keyboard cover and touchpad. The cover hangs on the Surface controller (SAM), which speaks the Surface serial protocol on UART 0x00898000 at 4 Mbaud (surface_geni.c polled, surface_sam.c the protocol, the HID devices of target 2, instances 1 and 3, and attach and detach). Order and framing follow Linux drivers/platform/surface/aggregator and drivers/hid/surface-hid. The devices are published through the IOHIDDevice class of SurfaceUsbInput.cpp. Pins 90 and 91 get their function if the firmware did not set it; 88 and 89 (flow control) are left as found, and after two unanswered tries the driver no longer waits for them. Switch surface-cover=1, menu entry cover. Host test tests/surface-sam.c: a simulated controller with broken, repeated and lost frames.",
   "Boot 35: SuperSpeed trial on the dock's port: the lane PHY reports ready in both orientations, no link in either within 3 s (portsc 0x2a0, RxDetect), after which USB 2 started again and the mouse worked (759 reports, 0 errors), 18 s after the kernel's start instead of 2. The trial is no longer in the main entry (menu entry usb3dock).",
@@ -535,7 +541,7 @@ evidence = []
 id = "network"
 status = "planned"
 components = []
-paths = ["package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/SurfaceWifi.cpp", "package/yoga-usb/surface_pcie.*", "tests/surface-pcie.c"]
+paths = ["package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/SurfaceWifi.cpp", "package/yoga-usb/surface_pcie.*", "tests/surface-pcie.c", "package/wcn/**", "package/yoga-usb/surface_wcn.*", "package/yoga-usb/surface_hci.*", "package/yoga-usb/SurfaceFirmware.*", "package/yoga-usb/surface_firmware_list.cpp", "tools/fetch-wireless-fw.py", "tests/surface-wcn.c", "tests/surface-hci.c", "tests/surface-firmware.py"]
 inputs = [
   "Qualcomm FastConnect 7800 Wi-Fi, PCI 17cb:1107, and Bluetooth on a UART (ACPI QCOM0F6B on UR15).",
 ]
@@ -546,6 +552,10 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Measured on a Linux host (2026-12-22): Ath12kWifi aa9a1b0 compiled with its build script's flags (120 of 128 files; the 8 others need the wpa_supplicant archive) comes to 961 KB of code, 131 KB of strings and constants, 14 KB of constant data and 15 KB of writable static data. Whether that fits is a question of the prelink room, which the build reports now (packaging).",
+  "Round 38, branch drivers, not yet built or run (2026-12-22): surface-bt=1 goes on to patch and settings (hmtbtfw20.tlv, hmtnv20.*), reset, version and eight seconds of passive listening; only the number of advertising reports is logged. 115200 baud and no sleeping, so the 270 KB patch takes about 24 s. Commands as in Linux btqca.h. Host test tests/surface-hci.c.",
+  "Round 38, branch drivers, not yet built or run (2026-12-22): surface-wifi=3 starts the Wi-Fi firmware. surface_pcie.c opens the port (PCIe SMMUv3 at 0x15480000 off and bypassing, BAR0 at 0x78400000, an inbound translation window so that the card sees its memory at the 32-bit address 0xa0000000; the plain address if the controller has no such window), surface_wcn.c does ath12k's power-up order and MHI rings, package/wcn/MhiBoot.c (from UniXNU-sheng 70a78800, BSD-2-Clause-Patent) the loading. Polled, no interrupts, no network interface. The simulated chip of tests/surface-wcn.c found that MhiBoot refuses a register space above 1 MiB; it gets the first 512 KiB now. If the firmware does not start, the card's bus mastering is taken back.",
+  "Round 38, branch drivers, not yet built or run (2026-12-22): wireless firmware. tools/fetch-wireless-fw.py takes the WCN7850 files from linux-firmware 15fadb6 (redistributable, pinned by size and SHA-256, not in this repository) into one image; the disk tool writes it to partition 4 at 1 GiB and the kernel reads it from there, so neither the text budget nor the Data volume is involved.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): the first contact with the Bluetooth half (SurfaceInput.cpp, surface-bt=1, part of menu entry wifi): pins 56 to 59 to the serial engine at 0x00a98000, pin 116 high, 115200 baud, and the version request btqca.c starts with; the answer goes to the log. Nothing is loaded into the chip and its address is not read. Next: QcaBluetooth (f61266c), which UniXNU-sheng runs with this chip.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): the first step of Wi-Fi: surface-wifi=1 starts the PCIe link of port 4 once and reads the card's identity (expected 17cb:1107). Linux has no settings for this lane PHY and keeps the firmware's (phy-qcom-qmp-pcie.c, skip_init); surface_pcie.c does the same and stops if the firmware made none. Pins 117 and 146 from the device tree this machine ran Linux with. First link speed only, no bus mastering, no firmware, no network interface. The 1.8 V supply L15B is not requested. Host test tests/surface-pcie.c: a simulated port that refuses accesses out of order and a fault at every read. Next: Ath12kWifi (aa9a1b0) with the glue of UniXNU-sheng's WifiProbe.cpp and WifiNet.cpp, which needs DMA through the PCIe SMMU, MSI through the GIC ITS, and the firmware files from the owner's own Windows copy or linux-firmware.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
@@ -633,6 +643,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): battery. Capacity, voltage, rate, cycles and external power come from the Surface controller every 30 s and are published as an IOPMPowerSource (SurfaceBattery.cpp; the keys are those of UniXNU-sheng's ShengBattery.cpp), which powerd and the menu bar read. Part of surface-cover=1. Charging stays with the controller's firmware.",
   "Boot 34 ended in 'Halt/Restart Timed Out' (IOPlatformExpert.cpp:884) after 'CPU halted' with every file system unmounted: PE_halt_restart was not set. SurfacePower.cpp sets it (round 35, not yet run): PSCI SYSTEM_OFF and SYSTEM_RESET through SMC, after a last cache flush of the disk; a panic keeps its text on the panel and does not restart. After UniXNU-sheng's BootReset.c and BootPower.h.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",
@@ -667,7 +678,7 @@ evidence = []
 id = "diagnostics"
 status = "planned"
 components = []
-paths = ["diagnostics/**", "tools/symbolize.py", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch", "patches/xnu/surface-log-after-console-off.patch", "package/yoga-usb/SurfaceProbe.cpp"]
+paths = ["diagnostics/**", "tools/symbolize.py", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch", "patches/xnu/surface-log-after-console-off.patch", "package/yoga-usb/SurfaceProbe.cpp", "package/yoga-usb/SurfaceLogArchive.h", "tests/boot-logs.py"]
 inputs = [
   "Built-in panel through GOP. External USB stick.",
 ]
@@ -678,6 +689,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "Round 38, branch drivers, not yet built or run (2026-12-22): a log for each boot. YogaBootLog.cpp takes surface-logs=<sector>,<count>,<identity> and uses the region after the newest of 64 on partition 4 (SurfaceLogArchive.h); --update-loader keeps them, --dump-log X.zip writes all as text with the entry's name, --clear-logs drops them. Kernels of older bundles get the old arguments and the single region. Host test tests/boot-logs.py on a sparse 500 GB image.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): surface-probe also reads the PCIe SMMU (SMMUv3, 0x15480000) and the interrupt translation unit (0x17040000): whether the firmware leaves the SMMU off, in bypass or with a stream table decides how the wireless card's DMA is set up.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): surface-probe=1 (SurfaceProbe.cpp) reads, and never writes, the state of the PCIe ports 4, 5 and 6, of the internal storage's host controller and of the pins of the parts without a driver. A block is read only if its power domain is on and its clocks run. Of the internal storage only the controller's own registers are read: no command is sent to it.",
   "tests/yoga-worker.cpp: stand-ins for the SuperSpeed and power functions the transport calls since round 35. The worker and the log are unchanged.",
@@ -716,7 +728,7 @@ evidence = []
 id = "packaging"
 status = "planned"
 components = ["XnuPrelink"]
-paths = ["tests/yoga-launch-policy.py", "scripts/build-yoga-usb-storage.py", "tools/pack-yoga-isc.py", "scripts/package.sh", ".github/workflows/package.yml", ".github/workflows/stage1-kernel.yml", "tools/**", "patches/armcpu/**", "patches/unixnu/**", "boot-menu.toml"]
+paths = ["tests/yoga-launch-policy.py", "scripts/build-yoga-usb-storage.py", "tools/pack-yoga-isc.py", "scripts/package.sh", ".github/workflows/package.yml", ".github/workflows/stage1-kernel.yml", "tools/**", "patches/armcpu/**", "patches/unixnu/**", "boot-menu.toml", "tools/kernel-room.py", "tests/kernel-room.py", "tests/boot-args.py", "package/yoga-usb/SurfaceSwitch.h"]
 inputs = [
   "GitHub Actions macos-26 runner, the macOS 27.3 IPSW members named by the OS profile.",
 ]
@@ -727,6 +739,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "Round 38, branch drivers, not yet built or run (2026-12-22): boot arguments. With the new switches the longest entry would have come to more than the 1023 characters that fit and the disk tool would have refused it after the build, so the log's arguments became one, and drivers are switched on by a list, surface-on=cover,wifi:3 (SurfaceSwitch.h). tests/boot-args.py checks every entry at the start of build-local.sh. The build also notes the room left beside the kernel (tools/kernel-room.py); the disk tool stores the note on the disk and exports it with the logs.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): boot-menu.toml: one entry a driver (cover, touch, perf, wifi, probe), one with the three daily ones together (drivers); the main entry has none of them. Entries after the ninth have no number key.",
   "boot-menu.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for scaled resolutions (round 35). Nothing else specific to this area changed.",

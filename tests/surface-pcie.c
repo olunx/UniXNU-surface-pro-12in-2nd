@@ -8,8 +8,8 @@
 
 /* A port that insists on the order: an access to a block without power or clock, to the card without a link or window, ends the test. */
 static uint32_t *m[PCIE_BLOCKS];
-static const uint32_t size[PCIE_BLOCKS] = {0x1f0000, 0x1000, 0x94000, 0x2000, 0x3000, 0x1000, 0x4000, 0x1000};
-static unsigned card, faulty, reads, mastered, phyGood;
+static const uint32_t size[PCIE_BLOCKS] = {0x1f0000, 0x1000, 0x94000, 0x2000, 0x3000, 0x1000, 0x4000, 0x1000, 0x1000};
+static unsigned card, faulty, reads, mastered, phyGood, inbound = 1, stuck, opening;
 #define M(b, o) m[b][(o) / 4]
 static int domain(void) { return !(M(PCIE_GCC, 0x6214c) & 3u << 10); }
 static int vote(unsigned bit) { return M(PCIE_GCC, 0x62030) >> bit & 1u; }
@@ -38,10 +38,17 @@ static int rd(void *c, unsigned b, uint32_t o, uint32_t *v)
 static void wr(void *c, unsigned b, uint32_t o, uint32_t v)
 {
     (void)c;
-    assert(b < PCIE_BLOCKS && b != PCIE_CONFIG && b != PCIE_PHY && o + 4 <= size[b] && !(o & 3));       /* neither is ever written */
+    assert(b < PCIE_BLOCKS && (b != PCIE_CONFIG || opening) && b != PCIE_PHY && o + 4 <= size[b] && !(o & 3));       /* neither is ever written */
     if (b == PCIE_TLMM) assert(o / 0x1000 == 117 || o / 0x1000 == 146);
     clocked(b);
-    if (b == PCIE_DBI && o == 4 && v & 4u) mastered = 1;
+    if ((b == PCIE_DBI || b == PCIE_CONFIG) && o == 4 && v & 4u) {
+        assert(opening && !(M(PCIE_SMMU, 0x24) & 1u) && !(M(PCIE_SMMU, 0x44) & 1u << 20) && M(PCIE_ATU, 0x204) >> 31);
+        mastered = 1;
+    }
+    if (b == PCIE_SMMU && o == 0x20 && !stuck) M(b, 0x24) = v;
+    if (b == PCIE_SMMU && o == 0x44) { assert(v >> 31); if (!stuck) M(b, o) = v & ~(1u << 31); return; }
+    if (b == PCIE_ATU && !inbound && o >= 0x100 && o < 0x200) return;
+    if (b == PCIE_CONFIG && o == 0x10 && v == ~0u) v = 0xffe00004u;
     M(b, o) = v;
 }
 static void nap(void *c, uint32_t us) { (void)c; (void)us; }
@@ -82,6 +89,27 @@ int main(void)
     reset(1); faulty = ~0u; pcie_card_find(&p, &c); total = reads;
     for (unsigned n = 1; n <= total; ++n) { reset(1); faulty = n; assert(pcie_card_find(&p, &c) == PCIE_FAULT); }
     assert(!mastered);
+    struct pcie_window win;
+    for (unsigned n = 0; n < 4; ++n) {                      /* SMMU on, refusing, open; without an inbound window */
+        reset(1);
+        inbound = n != 3;
+        M(PCIE_SMMU, 0x20) = M(PCIE_SMMU, 0x24) = n == 0 ? 0xd : 0;
+        M(PCIE_SMMU, 0x44) = n == 1 ? 1u << 20 | 0x1000 : 0x1000;
+        opening = 0;
+        assert(pcie_card_find(&p, &c) == PCIE_OK);
+        opening = 1;
+        mastered = 0;
+        assert(pcie_card_open(&p, &c, 0x8c0010000ull, 0x800000, &win) == PCIE_OK && mastered && win.registers == 0x78400000 && win.bytes == 0x200000);
+        assert(win.memory == (inbound ? 0xa0000000ull : 0x8c0010000ull) && M(PCIE_CONFIG, 0x10) == 0x78400000 && M(PCIE_CONFIG, 4) == 0x100006);
+        if (inbound) assert(M(PCIE_ATU, 0x114) == 0xc0010000 && M(PCIE_ATU, 0x118) == 8 && M(PCIE_ATU, 0x108) == 0xa0000000 && M(PCIE_ATU, 0x110) == 0xa07fffff);
+        assert(M(PCIE_DBI, 0x20) == 0x78707840 && M(PCIE_SMMU, 0x44) == 0x1000);
+    }
+    inbound = 1;
+    reset(1); opening = 0; pcie_card_find(&p, &c); opening = 1; stuck = 1; mastered = 0;
+    M(PCIE_SMMU, 0x24) = M(PCIE_SMMU, 0x20) = 1;
+    assert(pcie_card_open(&p, &c, 0x8c0010000ull, 0x800000, &win) == PCIE_SMMU_STAYS && !mastered);
+    assert(pcie_card_open(&p, &c, 0x8c0011000ull, 0x800000, &win) == PCIE_NO_ROOM);
+    stuck = 0;
     printf("PASS: PCIe card found, link kept, pins, no link, no settings, no card, a fault at each of %u reads\n", total);
     return 0;
 }
