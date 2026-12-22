@@ -711,8 +711,13 @@ bool yogaUsbFirmwareRead(uint32_t block, uint8_t *bytes, uint32_t count)
 // (yogaDataPageWritten, under the block device's gate) and the sampler prints the parts that say what failed: the exception, the
 // termination reason, the application's own message and the frames of the thread that raised it. Identifiers in the report's
 // header (incident and reporter keys) are not printed. At most three reports, of which the first is the instance that starts
-// before the GPU is up (abort in WSSystemCanCompositeWithMetal, expected).
+// before the GPU is up (abort in WSSystemCanCompositeWithMetal, expected). Round 53: also two reports of Safari's page process, which a
+// labelled trap in a system library ends on this machine (boots 17 to 29), and one of the location service, which ends once a boot: the
+// frames name the function, which the kernel's own line cannot.
 namespace {
+struct CrashWho { const char *match, *name; unsigned most, done; };
+CrashWho gCrashWho[] = {{":\"WindowServer\"", "WindowServer", 3, 0}, {":\"com.apple.WebKit.WebContent\"", "WebContent", 2, 0}, {":\"locationd\"", "locationd", 1, 0}};
+unsigned gCrashFrom;
 // One page: boot 17 showed a report's later pages are not written next to its first, and a longer window copied unrelated pages.
 constexpr unsigned kCrashPages = 1, kCrashPage = 4096;
 uint8_t gCrashText[kCrashPages * kCrashPage + 1];
@@ -755,7 +760,7 @@ void yogaCrashReport() {
         if (text[at] < 0x20 || text[at] > 0x7e) text[at] = ' ';
     text[size] = 0;
     const char *end = text + size;
-    printf("Surface crash %u: %u pages of a WindowServer report\n", gCrashDone + 1, gCrashGot);
+    printf("Surface crash %u: %u pages of a %s report\n", gCrashDone + 1, gCrashGot, gCrashWho[gCrashFrom].name);
     crashEmit("exception", crashFind(text, size, "\"exception\""), end, 220);
     crashEmit("termination", crashFind(text, size, "\"termination\""), end, 330);
     crashEmit("asi", crashFind(text, size, "\"asi\""), end, 550);
@@ -775,7 +780,7 @@ void yogaCrashReport() {
 }  // namespace
 
 void yogaDataPageWritten(uint64_t index, const uint8_t *page) {
-    if (!page || gCrashDone >= 3u || __atomic_load_n(&gCrashReady, __ATOMIC_ACQUIRE)) return;
+    if (!page || gCrashDone >= 6u || __atomic_load_n(&gCrashReady, __ATOMIC_ACQUIRE)) return;
     if (gCrashOpen && index == gCrashNext && gCrashGot < kCrashPages) {
         memcpy(gCrashText + gCrashGot * kCrashPage, page, kCrashPage);
         ++gCrashNext;
@@ -784,7 +789,12 @@ void yogaDataPageWritten(uint64_t index, const uint8_t *page) {
     }
     if (gCrashOpen || page[0] != '{' || page[1] != '"') return;
     const char *text = reinterpret_cast<const char *>(page);
-    if (!crashFind(text, 1024, "\"bug_type\"") || !crashFind(text, 1024, ":\"WindowServer\"")) return;
+    if (!crashFind(text, 1024, "\"bug_type\"")) return;
+    unsigned who = 0;
+    while (who < sizeof(gCrashWho) / sizeof(gCrashWho[0]) && (gCrashWho[who].done >= gCrashWho[who].most || !crashFind(text, 1024, gCrashWho[who].match))) ++who;
+    if (who == sizeof(gCrashWho) / sizeof(gCrashWho[0])) return;
+    ++gCrashWho[who].done;
+    gCrashFrom = who;
     memcpy(gCrashText, page, kCrashPage);
     gCrashGot = 1;
     gCrashAge = 0;

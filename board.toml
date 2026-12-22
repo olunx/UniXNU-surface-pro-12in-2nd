@@ -129,6 +129,11 @@ kernel_args = [
   # A one-core entry (smp=0 cpus=1) was in boot-menu.toml until round 24.
   "smp=1",
   "armcpu-self-ipi=1",
+  # System sleep (SurfaceSleep.cpp, patches/xnu/surface-platform-sleep.patch, ArmCpu): Apple menu, the power key, closing the cover, or
+  # macOS by itself after a time without use. Woken by the power key; a touch or opening the cover should also wake it and have not been
+  # seen to. On the machine in boot 31 (2026-12-22): asleep and woken by the power key twice. The entries that start a radio or the audio
+  # processor leave it out: their drivers do not yet know about sleep. Entry nosleep: as before round 53.
+  "platform-sleep=1",
   # The 6 GiB window (owned_memory_size). Without this argument the loader takes everything above 4 GiB, 14 GiB on this machine,
   # which the kernel's bootstrap table pool holds since patches/xnu/surface-bootstrap-pool-34.patch. That configuration gave a
   # picture once (boot 30) and later, with the same arguments, only the pointer, so it is a menu entry ("mem14g") again.

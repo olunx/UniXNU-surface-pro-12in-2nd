@@ -4,11 +4,11 @@
 
 An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 12-inch 2nd Edition**, model 2150 (5G for Business), Snapdragon X2 Plus `X2P-42-100` (Kalambo), built on [UniXNU](https://github.com/UniXNU/UniXNU). The system runs on the machine itself: the stock Surface UEFI starts the UniXNU loader from an external USB disk, and the loader starts Apple's open-source XNU kernel. No virtual machine and no remote desktop are involved.
 
-**Where it stands (2026-12-22).** The machine boots to the macOS desktop in about 55 seconds with GPU acceleration, the keyboard cover, the touchpad, the touchscreen, the battery gauge and 5G data. Wi‑Fi, Bluetooth, sound, sleep and web pages in Safari do not work yet. **It is not usable for daily work, and it is not an installer.**
+**Where it stands (2026-12-22).** The machine boots to the macOS desktop in about 55 seconds with GPU acceleration, the keyboard cover, the touchpad, the touchscreen, the battery gauge, 5G data and sleep. Wi‑Fi, Bluetooth, sound and web pages in Safari do not work yet. **It is not usable for daily work, and it is not an installer.**
 
 | | |
 | --- | --- |
-| Last build run on the device | `555d2d6` (branch `drivers`) |
+| Last build run on the device | `06f67b8` (branch `drivers`) |
 | Newest code | branch `drivers`; what it adds over that build is marked 🧪 below |
 | Verified machines | one: the owner's model 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Internal disk | not used and not written; Windows stays as it is |
@@ -61,15 +61,15 @@ Whether the hardware does its basic job under macOS at all.
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
 | Battery | Through SAM | ✅ | Charge level and charging state in the menu bar |
 | Shutdown, restart | | ✅ | From the Apple menu |
-| Sleep | | ❌ | The kernel refuses to sleep; a fix is in the newest code 🧪 |
+| Sleep | | ✅ | Sleeps from the Apple menu and wakes by the power key (menu entry 5). Part of the main entry from the newest code 🧪. Waking by the cover or a touch is not confirmed |
 | Clock | Firmware clock | ✅ | Time is right after boot; the time zone is chosen by hand once |
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
-| 5G menu bar tool | `package/cell-menu` | 🟡 | Shows state, signal and usage. Its switches (administrator password) are not yet confirmed 🧪 |
+| 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
 | Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks; macOS does not join one |
 | Bluetooth | FastConnect 7800 | ❌ | The chip's firmware runs; the system's Bluetooth service never opens it |
-| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor does not start yet; the next step is in the newest code 🧪 |
-| Safari | | ❌ | Starts; every page process is stopped by a check in a system library |
+| Sound | Audio processor, speaker amplifiers | ❌ | The secure world accepts the audio processor's firmware and starts it; the processor does not report that it runs |
+| Safari | | ❌ | Starts; every page process is ended at one labelled trap (`brk 0xbb08`) in a system library. The newest code prints the system's own crash report for it 🧪 |
 
 ### Layer 2: it works well
 
@@ -77,7 +77,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 
 | Item | Status | Where it stands |
 | --- | :-: | --- |
-| GPU from the start of boot | ✅ | Desktop after about 55 s instead of about 86 s; no more "WindowServer quit unexpectedly" dialog. Default from the newest code 🧪 |
+| GPU from the start of boot | ✅ | Desktop after about 55 s instead of about 86 s; no more "WindowServer quit unexpectedly" dialog. The default |
 | GPU frequency | 🟡 | 410 MHz by default. 410 to 760 MHz by load passed its test (menu entry 7: no hang, 70 °C at most); not yet the default |
 | GPU hang recovery | ✅ | Restart within 3 seconds, the desktop stays |
 | Whole-screen flashing with several windows | ✅ | Gone |
@@ -173,7 +173,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | 2 | GPU started a minute into the boot, as before |
 | 3 | Wi‑Fi, 5G, Bluetooth and sound together (**uses the SIM's data plan**) |
 | 4 | Screen brightness |
-| 5 | Sleep test (wakes by itself after 5 minutes) |
+| 5 | Sleep with a wake by itself after 5 minutes |
 | 6 | Wi‑Fi only |
 | 7 | GPU up to 760 MHz |
 | 8 | Bluetooth |
@@ -192,7 +192,7 @@ Further entries without a key (other GPU frequencies, the 14 GiB window, the rea
 
 ## What is next
 
-Layer 1 first, in this order: sleep, web pages in Safari, sound, Wi‑Fi, Bluetooth, brightness and the high-density modes.
+Layer 1 first, in this order: web pages in Safari, sound, Wi‑Fi, Bluetooth, brightness and the high-density modes, and sleep's remaining parts (cover, touch, sleep with a radio on).
 
 Then layer 2: the system on the internal disk for speed (this erases Windows and waits for the owner's backup and explicit go-ahead), CPU idle states, multi-touch, more memory, an external display, the cameras.
 

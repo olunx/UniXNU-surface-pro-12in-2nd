@@ -4,7 +4,7 @@ schema_version = 1
 name = "surface-pro-12in-2nd"
 soc = "X2P-42-100"
 os_profile = "macos-27.3-26C5035r"
-summary = "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (X2P-42-100, Kalambo): macOS 27.3 bring-up repository via the stock ARM64 UEFI, derived from the ccmd16 UniXNU-yoga-slim7x baseline. Hardware, last build run on the device 555d2d6 (2026-12-22): boots from an external USB disk to the desktop with GPU acceleration, keyboard cover, touchpad, touchscreen, battery gauge and 5G data; Wi-Fi, Bluetooth, audio, sleep and Safari pages do not work. The per-subsystem table is in README.md (README.zh-CN.md in Chinese)."
+summary = "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (X2P-42-100, Kalambo): macOS 27.3 bring-up repository via the stock ARM64 UEFI, derived from the ccmd16 UniXNU-yoga-slim7x baseline. Hardware, last build run on the device 06f67b8 (2026-12-22): boots from an external USB disk to the desktop with GPU acceleration, keyboard cover, touchpad, touchscreen, battery gauge, 5G data and sleep; Wi-Fi, Bluetooth, audio and Safari pages do not work. The per-subsystem table is in README.md (README.zh-CN.md in Chinese)."
 
 # Every area is "planned". First hardware boot on 2026-12-20: the loader ran, the kernel was not seen to start.
 
@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "board.toml (round 53): platform-sleep=1 is a default argument after boot 31; see power.",
   ".github/workflows/stage1-kernel.yml: changed in round 51 after the owner's boots 23 to 27 (see diagnostics, gpu and power). Nothing else specific to this area changed.",
   "patches/xnu/series: changed in round 48 after the owner's boots 16 to 22 (see diagnostics, input, gpu and power). Nothing else specific to this area changed.",
   "scripts/build-yoga-stage1-stubs.py: changed for the duplicate symbol the owner's build of 8795724 stopped on (see power). Nothing else specific to this area changed.",
@@ -157,6 +158,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "board.toml (round 53): platform-sleep=1 is a default argument after boot 31; see power.",
   "board.toml: changed in round 51 after the owner's boots 23 to 27 (see diagnostics, gpu and power). Nothing else specific to this area changed.",
   "patches/armcpu/surface-sleep-poll.patch: changed for round 43 (sleep, GPU clock, USB 3; see power, gpu and storage). Nothing else specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: a node named wlan for the Wi-Fi service (see network). Nothing else specific to this area changed.",
@@ -287,6 +289,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "SurfaceAudio.cpp (round 53): read-only fault registers of the I/O memory unit and the presence of the processor's state words in the log, ten seconds of patience; see audio.",
   "package/yoga-usb/SurfaceBacklight.cpp (round 52): changed for the panel brightness driver and the panel's density; see display.",
   "package/cell-menu/main.swift: changed in round 50 for the 5G menu bar tool and its jobs in the add-on (see cellular). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceModem.cpp: changed in round 49 for the 5G switches and counters (see cellular). Nothing else specific to this area changed.",
@@ -378,6 +381,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "board.toml (round 53): platform-sleep=1 is a default argument after boot 31; see power.",
   "Boot 24 (entry early, 2026-12-22), owner: no 'WindowServer quit unexpectedly' dialog and the resolution can be chosen. Log: one WindowServer (15.6 s), Dock at 55.5 s (85.8 s with the late start in boot 16). Round 51 makes the early start the default (surface-gpu-live-at is no longer in board.toml); menu entry late (key 2) is the previous behaviour.",
   "tools/build-surface-gpu-addon-ci.py: changed in round 50 for the 5G menu bar tool and its jobs in the add-on (see cellular). Nothing else specific to this area changed.",
   "Boot 17 (2026-12-22): Safari shows 'a problem occurred' and reloads: its page processes are ended by the kernel ('[com.apple.WebKit.WebContent: killed] exiting with signal 9, force exiting the process', 8 times, 30 ms to 1 s after each start; 'Too many corpses'). The log does not say for what; round 48's kernel line does (see diagnostics). Round 48 also adds menu entry early (key 2): the GPU from report 2, as in boots 21 to 25, so that the first WindowServer instance keeps running (no 'quit unexpectedly' dialog, the desktop some 45 s sooner: second WindowServer at 60 s, Dock at 86 s in boot 16) and macOS offers the high-density sizes; the owner is to choose a size with larger text in Settings and report speed and sharpness. A trial for the default, nothing else changed.",
@@ -506,6 +510,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml (round 53): platform-sleep=1 is a default argument after boot 31; see power.",
   "board.toml: changed in round 51 after the owner's boots 23 to 27 (see diagnostics, gpu and power). Nothing else specific to this area changed.",
   "dts/surface_pro_12in_2nd.dts: a node named wlan for the Wi-Fi service (see network). Nothing else specific to this area changed.",
   "board.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
@@ -696,6 +701,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Boot 30 (2026-12-22, build 06f67b8, entry sound, audio:3): the entry in the I/O memory unit was made ('place 176 of 186, looks right 1, reads back 80001000 10000'), both images were accepted, checked and started by the secure world ('36 checked and started: 0/0', '1 checked and started: 0/0'), and the processor then showed no state for five seconds ('state=0 after 5000 ms', stopped with -80; no crash text). So the step that stopped at -44 passes and the next one does not: the processor is released and does not report. Not asked for here and asked for by Linux for this processor (glymur.dtsi remoteproc_adsp): a bus bandwidth vote from MASTER_LPASS_PROC to SLAVE_EBI1 (qcom_q6v5.c sets it before the start), besides the two rails, the clock and the load state, which are asked for. Round 53 adds what tells the cases apart, read only: the I/O memory unit's global fault status and syndrome before and after the start (a stream without an entry would show there), whether the processor made its half of the state words at all, and ten seconds of patience instead of five. The bus vote is the next step if neither shows a cause.",
   "Round 47 (2026-12-22, host test only, not built, not on the device). The -44 of boot 15 is this driver's own stop: the application I/O memory unit (0x15000000) is on (control 2c0406: unknown streams refused), has 186 entries and none for this processor's stream 0x1000. Level 3 (surface-on=audio:3, menu entry sound, key 9; the combined entry stays at 2) writes one: highest free place, stream 0x1000 exactly, passed through untranslated, as Linux gives the processor an entry of its own when started without Qualcomm's hypervisor (glymur.dtsi iommus = <&apps_smmu 0x1000 0x0>). Written only if the unit is on with plain stream matching, no entry covers the stream and a place is free; read back and logged ('entry for stream 1000: place N of 186 ... made'). The secure world answered in boot 15 that it supports the processor and its tree (0/1 each) and memory sharing. After the entry the start goes on to the steps written in round 42 and never run on the machine: firmware fetch, shared state, rails, image headers, start. tests/surface-audio.sh has the blocked unit with and without stream matching.",
   "Boot 15 (2026-12-22): 'secure world: processor 0/1, its tree 0/1, memory sharing 0/1', then 'stopped (-44)': the first stage ends at the secure firmware's answer, before any image is loaded. Not looked into further yet.",
   "Host test: tests/surface-audio.sh UNIXNU_SHENG_CHECKOUT runs the driver against a simulated secure world, mailbox, rail controller and processor (40 starts with and without memory sharing, and refused, blocked, crashed, silent, already running, wrong file, no file): PASS on Linux, 2026-12-22.",
@@ -729,6 +735,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Owner's boots 28 to 31 of 2026-12-22 (build 06f67b85136fced68a3a23789268240e04dcf949; log zip read from his upload, nothing of it in the repository), entry sleep with surface-cpudone=1: sleep works. Twice: 'Surface sleep: going to sleep', the system's notifications answered within about a second, the power state transition five seconds after the request, 'IOCPUSleepKernel enter', and 'woken by power key after 39 s; phase 5, reason 1, looks 39, cores that would not go off 0 (0), light 1' (35 s the second time); the GPU's fences and the disk go on afterwards. The owner: the screen goes dark a few seconds after choosing Sleep, the power key wakes it. Not tried: waking by the cover or a touch, the wake by itself after five minutes, sleep with a radio driver running. Round 53: platform-sleep=1 is a default argument and ArmCpu tells the scheduler of the cores by default (surface-cpudone=0 turns that off); the entries that start Wi-Fi, Bluetooth, the modem or the audio processor remove platform-sleep, entry nosleep is as before, entry sleep only adds the wake after five minutes. Hardware for the default entry with sleep: NOT RUN.",
   "Boot 27 (sleep, 2026-12-22): 'drivers with a step before the cores stop: 0'. The owner's photo of the screen: panic 'Attempting to sleep before all CPUS are registered @sched_prim.c:8105' (sched_override_available_cores_for_sleep, pcs_init_completed false). The earlier boots that seemed to stand still there were this panic with the screen off. Cause: the CPU driver calls ml_cpu_init_completed only when twelve cores run (expected == kArmCpuSlots, online == 0xfff); this machine has six ('ArmCpu: 6/6 running, up=0x3f'). patches/armcpu/surface-cpu-done.patch compares with the machine's own count and, on a machine with fewer than twelve, tells the scheduler only with boot-arg surface-cpudone=1 (the scheduler then sets up its rules between clusters, never run here; the kernel is a DEVELOPMENT one with assertions). The sleep entry sets it. Not built, not on the device.",
   "Boot 22 (sleep, 2026-12-22, build 07c0f92): 'announced 13/17/21 s ago and not asleep: kernel stopping cores 0, cores asked 0': the kernel stands between 'IOCPUSleepKernel enter' and the stopping of the first core, that is in the scheduler's switch to the boot core or in the drivers' steps before sleep (IOPlatformActionsPreSleep). Round 48 lists the drivers that have such a step when a sleep is announced (SurfaceBusy.cpp) and prints the core the stalled-sleep line runs on.",
   "Boot 13 (sleep, 2026-12-22). 'PMRD: sleep enabled by platform-sleep'; the board hooks registered (CPU driver 0). First request at 157 s was called off by the system after 4 s before any core was stopped. Second: 'Enter Sleep' and 'IOCPUSleepKernel enter' at 171.2 s, then no further line of the sleep path for 31 s while this driver's own threads kept running every 4 s (so the boot core was not spinning at kernel priority), until the owner cut the power; screen off. Not known whether it stood in the drivers' sleep actions or at stopping the first core. Round 46 prints the CPU driver's counts during such a wait (see diagnostics). Do not use the sleep entry until then.",
@@ -785,6 +792,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "Boot 29 (2026-12-22, build 06f67b8, entry all): the new kernel line names Safari's trap: 'user trap: brk 0xbb08 at 0x1adc618f0, called from 0x..01adc618f0', 262 times, always that label and that address in the shared library region, the link register holding the trap's own address signed: the instruction after a call that was not meant to return. Label 0xbb08 is not one of XNU's own (trap_telemetry.h has 0xbffc to 0xbffe); which library and function is not known from the kernel's side, and no report of the page process was in the log. Round 53: the crash report excerpt (YogaUsbTransport.cpp, until now for WindowServer only) also takes two reports of com.apple.WebKit.WebContent and one of locationd; the frames of the thread that trapped carry the function names. Also in boot 28 (no key): no WindowServer report and the owner's resolution kept, so round 51's early GPU start holds as the default; boot 29: the owner switched roaming on and off in the 5G menu tool with the administrator password.",
   "Owner's boots 23 to 27 of 2026-12-22 (builds 8324b63 and 555d2d6; log zip and one photo read from his uploads, nothing of them in the repository). 23 no key, 24 early, 25 all, 26 mousepad (key 4 pressed where key 9, sound, was meant: the audio step of round 47 is still untried), 27 sleep. The kernel's new line gave the reasons: Safari's page processes end with reason namespace 19, exception 6 (breakpoint), code 1, at one and the same address each time: a labelled trap of the range system libraries use for disallowed conditions (sleh.c user_brk_descriptors 0xB000 to 0xBFFF), unrecoverable by policy. locationd ends once per boot with namespace 28 (pointer authentication), exception 1, code 0x105. Round 51 adds patches/xnu/surface-brk-label.patch: the trap's number, address and caller.",
   "Owner's boots 16 to 22 of 2026-12-22 (build 07c0f92; log zip read from his upload, nothing of it in the repository). IOKit: busy 1 (IOPlatformExpertDevice) at 14 s, quiet at 45 s in boots 16 and 17. Disk (boot 16, 203 s): 1.97 GB read in 107.5 s of reading (18 MB/s on USB 2; the disk was busy for half the time), threads waited 792 s in sum. Round 48 adds patches/xnu/surface-kill-reason.patch: the kernel's forced-exit line also gives the reason namespace and the exception with its codes (Safari's page processes, see gpu). Owner's decisions of the same day: Apple's Bluetooth service may be modified as UniXNU-sheng does (see network); the system is to go to the internal disk (see storage).",
   "Owner, 2026-12-22 (build 2d02e7a): restart from the Apple menu works, shut down works.",
@@ -847,6 +855,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml (round 53): sleep is in the main entry; radio and audio entries remove platform-sleep; nosleep is new; sleep (key 5) only adds the wake after five minutes. tests/boot-args.py: longest line 1007 of 1023.",
   "boot-menu.toml (round 52): key 4 is now entry brightness (surface-on=backlight:3); mousepad, which had it, has no key (the touchpad's own way has worked on the device since boot 23). New without a key: brightset, brightlook, nodpi. tests/boot-args.py passes (longest line 1003 of 1023).",
   ".github/workflows/stage1-kernel.yml: changed in round 51 after the owner's boots 23 to 27 (see diagnostics, gpu and power). Nothing else specific to this area changed.",
   "tools/build-cell-menu.py: changed in round 50 for the 5G menu bar tool and its jobs in the add-on (see cellular). Nothing else specific to this area changed.",

@@ -466,6 +466,15 @@ bool letThrough()
     return made;
 }
 
+// The unit's global fault registers, read only: status, and the syndrome of the fault it holds (the second word has the stream).
+void faults(const char *when)
+{
+    Window unit;
+    if (!unit.open(kSmmu, 0x10000)) return;
+    IOLog("Surface audio: I/O memory unit %s: fault status %x, syndrome %x %x %x\n", when, unit.look(0x48), unit.look(0x50), unit.look(0x54), unit.look(0x58));
+    unit.close();
+}
+
 int start(unsigned level)
 {
     if (max_mem > 8ull << 30) {                             // the 14 GiB entry takes free memory outside its window too: this processor's may be in it
@@ -499,6 +508,7 @@ int start(unsigned level)
     if (running & (kReady | kHandover)) return -43;         // the firmware left one running; stopping it is a step of its own
     // Level 3 (menu entry sound): this processor gets its entry in the I/O memory unit, see letThrough().
     if (!open && (level < 3 || !letThrough())) return -44;
+    faults("before the start");
     int r = fetch(g->tree, "adsp_dtb.elf", kTree, kTreeBytes);
     if (!r) r = fetch(g->code, "adsp.mbn", kCode, kCodeBytes);
     IOLog("Surface audio: firmware: %d, %lu and %lu bytes, %u and %u parts\n", r, g->tree.size, g->code.size, g->tree.layout.count, g->code.layout.count);
@@ -542,8 +552,12 @@ int start(unsigned level)
     }
     if (r) return -70 + r;
     const uint64_t began = milliseconds();
-    while (!(stateBits() & (kReady | kFatal)) && milliseconds() - began < 5000) IOSleep(1);
+    while (!(stateBits() & (kReady | kFatal)) && milliseconds() - began < 10000) IOSleep(1);
     IOLog("Surface audio: state=%x after %llu ms\n", g->bits, milliseconds() - began);
+    // Boot 30: checked and started by the secure world, and no state within five seconds. Two things tell why: whether the processor has made
+    // its half of the state words at all (it has not run if not), and whether the I/O memory unit holds a fault of a stream without an entry.
+    faults("after the start");
+    IOLog("Surface audio: the processor's state words: %s\n", item(kStateIn) ? "there" : "not made");
     unshare(&g->tree.headerBridge);
     unshare(&g->code.headerBridge);
     drop(g->tree);

@@ -1,4 +1,4 @@
-The scheduler is told that all cores are registered on a machine with fewer than twelve (boot-arg surface-cpudone=1).
+The scheduler is told that all cores are registered on a machine with fewer than twelve (surface-cpudone=0: not told, as before round 53).
 Without it the kernel panics when asked to sleep: "Attempting to sleep before all CPUS are registered" (sched_prim.c).
 
 diff --git a/ArmCpu.cpp b/ArmCpu.cpp
@@ -12,9 +12,9 @@ index 4c38a5d..519e467 100644
 +    // Surface: every core this machine has, not the twelve of the machine this was written on. With the twelve wired in, a six-core
 +    // machine never told the scheduler that its cores are all there, and the kernel then refuses to sleep ("Attempting to sleep before
 +    // all CPUS are registered", seen on the owner's screen 2026-12-22). Telling it also lets the scheduler set up its rules between
-+    // clusters, which has not run on this machine before: only with boot-arg surface-cpudone=1 until it has.
++    // clusters. That ran on this machine in boot 31 (2026-12-22, two sleeps and wakes); surface-cpudone=0 leaves it out, as before.
 +    const uint64_t all = expected >= 64 ? ~0ULL : (1ULL << expected) - 1;
-+    unsigned done = 0;
++    unsigned done = 1;
 +    PE_parse_boot_argn ("surface-cpudone", &done, sizeof (done));
      for (unsigned tick = 0; tick <= 200; ++tick) {
        online = __atomic_load_n (&ml_cpu_up_processors, __ATOMIC_ACQUIRE);
