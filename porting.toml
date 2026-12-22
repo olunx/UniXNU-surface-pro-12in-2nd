@@ -582,7 +582,7 @@ evidence = []
 
 [[area]]
 id = "cellular"
-status = "in-progress"
+status = "planned"
 components = []
 paths = ["package/*Modem*", "package/*Cellular*", "package/yoga-usb/SurfaceModem.cpp", "package/yoga-usb/surface_mhi.*", "package/yoga-usb/surface_mbim.*", "package/yoga-usb/surface_lan.*", "package/yoga-usb/surface_cellular.h", "tests/surface-mhi.c", "tests/surface-mbim.c", "tests/surface-lan.c"]
 inputs = [
@@ -703,6 +703,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceProbe.cpp: changed in round 40 (see cellular, input and network). Nothing else specific to this area changed.",
   "2026-12-22, owner's Mac: --dump-log X.zip ended with 'Invalid argument'. The tool read 8 bytes of a raw disk, and macOS reads those in whole sectors only; Linux files do not mind, so the test had passed. read_at widens every read to sectors now and tests/boot-logs.py refuses anything else. The logs on the disk were not affected.",
   "Round 38, branch drivers, not yet built or run (2026-12-22): a log for each boot. YogaBootLog.cpp takes surface-logs=<sector>,<count>,<identity> and uses the region after the newest of 64 on partition 4 (SurfaceLogArchive.h); --update-loader keeps them, --dump-log X.zip writes all as text with the entry's name, --clear-logs drops them. Kernels of older bundles get the old arguments and the single region. Host test tests/boot-logs.py on a sparse 500 GB image.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): surface-probe also reads the PCIe SMMU (SMMUv3, 0x15480000) and the interrupt translation unit (0x17040000): whether the firmware leaves the SMMU off, in bypass or with a stream table decides how the wireless card's DMA is set up.",
@@ -754,6 +755,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed in round 40 (see cellular, input and network). Nothing else specific to this area changed.",
   "2026-12-22, owner's Mac: --dump-log X.zip ended with 'Invalid argument'. The tool read 8 bytes of a raw disk, and macOS reads those in whole sectors only; Linux files do not mind, so the test had passed. read_at widens every read to sectors now and tests/boot-logs.py refuses anything else. The logs on the disk were not affected.",
   "boot-menu.toml: changed in round 39 for the menu bar's height (see display). Nothing else specific to this area changed.",
   "Round 38, branch drivers, not yet built or run (2026-12-22): boot arguments. With the new switches the longest entry would have come to more than the 1023 characters that fit and the disk tool would have refused it after the build, so the log's arguments became one, and drivers are switched on by a list, surface-on=cover,wifi:3 (SurfaceSwitch.h). tests/boot-args.py checks every entry at the start of build-local.sh. The build also notes the room left beside the kernel (tools/kernel-room.py); the disk tool stores the note on the disk and exports it with the logs.",
