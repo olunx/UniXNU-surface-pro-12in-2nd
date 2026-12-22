@@ -13,6 +13,7 @@
 #   UniXNU-surface-pro-12in-2nd/tools/build-local.sh --check           # say what is missing, change nothing
 #   UniXNU-surface-pro-12in-2nd/tools/build-local.sh --install-tools   # Homebrew packages and the Rust toolchain
 #   UniXNU-surface-pro-12in-2nd/tools/build-local.sh                   # build; ends by printing the command for the T7
+#   UniXNU-surface-pro-12in-2nd/tools/build-local.sh --repack          # the last build again with this device tree and boot menu: no compiling
 #
 # The bundle stays in <work>/bundles (the one before it is kept beside it as the way back), and the build ends by printing
 # the command that writes it to the T7. SURFACE_OUT=<directory> puts it somewhere else.
@@ -47,7 +48,8 @@ case "${1:-}" in
     "") ;;
     --check) mode=check ;;
     --install-tools) mode=install ;;
-    *) echo "usage: $0 [--check | --install-tools]" >&2; exit 2 ;;
+    --repack) mode=repack ;;
+    *) echo "usage: $0 [--check | --install-tools | --repack]" >&2; exit 2 ;;
 esac
 
 say() { printf '\n== %s\n' "$*"; }
@@ -151,11 +153,25 @@ trap 'status=$?; drop_admin; [[ $status -eq 0 ]] || printf "\nBUILD FAILED (exit
 
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
 export GITHUB_WORKSPACE="$WORK"
+cd "$WORK"
+if [[ "$mode" == repack ]]; then
+# --- the last build once more, with what goes into the bundle as text ------------------------------------------------------------
+export RUNNER_TEMP="$(find "$WORK/tmp" -mindepth 1 -maxdepth 1 -name 'run-*' -type d | sort | tail -n 1)"
+built="$(python3 -c 'import json; print(json.load(open("stage1-out/manifest.json"))["build"]["revision"])' 2>/dev/null || true)"
+[[ -n "$built" && -f "$RUNNER_TEMP/yoga-gpuaddon.bin" && -f "$RUNNER_TEMP/yoga-owner.trustcache" ]] ||
+    fail "there is no finished build to repack; run $0 without --repack"
+# Only these end up in the bundle without having been compiled into the kernel, the add-on or the boot program.
+changed="$(git -C "$DEVICE" diff --name-only "$built" HEAD -- . ':!dts' ':!boot-menu.toml' ':!porting.toml' ':!README.md' ':!AGENTS.md' ':!tests' ':!tools/build-local.sh')"
+[[ -z "$changed" ]] || fail "these changed since the last build and have to be compiled; run $0 without --repack:
+$changed"
+UNIXNU_OUT_DIR="$(cd UniXNU && ./unixnu status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')"
+export UNIXNU_OUT_DIR
+say "Repack the build of $built with the device tree and boot menu of $(git -C "$DEVICE" rev-parse HEAD)"
+else
 export RUNNER_TEMP="$WORK/tmp/run-$STAMP"
 # Earlier runs' temporary files (a 2 GiB disk image among them) are not needed once a new run starts.
 find "$WORK/tmp" -mindepth 1 -maxdepth 1 -name 'run-*' -exec rm -rf {} + 2>/dev/null || true
 mkdir -p "$RUNNER_TEMP"
-cd "$WORK"
 
 say "Device repository $(git -C "$DEVICE" rev-parse HEAD) $(git -C "$DEVICE" status --porcelain | grep -q . && echo '(with local changes)' || true)"
 clang --version | head -n 1
@@ -320,6 +336,7 @@ CONF_PATH="$UNIXNU_OUT_DIR/package/Build/Conf" \
 CLANG_BIN="$UNIXNU_OUT_DIR/toolchain/" \
 JOBS="$(sysctl -n hw.ncpu)" \
 bash "$UNIXNU_OUT_DIR/tree/scripts/build-darwinboot.sh"
+fi
 
 data_seed="$RUNNER_TEMP/yoga-data.dbr"
 if [[ -f "$WORK/private/account-data.dbr" ]]; then
