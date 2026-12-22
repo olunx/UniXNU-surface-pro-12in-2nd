@@ -22,6 +22,7 @@ extern "C" void surface_input_report(void);
 extern "C" void surface_perf_report(void);
 #include "SurfaceUsb3.h"
 extern "C" void surface_gpu_live_report(void);
+extern "C" void yoga_cdc_start(void);
 extern "C" void surface_gpu_rows_report(void);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 
@@ -281,6 +282,7 @@ bool yogaUsbStart(const char **reason)
            storage.sectors, (unsigned long long)firstSector, (unsigned long long)endSector);
     yoga_bootlog_start();
     surfacePowerInstall();
+    yoga_cdc_start();                                       // the log over a USB cable, if asked for (package/yoga-cdc)
     return true;
 }
 

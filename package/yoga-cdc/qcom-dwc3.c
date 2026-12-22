@@ -173,7 +173,7 @@ static const uint8_t config_descriptor[] = {
 };
 _Static_assert(sizeof(config_descriptor) == 67, "Yoga CDC configuration length");
 static const uint8_t languages[4] = {4, 3, 0x09, 0x04};
-static const char *const strings[] = {"q1n1", "Yoga UniXNU debug console", "YOGA-UNIXNU-CDC"};
+static const char *const strings[] = {"q1n1", "Surface UniXNU log", "SURFACE-UNIXNU-LOG"};
 
 static int ep_command(struct qdwc3 *d, uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2)
 {

@@ -6,6 +6,7 @@
 // UniXNU-sheng's KeyboardCover.cpp is.
 #include <IOKit/hid/IOHIDDevice.h>
 #include "SurfaceInput.h"
+#include "SurfaceSwitch.h"
 #include "SurfaceUsb3.h"
 #include "../snap-touchpad/hid-mt2.h"
 #include "usb_hid.h"
@@ -501,6 +502,10 @@ extern "C" void surface_usb_input_probe(void)
 {
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("surface-usb-input", &enabled, sizeof(enabled)) || enabled != 1) return;
+    if (surfaceSwitch("ulog") == 1) {                       // the port sends the log to another computer (package/yoga-cdc)
+        IOLog("Surface input: the second port is the log's, no USB mouse or keyboard\n");
+        return;
+    }
     thread_t thread = nullptr;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else gState = -7;

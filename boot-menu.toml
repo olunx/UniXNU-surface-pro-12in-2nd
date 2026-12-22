@@ -88,6 +88,13 @@ id = "modemlook"
 title = "-  5G modem only: SIM and signal, no connection"
 add = ["surface-on=5g:2"]
 
+# Round 44. The log leaves over a cable while the system runs: the port without the system disk turns from a USB host into a serial device
+# (surface-ulog=1), a Mac at the other end stores it with tools/capture-surface-log.py. That port takes no mouse, keyboard or dock in this entry.
+[[variant]]
+id = "ulog"
+title = "-  Live log over a cable to a Mac (second USB-C port: no mouse or dock)"
+add = ["surface-ulog=1"]
+
 # Round 41. Every entry waits for the GPU before it shows a frame, against the flashing of the whole screen. nowait: as before, to compare.
 [[variant]]
 id = "nowait"
