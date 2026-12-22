@@ -79,6 +79,9 @@ constexpr Engine kCoverEngine = {"cover", 0x00898000, 0x008c0000, 1u << 26 | 1u 
 constexpr Engine kTouchEngine = {"touch", 0x00a80000, 0x00ac0000, 1u << 11 | 1u << 12 | 1u << 13 | 1u << 14 | 1u << 15, 0, 0xb3004, 0xb3014,
                                  1u, 0, 0};                                              // the 19.2 MHz crystal
 
+constexpr Engine kBluetoothEngine = {"Bluetooth", 0x00a98000, 0x00ac0000, 1u << 11 | 1u << 12 | 1u << 13 | 1u << 14 | 1u << 21, 0, 0xb351c, 0xb366c,
+                                     6u << 8 | 2u << 12 | 1u, 384, 15625};                 // 300 MHz * 384 / 15625 = 7.3728 MHz = 16 * 4 * 115200
+
 bool clocks(const Engine &e, Registers &gcc)
 {
     if (!gcc.open(kGcc, kGccBytes)) return false;
@@ -133,7 +136,7 @@ bool pinHigh(const char *name, Registers &pins, unsigned number)
     return !right;
 }
 
-volatile int gCoverState, gTouchState;                      // 0 not asked for, 1 running, negative: why it ended
+volatile int gCoverState, gTouchState, gBluetoothState;                      // 0 not asked for, 1 running, negative: why it ended
 
 // ---- The keyboard cover -----------------------------------------------------------------------------------------------------------
 
@@ -373,6 +376,59 @@ void touchThread(void *, wait_result_t)
     thread_terminate(current_thread());
 }
 
+// ---- The Bluetooth half of the wireless card ----------------------------------------------------------------------------------------
+// surface-bt=1: switched on (pin 116) and asked once for its version, as Linux's btqca.c does first. Nothing is loaded into it and no
+// Bluetooth device appears in macOS. Its address is not read.
+
+struct Bluetooth { Registers gcc, uart, pins; geni_uart line; };
+Bluetooth *gBluetooth;
+
+int bluetoothAsk()
+{
+    gBluetooth = static_cast<Bluetooth *>(IOMallocZero(sizeof(Bluetooth)));
+    if (!gBluetooth) return -2;
+    Registers &pins = gBluetooth->pins;
+    if (!pins.open(kPins, 0x75000)) return -3;
+    for (unsigned n = 56; n < 60; ++n)
+        if (!pinFunction("Bluetooth", pins, n, 1, 0)) return -3;
+    if (!clocks(kBluetoothEngine, gBluetooth->gcc)) return -4;
+    if (!gBluetooth->uart.open(kBluetoothEngine.registers, 0x4000)) return -5;
+    static const geni_uart_io io = {nullptr, [](void *, uint32_t at) { return gBluetooth->uart.read(at); },
+                                    [](void *, uint32_t at, uint32_t v) { gBluetooth->uart.write(at, v); }, [](void *, uint32_t us) { IODelay(us); }};
+    const int started = geni_uart_start(&gBluetooth->line, &io, wrapperVersion(kBluetoothEngine), 4);
+    IOLog("Surface Bluetooth: UART %d: protocol=%u version=%x fault=%u\n", started, gBluetooth->line.protocol, gBluetooth->line.version, unsigned(gBluetooth->uart.faulted));
+    if (started || gBluetooth->uart.faulted) return -6;
+    if (pinHigh("Bluetooth", pins, 116)) IOSleep(200);
+    static const uint8_t ask[] = {0x01, 0x00, 0xfc, 0x01, 0x19};
+    uint8_t answer[64];
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        if (attempt == 2) gBluetooth->uart.write(0x25c, gBluetooth->uart.read(0x25c) | 2u);      // without waiting for its flow control
+        while (geni_uart_receive(&gBluetooth->line, answer, sizeof(answer))) {}
+        const int sent = geni_uart_send(&gBluetooth->line, ask, sizeof(ask));
+        uint32_t length = 0;
+        for (unsigned n = 0; n < 50 && length + 4 <= sizeof(answer); ++n) {
+            IOSleep(10);
+            length += geni_uart_receive(&gBluetooth->line, answer + length, sizeof(answer) - length);
+        }
+        char line[2 * sizeof(answer) + 1] = "";
+        for (uint32_t n = 0; n < length; ++n) snprintf(line + 2 * n, 3, "%02x", answer[n]);
+        IOLog("Surface Bluetooth: version asked: sent=%d answer=%u bytes %s (irq=%x rx=%x)\n", sent, length, line, gBluetooth->line.last_irq, gBluetooth->line.last_rx);
+        if (length >= 7 && answer[0] == 0x04) return 0;
+        if (gBluetooth->uart.faulted) return -7;
+    }
+    return -8;
+}
+
+void bluetoothThread(void *, wait_result_t)
+{
+    IOSleep(20000);
+    const int failed = bluetoothAsk();
+    if (gBluetooth && gBluetooth->line.io.rd) geni_uart_stop(&gBluetooth->line);
+    gBluetoothState = failed ? failed : 1;
+    IOLog("Surface Bluetooth: %s (%d)\n", failed ? "no answer" : "the chip answers", failed);
+    thread_terminate(current_thread());
+}
+
 void begin(const char *argument, void (*body)(void *, wait_result_t), volatile int &state)
 {
     unsigned wanted = 0;
@@ -388,6 +444,7 @@ extern "C" void surface_input_probe(void)
 {
     begin("surface-cover", coverThread, gCoverState);
     begin("surface-touch", touchThread, gTouchState);
+    begin("surface-bt", bluetoothThread, gBluetoothState);
 }
 
 extern "C" void surface_input_report(void)

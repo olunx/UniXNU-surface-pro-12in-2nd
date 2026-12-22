@@ -546,6 +546,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 37, branch drivers, not yet built or run (2026-12-22): the first contact with the Bluetooth half (SurfaceInput.cpp, surface-bt=1, part of menu entry wifi): pins 56 to 59 to the serial engine at 0x00a98000, pin 116 high, 115200 baud, and the version request btqca.c starts with; the answer goes to the log. Nothing is loaded into the chip and its address is not read. Next: QcaBluetooth (f61266c), which UniXNU-sheng runs with this chip.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): the first step of Wi-Fi: surface-wifi=1 starts the PCIe link of port 4 once and reads the card's identity (expected 17cb:1107). Linux has no settings for this lane PHY and keeps the firmware's (phy-qcom-qmp-pcie.c, skip_init); surface_pcie.c does the same and stops if the firmware made none. Pins 117 and 146 from the device tree this machine ran Linux with. First link speed only, no bus mastering, no firmware, no network interface. The 1.8 V supply L15B is not requested. Host test tests/surface-pcie.c: a simulated port that refuses accesses out of order and a fault at every read. Next: Ath12kWifi (aa9a1b0) with the glue of UniXNU-sheng's WifiProbe.cpp and WifiNet.cpp, which needs DMA through the PCIe SMMU, MSI through the GIC ITS, and the firmware files from the owner's own Windows copy or linux-firmware.",
   "Inherited unchanged from ccmd16/UniXNU-yoga-slim7x at 2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5 (X1E-78-100 baseline). Hardware: NOT RUN on this board.",
 ]
@@ -677,6 +678,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "Round 37, branch drivers, not yet built or run (2026-12-22): surface-probe also reads the PCIe SMMU (SMMUv3, 0x15480000) and the interrupt translation unit (0x17040000): whether the firmware leaves the SMMU off, in bypass or with a stream table decides how the wireless card's DMA is set up.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): surface-probe=1 (SurfaceProbe.cpp) reads, and never writes, the state of the PCIe ports 4, 5 and 6, of the internal storage's host controller and of the pins of the parts without a driver. A block is read only if its power domain is on and its clocks run. Of the internal storage only the controller's own registers are read: no command is sent to it.",
   "tests/yoga-worker.cpp: stand-ins for the SuperSpeed and power functions the transport calls since round 35. The worker and the log are unchanged.",
   "tests/yoga-worker.cpp: changed for round 34 (Data volume on partition 5 of the system disk). Nothing else specific to this area changed.",

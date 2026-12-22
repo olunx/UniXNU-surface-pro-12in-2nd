@@ -12,7 +12,6 @@
 extern "C" {
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
-extern int cpu_number(void);
 void surface_perf_probe(void);
 void surface_perf_report(void);
 }
@@ -99,7 +98,7 @@ bool useful(const char *how, int result)
 {
     IOSleep(20);
     gNow = megahertz();
-    IOLog("Surface CPU: %s: result=%d, now %u MHz (cpu %d)\n", how, result, gNow, cpu_number());
+    IOLog("Surface CPU: %s: result=%d, now %u MHz\n", how, result, gNow);
     return gNow > gBefore + gBefore / 50;
 }
 

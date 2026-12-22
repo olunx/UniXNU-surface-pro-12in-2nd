@@ -37,11 +37,11 @@ id = "perf"
 title = "5  Faster processor"
 add = ["surface-perf=1"]
 
-# The wireless card's PCIe link and identity. No network yet.
+# The wireless card: its PCIe link and identity, and the version of its Bluetooth half. No network and no Bluetooth yet.
 [[variant]]
 id = "wifi"
-title = "6  Wi-Fi card: link only, no network yet"
-add = ["surface-wifi=1"]
+title = "6  Wireless card: first contact, no network yet"
+add = ["surface-wifi=1", "surface-bt=1"]
 
 # Reads only: PCIe ports, internal storage controller, pins.
 [[variant]]

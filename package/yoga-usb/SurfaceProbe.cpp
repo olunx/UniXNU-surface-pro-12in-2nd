@@ -93,6 +93,19 @@ void pins()
     for (const auto &l : list) IOLog("Surface probe: pin %u (%s): config=%x level=%x\n", l.pin, l.what, tlmm(l.pin * 0x1000u), tlmm(l.pin * 0x1000u + 4u));
 }
 
+// What the wireless card's DMA and interrupts will go through: the PCIe SMMU (Arm SMMUv3, as Linux and the IORT table have it) and the
+// interrupt controller's translation unit.
+void translation()
+{
+    Look smmu(0x15480000, 0x1000);
+    IOLog("Surface probe: PCIe SMMU: idr=%x/%x/%x cr0=%x/%x gbpa=%x gerror=%x streams=%x%08x config=%x faults=%u\n", smmu(0), smmu(4), smmu(0x14), smmu(0x20), smmu(0x24),
+          smmu(0x44), smmu(0x60), smmu(0x84), smmu(0x80), smmu(0x88), smmu.faults);
+    IOSleep(2200);
+    Look its(0x17040000, 0x1000);
+    IOLog("Surface probe: ITS: ctlr=%x iidr=%x typer=%x%08x queue=%x%08x table=%x%08x faults=%u\n", its(0), its(4), its(0xc), its(8), its(0x84), its(0x80), its(0x104),
+          its(0x100), its.faults);
+}
+
 void body(void *, wait_result_t)
 {
     IOSleep(4000);
@@ -100,6 +113,8 @@ void body(void *, wait_result_t)
     pins();
     for (const Port &p : kPorts) port(gcc, p);
     storage(gcc);
+    IOSleep(2200);
+    translation();
     IOLog("Surface probe: done, gcc faults=%u\n", gcc.faults);
     thread_terminate(current_thread());
 }
@@ -112,4 +127,3 @@ extern "C" void surface_probe_probe(void)
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
-
