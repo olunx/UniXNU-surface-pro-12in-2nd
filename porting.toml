@@ -217,6 +217,8 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "Owner, 2026-12-22, round 38 bundle (drivers afc5c7f), entry gputest: the desktop comes up.",
+  "Round 39, branch drivers, not yet built or run (2026-12-22): the menu bar was never missing. The owner reports it as shifted down, and the photo of boot 33 shows it: as tall as a MacBook Pro's camera housing, with the black pill in the middle. The OS profile's Mac17,11 description says so (partially-occluded-display in /product). YogaDisplay.cpp takes that property out before user space starts; surface-notch=1 (entry notch) keeps it, surface-notch=2 (entry flatbar) also takes out artwork-device-subtype. That this property is what decides is inferred from its name and place, not read anywhere. MobileGestalt caches its answers on the Data volume by build and platform UUID, so the first boot may still show the old ones until that file is deleted. No Apple binary is changed; the way of Snapdragon-Hackintosh (patching MenuBarAgent) is not taken.",
   "package/yoga-usb/YogaDisplay.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaDisplay.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Boot 35: scaling works on the device. macOS came up with the resolution it had saved: 'scaling 1920x1280 to 2196x1464 at 0,0', 113 frames shown and none refused, 7.1 ms mean for the copy. The picture stopped at 113 because the GPU hung (see gpu). The menu bar is missing on the desktop, as before this round by the owner's report; its processes run and use the GPU, cause not looked at.",
@@ -263,6 +265,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaDisplay.cpp: changed in round 39 for the menu bar's height (see display). Nothing else specific to this area changed.",
   "Round 38, branch drivers, not yet built or run (2026-12-22): read-only test of the internal storage, surface-ufs=1, menu entry ufs, not part of the entry all. It uses the UFS host controller only if the firmware left it running, replaces its command list, and reads capacity, the partition table and 64 MiB for speed. surface_ufs.c refuses every SCSI command but test ready, sense, inquiry, capacity, read(10) and report units before it reaches the controller (tests/surface-ufs.c tries all 256), and writes only the list base, run and doorbell registers. No macOS disk is published; no names, serial numbers or contents are logged. The owner asked for this step on 2026-12-22.",
   "package/snap-i2c/LICENSE: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "package/yoga-usb/YogaAdrenoRuntime.cpp: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
@@ -643,6 +646,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Owner, 2026-12-22, round 38 bundle (drivers afc5c7f), entry gputest: shutting down from the Apple menu switches the machine off by itself. Boot 34's hang at the last step did not come back. Restarting from the menu is not tried yet.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): battery. Capacity, voltage, rate, cycles and external power come from the Surface controller every 30 s and are published as an IOPMPowerSource (SurfaceBattery.cpp; the keys are those of UniXNU-sheng's ShengBattery.cpp), which powerd and the menu bar read. Part of surface-cover=1. Charging stays with the controller's firmware.",
   "Boot 34 ended in 'Halt/Restart Timed Out' (IOPlatformExpert.cpp:884) after 'CPU halted' with every file system unmounted: PE_halt_restart was not set. SurfacePower.cpp sets it (round 35, not yet run): PSCI SYSTEM_OFF and SYSTEM_RESET through SMC, after a last cache flush of the disk; a panic keeps its text on the panel and does not restart. After UniXNU-sheng's BootReset.c and BootPower.h.",
@@ -739,6 +743,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed in round 39 for the menu bar's height (see display). Nothing else specific to this area changed.",
   "Round 38, branch drivers, not yet built or run (2026-12-22): boot arguments. With the new switches the longest entry would have come to more than the 1023 characters that fit and the disk tool would have refused it after the build, so the log's arguments became one, and drivers are switched on by a list, surface-on=cover,wifi:3 (SurfaceSwitch.h). tests/boot-args.py checks every entry at the start of build-local.sh. The build also notes the room left beside the kernel (tools/kernel-room.py); the disk tool stores the note on the disk and exports it with the logs.",
   "Round 37, branch drivers, not yet built or run (2026-12-22): boot-menu.toml: one entry a driver (cover, touch, perf, wifi, probe), one with the three daily ones together (drivers); the main entry has none of them. Entries after the ninth have no number key.",
   "boot-menu.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",

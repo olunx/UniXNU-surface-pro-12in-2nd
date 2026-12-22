@@ -106,3 +106,16 @@ add = ["surface-usb3=2"]
 id = "nativeres"
 title = "-  Native resolution only"
 add = ["surface-fb-scale=0"]
+
+# Round 39. In every other entry macOS is told that this panel has no camera housing (YogaDisplay.cpp), for a menu bar of normal height without
+# the black pill. notch: as before, the MacBook Pro's description, should the new one do harm. flatbar: also without the panel geometry the artwork
+# is chosen by, should the first property not be enough. MobileGestalt keeps its answers on the Data volume, so a change may need its cache deleted.
+[[variant]]
+id = "notch"
+title = "-  Menu bar as on a MacBook Pro with a notch"
+add = ["surface-notch=1"]
+
+[[variant]]
+id = "flatbar"
+title = "-  Menu bar: second way to drop the notch"
+add = ["surface-notch=2"]

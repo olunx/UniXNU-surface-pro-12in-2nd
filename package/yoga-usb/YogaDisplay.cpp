@@ -14,6 +14,7 @@
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
 #include <sys/proc.h>
+#include "SurfaceSwitch.h"
 
 namespace {
 IOService *pending;
@@ -30,6 +31,21 @@ bool valid(const PE_Video &v) {
 }
 unsigned count(unsigned &counter) { return __atomic_add_fetch(&counter, 1u, __ATOMIC_RELAXED); }
 unsigned sample(const unsigned &counter) { return __atomic_load_n(&counter, __ATOMIC_RELAXED); }
+
+// The OS profile describes the panel of Mac17,11, which has a camera housing in it: macOS makes the menu bar as tall as that and draws a black pill at
+// its middle. This panel has none, so the property that says so is taken out before user space starts (MobileGestalt reads IODeviceTree:/product).
+// surface-notch=1 leaves the Mac's description alone; 2 also takes out the panel geometry the artwork is chosen by.
+void describePanel()
+{
+    const unsigned mode = surfaceSwitch("notch");
+    auto *product = IORegistryEntry::fromPath("/product", gIODTPlane);
+    if (!product) { IOLog("Surface panel: no /product\n"); return; }
+    const bool had = product->getProperty("partially-occluded-display") != nullptr;
+    if (mode != 1) product->removeProperty("partially-occluded-display");
+    if (mode == 2) product->removeProperty("artwork-device-subtype");
+    IOLog("Surface panel: notch switch=%u described=%u now=%u\n", mode, unsigned(had), unsigned(product->getProperty("partially-occluded-display") != nullptr));
+    product->release();
+}
 }
 
 extern "C" {
@@ -71,6 +87,7 @@ void native_legacy_display_probe(void) {
 }
 
 void native_legacy_display_late_probe(void) {
+    describePanel();
     IOService *display = pending;
     if (!display) { IOLog("Yoga FB: no pending display at IOBSD\n"); return; }
     pending = nullptr;
