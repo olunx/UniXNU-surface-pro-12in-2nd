@@ -13,14 +13,12 @@ timeout = 8
 # by itself in an entry of its own, so that one that stops the system says which it was. The entries after 9 have no
 # number key: up/down and Enter, or tools/make-surface-usb-disk.py --update-loader --entry ID.
 
-# Round 48. The GPU from the start (report 2 instead of 12, as in boots 21 to 25): the first WindowServer instance has its accelerator
-# and does not end a minute in (the "WindowServer quit unexpectedly" dialog the owner sees since the clock is right), and macOS treats
-# the panel as a high-density one. It then renders the default size at twice the panel's pixels, which was slow in boots 21 to 25; the
-# sizes with larger text in Settings > Displays render fewer. A trial, to decide the default.
+# Round 51. The GPU starts early by default now (board.toml). This entry holds it back to a minute in, as it was from boot 26 on:
+# the first WindowServer instance then ends and a second one renders the panel's own size.
 [[variant]]
-id = "early"
-title = "2  GPU from the start (then choose larger text in Settings > Displays)"
-remove = ["surface-gpu-live-at"]
+id = "late"
+title = "2  GPU started a minute in, as before round 51"
+add = ["surface-gpu-live-at=12"]
 
 # The four that need no hand on the machine, in one boot instead of four: Wi-Fi's whole driver, a 5G data connection (home network only), Bluetooth
 # given to macOS, the audio processor started. Each also has an entry of its own (6, 8, 9 and "modem"), for when this one stops and the log does not say why.
@@ -43,7 +41,7 @@ add = ["surface-trackpad=0"]
 id = "sleep"
 title = "5  Sleep (wakes by itself after 5 minutes)"
 remove = ["exec-log", "metal-rows"]
-add = ["platform-sleep=1", "platform-sleep-wake-after=300"]
+add = ["platform-sleep=1", "platform-sleep-wake-after=300", "surface-cpudone=1"]
 
 [[variant]]
 id = "wifi"

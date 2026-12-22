@@ -312,7 +312,7 @@ say "Build the kernel"
 # an earlier run cannot be checked patch by patch: put its files back as the pinned revision has them, then apply all of them.
 armcpu="$UNIXNU_OUT_DIR/tree/drivers/ArmCpu"
 as_pinned "$armcpu"
-for patch in hamoa-12-cpu.patch surface-gicv4.patch surface-el2-secondary.patch surface-sleep-poll.patch; do
+for patch in hamoa-12-cpu.patch surface-gicv4.patch surface-el2-secondary.patch surface-sleep-poll.patch surface-cpu-done.patch; do
     git -C "$armcpu" apply "$DEVICE/patches/armcpu/$patch"
 done
 (cd UniXNU && ./unixnu build kernel --skip-prelink)

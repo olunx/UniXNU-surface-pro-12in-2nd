@@ -1,0 +1,31 @@
+The scheduler is told that all cores are registered on a machine with fewer than twelve (boot-arg surface-cpudone=1).
+Without it the kernel panics when asked to sleep: "Attempting to sleep before all CPUS are registered" (sched_prim.c).
+
+diff --git a/ArmCpu.cpp b/ArmCpu.cpp
+index 4c38a5d..519e467 100644
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -796,14 +796,21 @@ void ArmCpu::startThread (void *argument, wait_result_t)
+   if (__atomic_add_fetch (&started, 1U, __ATOMIC_ACQ_REL) + 1 == expected) {
+     uint64_t online = 0;
+     unsigned running = 0;
++    // Surface: every core this machine has, not the twelve of the machine this was written on. With the twelve wired in, a six-core
++    // machine never told the scheduler that its cores are all there, and the kernel then refuses to sleep ("Attempting to sleep before
++    // all CPUS are registered", seen on the owner's screen 2026-12-22). Telling it also lets the scheduler set up its rules between
++    // clusters, which has not run on this machine before: only with boot-arg surface-cpudone=1 until it has.
++    const uint64_t all = expected >= 64 ? ~0ULL : (1ULL << expected) - 1;
++    unsigned done = 0;
++    PE_parse_boot_argn ("surface-cpudone", &done, sizeof (done));
+     for (unsigned tick = 0; tick <= 200; ++tick) {
+       online = __atomic_load_n (&ml_cpu_up_processors, __ATOMIC_ACQUIRE);
+       running = __atomic_load_n (&armcpu_smp_running, __ATOMIC_ACQUIRE) + 1;
+-      if ((running == expected && online == 0xfff) || tick == 200) break;
++      if ((running == expected && online == all) || tick == 200) break;
+       IOSleep (10);
+     }
+     IOLog ("ArmCpu: %u/%u running, up=0x%llx after PSCI startup\n", running, expected, (unsigned long long)online);
+-    if (edge != 0 && expected == kArmCpuSlots && running == expected && online == 0xfff) {
++    if (edge != 0 && running == expected && online == all && (expected == kArmCpuSlots || done != 0)) {
+       ml_cpu_init_completed ();
+       armcpu_cpu_init_completed = 1;
+     }

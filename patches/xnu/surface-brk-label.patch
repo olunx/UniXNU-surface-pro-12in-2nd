@@ -1,0 +1,18 @@
+Names the labelled trap a user process ran into (the brk number, its address and its caller) before the kernel ends the process for it.
+2026-12-22: Safari's page processes end at a trap of the range system libraries use for disallowed conditions (reason namespace 19,
+exception 6); which one, the log could not say. Diagnostic only.
+
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index cfedba7..e88907e 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1667,6 +1667,9 @@ handle_user_breakpoint(arm_saved_state_t *state, uint64_t esr __unused)
+ 		 * In this case we'll just go through normal exception delivery.
+ 		 */
+ 		if (descriptor != NULL) {
++			/* Surface: which of the labelled traps, and from where. The forced exit that follows names the process and the address only. */
++			printf("user trap: brk 0x%x at 0x%llx, called from 0x%llx\n", (unsigned)brk_label,
++			    (unsigned long long)get_saved_state_pc(state), (unsigned long long)get_saved_state_lr(state));
+ 			exception |= EXC_MAY_BE_UNRECOVERABLE_BIT;
+ 
+ #if __has_feature(ptrauth_calls)

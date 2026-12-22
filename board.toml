@@ -154,11 +154,12 @@ kernel_args = [
   # upper edge of a panel behind a stair-stepped, tile-sized edge; boot 23 with this switch showed a clean picture. The tile
   # geometry of patches/mesa-surface/x2-45.patch is inferred and stays to be corrected.
   "tu-debug=sysmem",
-  # The driver bring-up starts at sampler report 12, a minute in, as in boots 14 to 20 and 26. Started early (report 2,
-  # boots 21 to 25) WindowServer finds the accelerator at once and renders 4392x2928 surfaces that it scales down, four times
-  # the pixels at a third of the frame rate (1.0 against 2.8 a second); started late, its first instance ends without an
-  # accelerator and the second renders 2196x1464. The menu entry "early" leaves this out.
-  "surface-gpu-live-at=12",
+  # The driver bring-up starts at sampler report 2 (the code's default; no argument here since round 51). From boot 26 to the
+  # owner's boot 24 of 2026-12-22 it was held back to report 12, a minute in, because started early WindowServer renders the
+  # default size at 4392x2928 and scales it down (boots 21 to 25: a third of the frame rate). Held back, the first WindowServer
+  # instance ends without an accelerator: a "quit unexpectedly" dialog at every start and the desktop half a minute later.
+  # Boot 24 with the early start: one WindowServer, Dock at 55 s (86 s before), no dialog, and the owner chose a size with
+  # larger text in Settings > Displays, which is kept on the data volume. The menu entry "late" holds it back as before.
   # The framework's idle compressor stays off: with 5.77 GiB it starts 30 s in. Boot 25: 96 frames from 86 to 126 s against
   # 36 to 45 with it; no difference later.
   "vm_idle_compress_target_mb=0",
