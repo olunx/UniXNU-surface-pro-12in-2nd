@@ -48,7 +48,7 @@ extern "C" { volatile uint64_t surface_slept_ticks; volatile int32_t armcpu_slee
 typedef int boolean_t;
 #include "sleep.h"
 volatile struct armcpu_sleep_stats armcpu_sleep_stats;
-extern "C" { volatile uint32_t armcpu_quiesce_calls, armcpu_halt_calls; boolean_t ml_is_quiescing(void) { return armcpu_halt_calls != 0; } }
+extern "C" { void surface_sleep_actions_report(void) {} int cpu_number(void) { return 0; } volatile uint32_t armcpu_quiesce_calls, armcpu_halt_calls; boolean_t ml_is_quiescing(void) { return armcpu_halt_calls != 0; } }
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
 
 void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }

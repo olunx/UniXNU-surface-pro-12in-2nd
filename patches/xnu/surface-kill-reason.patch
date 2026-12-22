@@ -1,0 +1,19 @@
+Says why the kernel ends a process by force (exit_with_mach_exception): the reason namespace and the exception with its two codes. The
+line already there names the process only. Boot 17 of 2026-12-22: Safari's page processes (com.apple.WebKit.WebContent) were ended this way
+within a second of starting, every time, and the log could not say for what. Diagnostic only; nothing else changes.
+
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index 431b92e..3afbc17 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -3809,6 +3809,10 @@ exit_with_mach_exception(
+ 
+ 	printf("[%s: killed] exiting with signal %d, force exiting the process\n",
+ 	    proc_best_name(p), SIGKILL);
++	/* Surface: why. The line above names the process only; the reason is otherwise only in a crash report this log cannot hold. */
++	printf("[%s: killed] reason namespace %u, exception %d, code 0x%llx, subcode 0x%llx\n",
++	    proc_best_name(p), (unsigned)exception.os_reason, (int)exception.exception_type,
++	    (unsigned long long)exception.mx_code, (unsigned long long)exception.mx_subcode);
+ 
+ 	/* consumes reason */
+ 	return exit_with_reason(p, W_EXITCODE(0, SIGKILL), NULL,

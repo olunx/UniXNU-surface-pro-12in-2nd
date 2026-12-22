@@ -44,3 +44,29 @@ extern "C" void surface_busy_report(unsigned report)
     strlcpy(last, line, sizeof(last));
     IOLog("Surface IOKit: busy %u, %u leaves:%s\n", busy, leaves, busy ? line : " quiet");
 }
+
+// The drivers that have something to do just before the cores are stopped for sleep (IOPlatformSleepAction, a priority each). Boot 22 of
+// 2026-12-22 stood between the kernel's "IOCPUSleepKernel enter" and the stopping of the first core, where these actions run, for as
+// long as the owner waited. Class names and priorities only, once per sleep (SurfaceSleep.cpp calls it when a sleep is announced).
+#include <IOKit/IOKitKeysPrivate.h>
+extern "C" void surface_sleep_actions_report(void)
+{
+    char line[400];
+    int at = 0;
+    unsigned found = 0;
+    line[0] = 0;
+    if (IORegistryIterator *all = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively)) {
+        while (OSObject *object = all->getNextObject()) {
+            IOService *service = OSDynamicCast(IOService, object);
+            if (!service) continue;
+            OSObject *value = service->copyProperty(kIOPlatformSleepActionKey);
+            if (!value) continue;
+            const OSNumber *priority = OSDynamicCast(OSNumber, value);
+            if (found++ < 12 && at < static_cast<int>(sizeof(line)) - 72)
+                at += snprintf(line + at, sizeof(line) - static_cast<size_t>(at), " %s(%u)", service->getMetaClass()->getClassName(), priority ? priority->unsigned32BitValue() : 0u);
+            value->release();
+        }
+        all->release();
+    }
+    IOLog("Surface sleep: drivers with a step before the cores stop: %u:%s\n", found, line);
+}

@@ -13,12 +13,14 @@ timeout = 8
 # by itself in an entry of its own, so that one that stops the system says which it was. The entries after 9 have no
 # number key: up/down and Enter, or tools/make-surface-usb-disk.py --update-loader --entry ID.
 
-# SuperSpeed for the system disk: the lanes of its port with the supplies Windows turns on for them, one way round and then the other. Without a link
-# the disk starts on USB 2 as always, some five seconds later. The cable has to have the fast wires; a charging cable has none.
+# Round 48. The GPU from the start (report 2 instead of 12, as in boots 21 to 25): the first WindowServer instance has its accelerator
+# and does not end a minute in (the "WindowServer quit unexpectedly" dialog the owner sees since the clock is right), and macOS treats
+# the panel as a high-density one. It then renders the default size at twice the panel's pixels, which was slow in boots 21 to 25; the
+# sizes with larger text in Settings > Displays render fewer. A trial, to decide the default.
 [[variant]]
-id = "usb3"
-title = "2  USB 3 for the system disk (T7)"
-add = ["surface-usb3=1"]
+id = "early"
+title = "2  GPU from the start (then choose larger text in Settings > Displays)"
+remove = ["surface-gpu-live-at"]
 
 # The four that need no hand on the machine, in one boot instead of four: Wi-Fi's whole driver, a 5G data connection (home network only), Bluetooth
 # given to macOS, the audio processor started. Each also has an entry of its own (6, 8, 9 and "modem"), for when this one stops and the log does not say why.
@@ -101,6 +103,13 @@ add = ["surface-padclick=0"]
 id = "cellold"
 title = "-  5G data connection (uses your data plan, not when roaming), interface as before"
 add = ["surface-on=5g:3,cellbuiltin:0"]
+
+# SuperSpeed for the system disk: the lanes of its port with the supplies Windows turns on for them, one way round and then the other. Without a link
+# the disk starts on USB 2 as always, some five seconds later. The cable has to have the fast wires; a charging cable has none.
+[[variant]]
+id = "usb3"
+title = "-  USB 3 for the system disk (T7; did not link in two rounds)"
+add = ["surface-usb3=1"]
 
 # Round 44. The log leaves over a cable while the system runs: the port without the system disk turns from a USB host into a serial device
 # (surface-ulog=1), a Mac at the other end stores it with tools/capture-surface-log.py. That port takes no mouse, keyboard or dock in this entry.

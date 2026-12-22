@@ -45,6 +45,8 @@ extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, ui
 extern volatile uint64_t surface_slept_ticks;               // YogaUsbTransport.cpp: left out of the disk driver's time
 void surface_sleep_probe(void);
 void surface_sleep_report(void);
+void surface_sleep_actions_report(void);                   // SurfaceBusy.cpp
+extern int cpu_number(void);
 }
 
 namespace {
@@ -188,6 +190,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         before = gSleeps;
         gLast = Nothing;
         IOLog("Surface sleep: going to sleep, cover %s, touch pin %s\n", high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
+        surface_sleep_actions_report();
         break;
     case kIOMessageSystemWillPowerOn:
         if (root && gLast) root->claimSystemWakeEvent(root, kWakeEvent, kNames[gLast]);
@@ -268,9 +271,11 @@ extern "C" void surface_sleep_report(void)
     const uint64_t waited = milliseconds() - gAsked;
     if (waited < 10000) return;
     const volatile struct armcpu_sleep_stats &s = ::armcpu_sleep_stats;
-    IOLog("Surface sleep: announced %llu s ago and not asleep: kernel stopping cores %u, cores asked %u, got there %u, would not go off %u (%d), phase %u\n",
+    // "this line from core": once the scheduler has been told to use the boot core alone (the kernel's first step, before the drivers'
+    // steps), a thread like this one runs there every time; before that it is on any of the six.
+    IOLog("Surface sleep: announced %llu s ago and not asleep: kernel stopping cores %u, cores asked %u, got there %u, would not go off %u (%d), phase %u, this line from core %d\n",
           static_cast<unsigned long long>(waited / 1000), unsigned(ml_is_quiescing()), armcpu_halt_calls - gHaltsBefore, armcpu_quiesce_calls - gQuiescesBefore,
-          s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, s.phase);
+          s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, s.phase, cpu_number());
 }
 
 extern "C" void surface_sleep_probe(void)

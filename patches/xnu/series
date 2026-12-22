@@ -15,3 +15,4 @@ yoga-mmio-guard.patch
 surface-log-after-console-off.patch
 surface-bootstrap-pool-34.patch
 surface-platform-sleep.patch
+surface-kill-reason.patch

@@ -125,14 +125,23 @@ int main()
     frame({{5, 600, 780, 0}, {6, 1000, 780, 0}});
     rest(3500);
     assert(!mice && lastLength == HID_MT2_HEADER_BYTES + HID_MT2_FRAME_HEADER && !surface_trackpad_tick(t));
-    // The pad is pressed while Apple's driver reads: the press is in the frame's flags and is button 1 of the mouse header; the plain mouse is silent.
+    // The pad is pressed while Apple's driver reads: the plain mouse sends the button and no movement; the frames carry no press.
+    zero();
     frame({{8, 700, 700, 1}}); frame({{8, 700, 700, 1}}, 1);
-    assert(!mice && last[1] == 1 && (last[9] & 1) && last[7] == 3 && !last[2] && !last[3]);
-    frame({{8, 700, 700, 1}});
-    assert(!mice && last[1] == 0 && !(last[9] & 1));
-    frame({{8, 700, 700, 0}}); rest(3500);
+    assert(mice == 1 && buttons == 1 && !movedX && !movedY && last[1] == 0 && !(last[9] & 1) && last[7] == 3);
+    for (int n = 0; n < 20; ++n) frame({{8, 700 + 10 * n, 700, 1}}, 1);                    // dragging: the button stays, the fingers go to the frames
+    assert(mice == 1 && buttons == 1 && !movedX);
+    frame({{8, 900, 700, 1}});
+    assert(mice == 2 && buttons == 0);
+    frame({{8, 900, 700, 0}}); rest(3500);
+    frame({{1, 600, 300, 1}, {2, 1000, 300, 1}}); frame({{1, 600, 300, 1}, {2, 1000, 300, 1}}, 1);                 // two fingers on it: the secondary button
+    assert(buttons == 2);
+    frame({{1, 600, 300, 1}, {2, 1000, 300, 1}}); assert(buttons == 0);
+    frame({{1, 600, 300, 0}, {2, 1000, 300, 0}}); rest(3500);
+    // Held when the reader goes: let go.
+    frame({{8, 700, 700, 1}}); frame({{8, 700, 700, 1}}, 1); assert(buttons == 1);
     // The reader goes (a crashed WindowServer): the mouse is back.
-    stack = 15; rest(1200); zero();
+    stack = 15; rest(1200); assert(buttons == 0); zero();
     for (int n = 0; n < 40; ++n) frame({{7, 400 + 10 * n, 500, 1}});
     assert(movedX > 100);
     const uint8_t other[9] = {1, 0, 3, 3};
@@ -157,13 +166,16 @@ int main()
     assert(p && live == 2);
     surface_trackpad_close();
     assert(!live);
-    // surface-padclick=0: the press only in the frame, as before round 45.
-    boot = "surface-padclick=0"; stack = 31;
-    p = surface_trackpad_open(&io, pad.data(), uint32_t(pad.size()));
-    assert(p);
-    rest(300);
-    frame({{9, 700, 700, 1}}); frame({{9, 700, 700, 1}}, 1);
-    assert(last[1] == 0 && (last[9] & 1));
+    // surface-padclick=0: the press only in the frame, as before round 45; 1: also the header's button. The plain mouse is silent in both.
+    for (int form = 0; form < 2; ++form) {
+        boot = form ? "surface-padclick=1" : "surface-padclick=0"; stack = 31;
+        p = surface_trackpad_open(&io, pad.data(), uint32_t(pad.size()));
+        assert(p);
+        rest(300); zero();
+        frame({{9, 700, 700, 1}}); frame({{9, 700, 700, 1}}, 1);
+        assert(last[1] == form && (last[9] & 1) && !mice);
+        if (!form) { surface_trackpad_close(); assert(!live); }
+    }
     surface_trackpad_report();
     surface_trackpad_close();
     assert(!live);
