@@ -10,5 +10,6 @@ for h in IOKit/IOBufferMemoryDescriptor.h IOKit/IODeviceMemory.h IOKit/IOLib.h k
 S="-g -Wall -Wextra -fsanitize=address,undefined"
 O=
 for f in QcomGlink QcomMdt QcomQmp QcomQrtr QcomRpmh QcomSmem QcomSmp2p ShengGpr ShengAudioReach; do ${CC:-cc} $S -c "$R/$f.c" -o "$T/$f.o"; O="$O $T/$f.o"; done
+${CC:-cc} $S -Ipackage/yoga-usb -c package/yoga-usb/surface_swr.c -o "$T/surface_swr.o"; O="$O $T/surface_swr.o"
 ${CXX:-c++} -std=gnu++17 $S -DSURFACE_AUDIO_TEST -I"$T" -Itests -I"$R" -Ipackage/yoga-usb tests/surface-audio.cpp $O -o "$T/t"
 ASAN_OPTIONS=detect_leaks=0 "$T/t"

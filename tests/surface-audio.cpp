@@ -2,6 +2,7 @@
 // SurfaceAudio.cpp against a simulated chip: shared memory, power mailbox, rail controller, secure world and an audio processor that comes up, asks
 // where its services are and only then opens its audio channel. Run by tests/surface-audio.sh.
 #include "surface-audio.h"
+#include <algorithm>
 #include <assert.h>
 #include <map>
 #include <set>
@@ -184,16 +185,20 @@ static std::vector<uint8_t> image(uint32_t base)
     for (size_t i = 0x200; i < f.size(); ++i) f[i] = uint8_t(rand());
     return f;
 }
+constexpr uint64_t kResetPin = 0x0f100000ull + 204ull * 0x1000ull;      // the amplifiers' reset line
+static uint32_t linkVersion;
+extern "C" int surface_rail_on(const char *name, unsigned millivolt) { calls.push_back(std::string("rail ") + name + " " + std::to_string(millivolt)); return 0; }
 static void reset()
 {
     chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0;
-    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x10000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x1000}, {kSpeakerBlock, 0x1000}})
+    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x10000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x1000}})
         chip[r.first].assign(r.second, r.first == kCode || r.first == kTree ? 0xee : 0);
     uint32_t *m = words(kSmem); const uint32_t toc = (kSmemBytes - 0x1000) / 4;
     m[toc] = 0x434f5424; m[toc + 1] = 1; m[toc + 2] = 2;
     const uint32_t parts[2][3] = {{0x1000, 0x8000, 0xfffefffe}, {0x10000, 0x20000, 0u | 2u << 16}};
     for (unsigned i = 0; i < 2; ++i) { uint32_t *e = m + toc + 8 + 12 * i; e[0] = parts[i][0]; e[1] = parts[i][1]; e[3] = parts[i][2]; e[4] = 64; uint32_t *p = m + parts[i][0] / 4; p[0] = 0x54525024; p[1] = parts[i][2]; p[2] = parts[i][1]; p[3] = 32; p[4] = parts[i][1]; }
     uint32_t *a = words(kAoss); a[0] = 0x4d41494c; a[1] = 1; a[13] = 0x80; a[14] = 0x100;
+    words(kSpeakerLink)[0] = linkVersion; words(kResetPin)[0] = 0x1c3; words(kResetPin)[1] = 0;
     uint32_t *r = words(kRsc); r[0] = 0x00030001; r[(kTcs + 672 + 0x28) / 4] = 1;
     uint8_t *db = chip[kCommands].data(); auto p16 = [&](size_t o, uint16_t v) { memcpy(db + o, &v, 2); }; auto p32 = [&](size_t o, uint32_t v) { memcpy(db + o, &v, 4); };
     p32(0, 1); p32(4, 0x0c0330db); p16(8, 3); p16(10, 0); p16(12, 72); p16(14, 3);
@@ -225,6 +230,13 @@ int main()
     blocked = true;     assert(run(3) == 1 && said("place 127 of 128, looks right 1") && said(": made") && words(kSmmu)[0x200 + 127] == (1u << 31 | 0x1000) && words(kSmmu)[0x300 + 127] == 1u << 16);
     plain = true;       assert(run(3) == -44 && calls.empty() && said("not made") && !words(kSmmu)[0x200 + 127]); plain = false; blocked = false;
     assert(run(3) == 1 && !said("entry for stream"));                                       // open already: nothing is written
+    // Level 4: one look at the speaker bus. The model's link never makes frames, so nobody answers; everything is put back as found.
+    linkVersion = 0x03010000;
+    assert(run(4) == 1 && said("speaker bus: supplies 0/0, reset pin 1c3/0") && said("link -2: version=3010000 frames=0") && said("who answers"));
+    assert(std::count(calls.begin(), calls.end(), "rail L15B_E0 1800") == 1 && std::count(calls.begin(), calls.end(), "rail L18B_E0 1200") == 1);
+    assert(words(kResetPin)[0] == 0x1c3 && words(kResetPin)[1] == 0 && !words(kSpeakerBlock)[0] && !words(kSpeakerBlock)[1] && !words(kSpeakerBlock)[2] && !words(kSpeakerLink)[1]);
+    linkVersion = 0;
+    assert(run(3) == 1 && !said("speaker bus"));                                             // not below level 4
     lite = true;        assert(run(2) == -43 && calls.empty()); lite = false;
     refuse = true;      assert(run(2) == -54); refuse = false;
     max_mem = 14ull << 30; assert(run(2) == -40 && calls.empty()); max_mem = 6ull << 30;

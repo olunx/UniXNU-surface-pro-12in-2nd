@@ -68,8 +68,8 @@ Whether the hardware does its basic job under macOS at all.
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
 | Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks; macOS does not join one |
 | Bluetooth | FastConnect 7800 | 🟡 | Works in the test entry: devices are found and a Bluetooth mouse connects and moves the pointer (build `988b144`). It uses a service built for this controller on the owner's Mac. Not in the main entry until it has been through a sleep (menu entry 5) 🧪 |
-| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock (build `988b144`). No sound yet: the speaker amplifiers and a device for macOS are still to do |
-| Safari | | ❌ | Starts; every page process ends in WebKit's first step, `Gigacage::ensureGigacage()`, the reservation of its large address ranges (from the system's own crash report, build `988b144`). Why the kernel refuses it is the next question |
+| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock (build `988b144`). No sound yet. The newest code takes one look at the two speaker amplifiers on their bus (who answers) 🧪; the amplifier driver, the audio path in the processor and a device for macOS are still to do |
+| Safari | | ❌ | Starts; every page process ends in WebKit's first step, `Gigacage::ensureGigacage()`, the reservation of its large address ranges (from the system's own crash report, build `988b144`). The newest code tells WebKit to go without that cage and logs the refused reservation 🧪 |
 
 ### Layer 2: it works well
 
@@ -78,7 +78,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Item | Status | Where it stands |
 | --- | :-: | --- |
 | GPU from the start of boot | ✅ | Desktop after about 55 s instead of about 86 s; no more "WindowServer quit unexpectedly" dialog. The default |
-| GPU frequency | 🟡 | 410 MHz by default. 410 to 760 MHz by load passed its test (`surface-gpu-opp=3`: no hang, 70 °C at most); not yet the default |
+| GPU frequency | 🟡 | 410 to 760 MHz by load, seen in a test entry (boot 11); the default from the newest code 🧪. 915 MHz is not tried |
 | GPU hang recovery | ✅ | Restart within 3 seconds, the desktop stays |
 | Whole-screen flashing with several windows | ✅ | Gone |
 | Cost of the sharp sizes | 🟡 | Every frame is reduced on the CPU (about 16 ms a frame for 2560×1706 on the build host); the GPU's direct path is not used for them |

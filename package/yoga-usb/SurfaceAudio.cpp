@@ -12,6 +12,7 @@
 // sends is logged but the reason it gives when it crashes.
 #include "SurfaceFirmware.h"
 #include "SurfaceSwitch.h"
+#include "surface_swr.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -650,8 +651,57 @@ int start(unsigned level)
     return 1;
 }
 
+// surface-audio=4: one look at the two speaker amplifiers (WSA8845 on the SoundWire link, the Surface's device tree: speaker@0,0 and
+// @0,1, supplies L15B and L18B, one reset line on pin 204). Their supplies are asked for, the reset line is let go, the speaker block's
+// own clock and the link's are turned on as Linux does (lpass-wsa-macro.c wsa_swrm_clock: master clock, frame counter, link clock with a
+// reset pulse), and the link is asked who answers (surface_swr.c). Then everything is put back as it was found: the amplifiers end in
+// reset again. Nothing is played. What comes back decides the amplifier driver: their identities, or nobody.
+extern "C" int surface_rail_on(const char *name, unsigned millivolt);
+void speakerBus()
+{
+    constexpr uint64_t kPin204 = 0x0f100000ull + 204ull * 0x1000ull;
+    Window pin, block, link;
+    const int high = surface_rail_on("L15B_E0", 1800), io = surface_rail_on("L18B_E0", 1200);
+    if (!pin.open(kPin204, 0x1000) || !block.open(kSpeakerBlock, 0x1000) || !link.open(kSpeakerLink, 0x6000)) {
+        IOLog("Surface audio: speaker bus: supplies %d/%d, a register window did not open\n", high, io);
+        pin.close(); block.close(); link.close();
+        return;
+    }
+    const uint32_t pinWas = pin.read(0), levelWas = pin.read(4), clockWas = block.read(0), countWas = block.read(4), linkWas = block.read(8);
+    pin.write(0, (pinWas & ~0x23fu) | 0x200u);              // a plain output, no pull
+    pin.write(4, 2);                                        // high: out of reset
+    onDisk();
+    IOSleep(20);
+    block.write(0, clockWas | 1u);
+    block.write(4, countWas | 1u);
+    block.write(8, 2u);
+    block.write(8, 3u);
+    IODelay(100);
+    block.write(8, 1u);
+    IOSleep(5);
+    static const surface_swr_io bus = {nullptr, [](void *w, uint32_t at) { return static_cast<Window *>(w)->read(at); },
+                                       [](void *w, uint32_t at, uint32_t v) { static_cast<Window *>(w)->write(at, v); }, [](void *, uint32_t ms) { IOSleep(ms); }};
+    surface_swr_io here = bus;
+    here.ctx = &link;
+    surface_swr_found found = {};
+    onDisk();
+    const int r = surface_swr_look(&here, &found);
+    IOLog("Surface audio: speaker bus: supplies %d/%d, reset pin %x/%x, block clocks %x %x %x now %x %x %x; link %d: version=%x frames=%u devices=%x (%u attached after %u ms)\n",
+          high, io, pinWas, levelWas, clockWas, countWas, linkWas, block.read(0), block.read(4), block.read(8), r, found.version, found.frames, found.status,
+          found.attached, found.waited_ms);
+    IOLog("Surface audio: speaker bus: who answers: %08x:%08x %08x:%08x %08x:%08x %08x:%08x\n", found.id1[0], found.id2[0], found.id1[1], found.id2[1], found.id1[2],
+          found.id2[2], found.id1[3], found.id2[3]);
+    if (r != SURFACE_SWR_OLD) surface_swr_stop(&here);
+    block.write(8, linkWas);
+    block.write(4, countWas);
+    block.write(0, clockWas);
+    pin.write(4, levelWas);
+    pin.write(0, pinWas);
+    pin.close(); block.close(); link.close();
+}
+
 // With the framework there: which of the parts a speaker path needs it has, and the speaker block's clocks and identity. No sound.
-void ask()
+void ask(unsigned level)
 {
     uint8_t packet[512];
     ArAnswer *a = static_cast<ArAnswer *>(IOMallocZero(sizeof(ArAnswer)));
@@ -686,6 +736,7 @@ void ask()
             IOLog("Surface audio: speaker link: version=%x parameters=%x status=%x\n", link.look(0), link.look(0x100), link.look(4));
         block.close();
         link.close();
+        if (level >= 4) speakerBus();
     }
     IOFree(a, sizeof(ArAnswer));
 }
@@ -699,7 +750,7 @@ void audioThread(void *, wait_result_t)
     gState = r;
     IOLog("Surface audio: %s (%d)\n", r > 0 ? "the processor answers" : r ? "stopped" : "looked", r);
     if (r > 0) {
-        ask();
+        ask(level);
         uint64_t told = milliseconds();
         uint32_t messages = 0;
         while (turn()) {                                    // it goes on asking where services are
