@@ -125,6 +125,17 @@ int main()
     frame({{5, 600, 780, 0}, {6, 1000, 780, 0}});
     rest(3500);
     assert(!mice && lastLength == HID_MT2_HEADER_BYTES + HID_MT2_FRAME_HEADER && !surface_trackpad_tick(t));
+    // Back from sleep, the pad a mouse again (the owner's pointer stood still until a press, boot 32): it is set up as at the start and
+    // Apple's driver gets a frame to go on from. A pad that does not answer breaks nothing.
+    zero(); mode = 0;
+    surface_trackpad_woke(); rest(5);
+    assert(mode == 3 && apples >= 1 && !mice && buttons == 0 && lastLength == HID_MT2_HEADER_BYTES + HID_MT2_FRAME_HEADER);
+    rest(3500); zero();
+    surface_trackpad_woke(); silent = 1; rest(5); silent = 0;
+    assert(mode == 3 && !mice);
+    for (int n = 0; n < 5; ++n) frame({{7, 600 + 9 * n, 500, 1}});
+    assert(apples >= 5 && !mice);
+    frame({{7, 640, 500, 0}}); rest(3500);
     // The pad is pressed while Apple's driver reads: the plain mouse sends the button and no movement; the frames carry no press.
     zero();
     frame({{8, 700, 700, 1}}); frame({{8, 700, 700, 1}}, 1);

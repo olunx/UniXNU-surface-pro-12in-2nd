@@ -32,8 +32,11 @@ struct Pad {
     int32_t restX, restY, restV, restH;                     // 16.16
     uint64_t looked, kicked, lastKey, now;
     uint8_t out[HID_MT2_MAX_REPORT];
+    const surface_trackpad_io *io;                          // for setting the pad up again after a sleep
+    uint32_t wakes;
 };
 Pad *gPad;
+volatile uint32_t gWoke;                                    // the system came back from sleep; taken by the cover's thread
 
 int32_t whole(int32_t &rest, int32_t delta, int32_t unit, int32_t limit)
 {
@@ -131,6 +134,7 @@ extern "C" void *surface_trackpad_open(const surface_trackpad_io *io, const uint
         return nullptr;
     }
     hid_ptp_engine_init(&p->engine, &p->layout);
+    p->io = io;
     gPad = p;
     p->mouse = surface_hid_publish("Surface Touchpad (plain)", 0x045e, 0x7001, 0x20000050u, kMouse, sizeof(kMouse), kMouseBytes, nullptr, p);
     if (wanted == 1 && drawn == HID_MT2_OK) p->apple = surface_trackpad_publish(&p->frames, 0x20000030u);
@@ -153,11 +157,34 @@ extern "C" void surface_trackpad_input(const uint8_t *report, uint32_t length, u
 
 extern "C" void surface_trackpad_key(uint64_t now) { if (gPad) gPad->lastKey = now; }
 
+// From the sleep driver, on any thread, when the system is back. The work is done on the cover's thread (surface_trackpad_tick).
+extern "C" void surface_trackpad_woke(void) { __atomic_store_n(&gWoke, 1u, __ATOMIC_RELEASE); }
+
 extern "C" bool surface_trackpad_tick(uint64_t now)
 {
     if (!gPad) return false;
     Pad &p = *gPad;
     p.now = now;
+    // After a sleep the pointer stood still until the pad was pressed (the owner, 2026-12-22, boot 32). What is done at the start is done
+    // again: the pad is asked to report all fingers (it may have gone back to reporting as a mouse), what the mouse or a press held is
+    // let go, the look at the system's side is taken at once, and Apple's driver gets an empty frame to go on from. The line says what
+    // mode the pad was in, which tells whether it had fallen back.
+    if (__atomic_exchange_n(&gWoke, 0u, __ATOMIC_ACQ_REL) && p.io) {
+        hid_ptp_setup again = {};
+        int on = -1;
+        if (auto *scratch = static_cast<uint8_t *>(IOMallocZero(1024))) {
+            const hid_ptp_io link = {p.io->ctx, p.io->get, p.io->set};
+            on = hid_ptp_enable(&p.layout, &link, scratch, 1024, &again);
+            IOFree(scratch, 1024);
+        }
+        hid_ptp_engine_reset(&p.engine, now, &kSink);
+        if (p.buttons) { p.buttons = 0; mouse(0, 0, 0, 0); }
+        p.looked = 0;
+        ++p.wakes;
+        if (p.apple && !hid_mt2_busy(&p.frames)) give(hid_mt2_empty(&p.frames, now, p.out, sizeof(p.out)));
+        IOLog("Surface trackpad: after wake %u: all fingers: %s (mode %u then %u, asked %u)\n", p.wakes, on < 0 ? "not tried" : hid_ptp_enable_name(on), again.mode_before,
+              again.mode_after, again.requests);
+    }
     hid_ptp_engine_tick(&p.engine, now, &kSink);
     if (p.apple) {
         if (hid_mt2_busy(&p.frames)) give(hid_mt2_tick(&p.frames, now, p.out, sizeof(p.out)));

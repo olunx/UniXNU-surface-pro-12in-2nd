@@ -95,4 +95,44 @@ inline bool picture(const uint32_t first[4], const uint32_t second[4], uint32_t 
     return fits(first, second, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out) ||
            fits(second, first, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out);
 }
+
+// ---- A panel that looks like another size -----------------------------------------------------------------------------------------------
+// macOS draws sharp ("HiDPI") only at twice the points of the size it takes for the panel's own. At 2196 x 1464 that is 1098 x 732
+// points, which the owner found sharp but too large (2026-12-22, boot 32); the other sizes it offered here were drawn at their own
+// size and stretched, which is the blur he saw. So macOS can be told a larger panel: twice the points wanted. It then draws every
+// frame at that size, two pixels a point, and the copy above reduces it to the real panel, as a Mac's own "scaled" sizes are made.
+
+// What macOS is told for `points` across: false if that is not above the panel's own half and within its full width.
+inline bool looks(uint32_t panelWidth, uint32_t panelHeight, uint32_t points, uint32_t *width, uint32_t *height)
+{
+    if (!panelWidth || !panelHeight || (points & 1) || points > panelWidth || 2 * uint64_t(points) <= panelWidth) return false;
+    const uint32_t tall = uint32_t((uint64_t(points) * panelHeight + panelWidth / 2) / panelWidth);
+    if (!tall || 2 * points > 4095 || 2 * tall > 4095) return false;   // a display's description holds twelve bits of each
+    *width = 2 * points;
+    *height = 2 * tall;
+    return true;
+}
+
+// A rectangle of the size macOS was told, as the part of the panel it covers (edges outwards). False if it does not lie in that size.
+inline bool onPanel(const uint32_t in[4], uint32_t toldWidth, uint32_t toldHeight, uint32_t panelWidth, uint32_t panelHeight, uint32_t out[4])
+{
+    if (!toldWidth || !toldHeight || !in[2] || !in[3] || in[0] >= toldWidth || in[1] >= toldHeight || in[2] > toldWidth - in[0] ||
+        in[3] > toldHeight - in[1]) return false;
+    const uint64_t left = uint64_t(in[0]) * panelWidth / toldWidth, top = uint64_t(in[1]) * panelHeight / toldHeight;
+    const uint64_t right = (uint64_t(in[0] + in[2]) * panelWidth + toldWidth - 1) / toldWidth;
+    const uint64_t bottom = (uint64_t(in[1] + in[3]) * panelHeight + toldHeight - 1) / toldHeight;
+    out[0] = uint32_t(left); out[1] = uint32_t(top); out[2] = uint32_t(right - left); out[3] = uint32_t(bottom - top);
+    return out[2] && out[3];
+}
+
+// `picture` for a panel macOS takes to be `toldWidth` x `toldHeight`: the rectangle on the screen arrives in that size's coordinates.
+inline bool pictureOn(const uint32_t first[4], const uint32_t second[4], uint32_t panelWidth, uint32_t panelHeight, uint32_t toldWidth,
+                      uint32_t toldHeight, uint64_t surfaceWidth, uint64_t surfaceHeight, Fit *out)
+{
+    if (!toldWidth || !toldHeight || (toldWidth == panelWidth && toldHeight == panelHeight))
+        return picture(first, second, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out);
+    uint32_t to[4];
+    return (onPanel(second, toldWidth, toldHeight, panelWidth, panelHeight, to) && fits(first, to, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out)) ||
+           (onPanel(first, toldWidth, toldHeight, panelWidth, panelHeight, to) && fits(second, to, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out));
+}
 }

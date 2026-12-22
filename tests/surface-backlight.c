@@ -95,7 +95,7 @@ static void machine(void)
     chip[0xe8][0x42] = 1 << 5 | 3;                          /* divided by 3 and by 2^3 */
     chip[0xe8][0x44] = 0x00; chip[0xe8][0x45] = 0x08;       /* half */
     chip[0xe8][0x46] = 0x80 | 0x20 | 0x04;                  /* on, from the register */
-    chip[0xbc][0x40] = 0x01; chip[0xbc][0x41] = 0x02;
+    chip[0xbc][0x40] = 0x01; chip[0xbc][0x44] = 0x04;
 }
 
 static unsigned writes(void)
@@ -130,7 +130,7 @@ int main(void)
     assert(surface_backlight_look(&light, &bus) == 0 && light.usable && !writes());
     assert(light.channel == 9 && light.pin == 11 && light.bits == 12 && light.most == 4095 && light.least == 41);
     assert(light.clock_hz == 19200000 && light.period_ns == 5118750 && light.found == 0x800 && light.value == 0x800);
-    assert(light.pin_mode == 0x01 && light.pin_source == 0x02);
+    assert(light.pin_mode == 0x01 && light.pin_source == 0x04);
 
     /* A brightness: two bytes and the sync bit, nothing else, and within the range. */
     assert(surface_backlight_set(&light, 1000) == 0 && light.value == 1000 && chip[0xe8][0x44] == 0xe8 && chip[0xe8][0x45] == 0x03 && chip[0xe8][0x47] == 1);
@@ -174,6 +174,8 @@ int main(void)
     machine(); owner[9] = 1;                                /* only another side may write */
     assert(surface_backlight_look(&light, &bus) == SURFACE_SPMI_FOREIGN && !light.usable && light.channel == 5 && light.bits == 12);
     assert(surface_backlight_set(&light, 100) == SURFACE_SPMI_FOREIGN && light.refused == 1 && !writes());
+    machine(); chip[0xe8][0x46] = 0x80; chip[0xe8][0x44] = 0x90; chip[0xe8][0x45] = 0x02;   /* as the owner's machine has it: the output bit alone, 656 of 4095 */
+    assert(surface_backlight_look(&light, &bus) == 0 && light.usable && light.found == 656 && surface_backlight_set(&light, 1200) == 0 && chip[0xe8][0x46] == 0x80);
     machine(); chip[0xe8][0x46] = 0x24;                     /* output off */
     assert(surface_backlight_look(&light, &bus) == SURFACE_BACKLIGHT_IDLE && surface_backlight_set(&light, 100) == SURFACE_BACKLIGHT_IDLE && !writes());
     machine(); chip[0xe8][0x46] = 0xa2;                     /* fed from a ramp */

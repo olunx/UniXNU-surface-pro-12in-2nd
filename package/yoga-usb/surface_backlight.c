@@ -17,8 +17,8 @@ enum {
     kOutput = 0x00e8, kPin = 0x00bc,                        /* chip 0: the first pulse-width block; GPIO 5 */
     kSubtype = 0x05, kSizeClock = 0x41, kDivider = 0x42, kValue = 0x44, kControl = 0x46, kSync = 0x47,
     kPlain = 0x0b, kFine = 0x0c,                            /* LPG_SUBTYPE_PWM, LPG_SUBTYPE_HI_RES_PWM */
-    kOutputOn = 1u << 7, kFromRegister = 1u << 2, kFromRamp = 1u << 1,
-    kPinMode = 0x40, kPinSource = 0x41,
+    kOutputOn = 1u << 7, kFromRamp = 1u << 1,
+    kPinMode = 0x40, kPinSource = 0x44,                     /* pinctrl-spmi-gpio.c: MODE_CTL, LV_MV_DIG_OUT_SOURCE_CTL */
 };
 
 static uint32_t rd(struct surface_spmi *bus, unsigned window, uint32_t offset) { return bus->io.read(bus->io.context, window, offset); }
@@ -136,8 +136,9 @@ int surface_backlight_look(struct surface_backlight *light, struct surface_spmi 
         const uint64_t ticks = (uint64_t)light->most * dividers[light->divider >> 5 & 3] << (light->divider & 7);
         light->period_ns = (uint32_t)((ticks * 1000000000u + light->clock_hz - 1) / light->clock_hz);
     }
-    if (!light->clock_hz || (light->control & (kOutputOn | kFromRegister | kFromRamp)) != (kOutputOn | kFromRegister))
-        return refuse(light, SURFACE_BACKLIGHT_IDLE);
+    /* Running: a clock, the output on, and not fed from a ramp. The owner's machine (boot 33, 2026-12-22) has the switches at 0x80, the
+     * output bit alone, with the screen lit at a width of 656 of 4095: this kind of block has no source bit to set, so none is asked for. */
+    if (!light->clock_hz || !(light->control & kOutputOn) || (light->control & kFromRamp)) return refuse(light, SURFACE_BACKLIGHT_IDLE);
     if (light->owner) return refuse(light, SURFACE_SPMI_FOREIGN);
     light->usable = 1;
     return SURFACE_BACKLIGHT_OK;

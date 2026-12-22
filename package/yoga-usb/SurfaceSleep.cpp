@@ -46,6 +46,7 @@ extern volatile uint64_t surface_slept_ticks;               // YogaUsbTransport.
 void surface_sleep_probe(void);
 void surface_sleep_report(void);
 void surface_sleep_actions_report(void);                   // SurfaceBusy.cpp
+void surface_trackpad_woke(void);                          // SurfaceTrackpad.cpp
 extern int cpu_number(void);
 }
 
@@ -205,6 +206,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
               gSleeps == before ? "did not get to sleep, stopped" : "woken", kNames[gLast & 3], s.last_reason == 2 ? " (time limit)" : "", s.asleep_ticks / hz, s.phase,
               s.last_reason, s.ticks, s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, unsigned(gLightOff));
         if (root && message == kIOMessageSystemHasPoweredOn) root->requestUserActive(root, "surface wake");
+        if (message == kIOMessageSystemHasPoweredOn) surface_trackpad_woke();
         break;
     }
     default:

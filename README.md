@@ -8,7 +8,7 @@ An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 1
 
 | | |
 | --- | --- |
-| Last build run on the device | `06f67b8` (branch `drivers`) |
+| Last build run on the device | `a53d4dc` (branch `drivers`) |
 | Newest code | branch `drivers`; what it adds over that build is marked 🧪 below |
 | Verified machines | one: the owner's model 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Internal disk | not used and not written; Windows stays as it is |
@@ -50,8 +50,8 @@ Whether the hardware does its basic job under macOS at all.
 | CPU | 6 Oryon cores | ✅ | All six cores run. Interrupt controller (GICv3/v4) and timer work |
 | Memory | 16 GB LPDDR5X | 🟡 | macOS uses a 6 GiB window of the 16 GiB |
 | Display | 12" 2196×1464 panel | ✅ | Picture through the firmware's frame buffer; other resolutions can be chosen in System Settings |
-| High-density (2x) modes | 220 dots per inch | 🧪 | macOS was not told the panel's size, so it drew everything at half the intended size. The newest code gives the density: 2x by default, sizes in between offered |
-| Brightness | Backlight on the power chip's pulse-width output | 🧪 | Slider and keys through a service for macOS, and a `sysctl`, in the newest code (menu entry 4) |
+| High-density (2x) modes | 220 dots per inch | 🟡 | macOS is told the panel's density: the default is the 2x mode, 1098×732 points, sharp (build `a53d4dc`). The sizes in between come as plain modes and are blurred. The newest code can tell macOS a larger panel, so that it draws sharp at "looks like 1280×853" and the copy reduces each frame (menu entry 7) 🧪 |
+| Brightness | Backlight on the power chip's pulse-width output | 🧪 | The output was found and is this side's to write (build `a53d4dc`), but the driver's own check turned it down. Corrected in the newest code: slider and keys through a service for macOS, and a `sysctl` (menu entries 3 and 4) |
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
 | Internal disk | 512 GB UFS | 🟡 | Read-only test passed (511 GB seen, about 1.97 GB/s). Not used for the system |
@@ -61,7 +61,7 @@ Whether the hardware does its basic job under macOS at all.
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
 | Battery | Through SAM | ✅ | Charge level and charging state in the menu bar |
 | Shutdown, restart | | ✅ | From the Apple menu |
-| Sleep | | ✅ | Sleeps from the Apple menu and wakes by the power key (seen in the sleep entry of build `06f67b8`). Part of the main entry from the newest code 🧪. Waking by the cover or a touch is not confirmed |
+| Sleep | | ✅ | In the main entry. Sleeps from the Apple menu, by the power key and by closing the cover; wakes by the power key and by opening the cover (build `a53d4dc`). After a wake the pointer stood still until the pad was pressed; the newest code sets the pad up again 🧪. Waking by a touch is not confirmed |
 | Clock | Firmware clock | ✅ | Time is right after boot; the time zone is chosen by hand once |
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
@@ -69,7 +69,7 @@ Whether the hardware does its basic job under macOS at all.
 | Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks; macOS does not join one |
 | Bluetooth | FastConnect 7800 | ❌ | The chip's firmware runs; the system's Bluetooth service never opens it. The newest code builds the service for this controller with UniXNU's QcaBluetooth component 🧪 |
 | Sound | Audio processor, speaker amplifiers | ❌ | The secure world accepts the audio processor's firmware and starts it; the processor does not report that it runs. The newest code also asks for its bus 🧪 |
-| Safari | | ❌ | Starts; every page process is ended at one labelled trap (`brk 0xbb08`) in a system library. The newest code prints the system's own crash report for it 🧪 |
+| Safari | | ❌ | Starts; every page process is ended at one labelled trap (`brk 0xbb08`) in a system library. The system's own crash report never reached the log, because the excerpt watched the wrong write path; corrected in the newest code 🧪 |
 
 ### Layer 2: it works well
 
@@ -81,7 +81,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | GPU frequency | 🟡 | 410 MHz by default. 410 to 760 MHz by load passed its test (`surface-gpu-opp=3`: no hang, 70 °C at most); not yet the default |
 | GPU hang recovery | ✅ | Restart within 3 seconds, the desktop stays |
 | Whole-screen flashing with several windows | ✅ | Gone |
-| Sharpness of scaled resolutions | 🟡 | A lower resolution is drawn at its own size and stretched. The high-density modes of layer 1 replace that; the sizes between 1x and 2x are scaled down by the CPU on every frame |
+| Sharpness of scaled resolutions | 🟡 | A size chosen in System Settings is drawn at its own size and stretched. Menu entry 7 is the sharp way to a smaller size; it reduces every frame on the CPU, about 16 ms a frame on the build host |
 | Menu bar height | 🧪 | Changed to fit this panel; no report yet |
 | CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. No scaling |
 | CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain |
@@ -175,7 +175,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | 4 | Under test, alone: screen brightness |
 | 5 | Under test, alone: audio processor |
 | 6 | Way back: no sleep |
-| 7 | Way back: screen without its physical size |
+| 7 | Under test: sharp at a smaller size (looks like 1280×853) |
 
 The menu holds only what is in use. Every other switch is still in the code and can be tried without a rebuild: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds arguments to every entry; [boot-menu.toml](boot-menu.toml) lists them. Each driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`.
 
@@ -190,7 +190,7 @@ The menu holds only what is in use. Every other switch is still in the code and 
 
 ## What is next
 
-Layer 1 first, in this order: web pages in Safari, sound, Wi‑Fi, Bluetooth, brightness and the high-density modes, and sleep's remaining parts (cover, touch, sleep with a radio on).
+Layer 1 first, in this order: web pages in Safari, sound, Wi‑Fi, Bluetooth, brightness and the sharp smaller size, and sleep's remaining parts (the touchpad after a wake, waking by a touch, sleep with a radio on).
 
 Then layer 2: the system on the internal disk for speed (this erases Windows and waits for the owner's backup and explicit go-ahead), CPU idle states, multi-touch, more memory, an external display, the cameras.
 

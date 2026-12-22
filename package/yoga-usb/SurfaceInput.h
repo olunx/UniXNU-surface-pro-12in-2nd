@@ -27,6 +27,7 @@ bool surface_trackpad_is(const void *client);
 void surface_trackpad_input(const uint8_t *report, uint32_t length, uint64_t now_us);
 bool surface_trackpad_tick(uint64_t now_us);               // true: something is under way, come back soon
 void surface_trackpad_key(uint64_t now_us);                // a key was pressed: no taps for a moment
+void surface_trackpad_woke(void);                          // the system is back from sleep: set the pad up again (any thread)
 void surface_trackpad_close(void);
 void surface_trackpad_report(void);
 

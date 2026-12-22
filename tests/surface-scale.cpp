@@ -11,7 +11,7 @@
 int main() {
     const uint32_t W = 2196, H = 1464;
     std::vector<surfaceScale::Lines> held(1); surfaceScale::Lines *lines = held.data();
-    const uint32_t sizes[][2] = {{2196, 1464}, {4392, 2928}, {2928, 1952}, {3360, 2240}, {2560, 1706}, {1464, 976}, {1098, 732}};
+    const uint32_t sizes[][2] = {{2196, 1464}, {4392, 2928}, {2928, 1952}, {3360, 2240}, {2560, 1706}, {2880, 1920}, {1464, 976}, {1098, 732}};
     for (auto &s : sizes) for (int ten = 0; ten < 2; ++ten) {
         const uint32_t w = s[0], h = s[1], stride = w + 16, out = W + 12;
         std::vector<uint32_t> src(size_t(stride) * h), dst(size_t(out) * H + 8, 0xdeadbeef);
@@ -55,5 +55,32 @@ int main() {
     assert(picture(more, boxed, W, H, 2928, 1952, &f) && is(2928, 1952, 100, 1996) && f.toHeight == H);
     assert(!picture(more, full, W, H, 2196, 1464, &f) && !picture(moved, full, W, H, 2944, 1952, &f) && !picture(more, outside, W, H, 2944, 1952, &f) &&
            !picture(none, full, W, H, 2944, 1952, &f) && !picture(huge, full, W, H, 9000, 6000, &f) && !picture(none, none, W, H, 9, 9, &f));
+    // A panel that looks like another size: what macOS is told, and its rectangles on the real panel.
+    uint32_t tw = 0, th = 0, to[4];
+    using surfaceScale::looks; using surfaceScale::onPanel; using surfaceScale::pictureOn;
+    assert(looks(W, H, 1280, &tw, &th) && tw == 2560 && th == 1706);
+    assert(looks(W, H, 1440, &tw, &th) && tw == 2880 && th == 1920 && looks(W, H, 2046, &tw, &th) && tw == 4092 && th == 2728);
+    assert(looks(W, H, 1100, &tw, &th) && tw == 2200 && th == 1466);
+    tw = th = 7;
+    assert(!looks(W, H, 1098, &tw, &th) && !looks(W, H, 0, &tw, &th) && !looks(W, H, 1281, &tw, &th) && !looks(W, H, 2198, &tw, &th) &&
+           !looks(0, H, 1280, &tw, &th) && !looks(W, 0, 1280, &tw, &th) && !looks(16000, 9000, 8200, &tw, &th) && !looks(W, H, 2196, &tw, &th) &&
+           !looks(W, H, 2048, &tw, &th) && tw == 7 && th == 7);
+    const uint32_t told[4] = {0, 0, 2560, 1706}, half[4] = {1280, 853, 1280, 853}, over[4] = {0, 0, 2561, 1706}, off[4] = {2560, 0, 1, 1},
+                   low[4] = {0, 0, 1280, 853}, one[4] = {2559, 1705, 1, 1};
+    assert(onPanel(told, 2560, 1706, W, H, to) && to[0] == 0 && to[1] == 0 && to[2] == W && to[3] == H);
+    assert(onPanel(half, 2560, 1706, W, H, to) && to[0] == 1098 && to[1] == 732 && to[2] == 1098 && to[3] == 732);
+    assert(onPanel(one, 2560, 1706, W, H, to) && to[0] + to[2] == W && to[1] + to[3] == H && to[2] && to[3]);
+    assert(!onPanel(over, 2560, 1706, W, H, to) && !onPanel(off, 2560, 1706, W, H, to) && !onPanel(none, 2560, 1706, W, H, to) && !onPanel(told, 0, 0, W, H, to));
+    for (uint32_t x = 0; x < 2560; x += 37) for (uint32_t w = 1; x + w <= 2560; w += 211) {     // always inside the panel, never empty
+        const uint32_t r[4] = {x, 0, w, 1706};
+        assert(onPanel(r, 2560, 1706, W, H, to) && to[2] && to[0] + to[2] <= W && to[3] == H);
+    }
+    assert(pictureOn(told, told, W, H, 2560, 1706, 2560, 1706, &f) && is(2560, 1706, 0, W) && f.toHeight == H && !f.whole(W, H));
+    assert(pictureOn(low, told, W, H, 2560, 1706, 1280, 853, &f) && is(1280, 853, 0, W) && pictureOn(told, low, W, H, 2560, 1706, 1280, 853, &f) && is(1280, 853, 0, W));
+    assert(pictureOn(told, half, W, H, 2560, 1706, 2560, 1706, &f) && f.x == 1098 && f.y == 732 && f.toWidth == 1098 && f.toHeight == 732);
+    assert(!pictureOn(told, told, W, H, 2560, 1706, 2196, 1464, &f) && !pictureOn(over, over, W, H, 2560, 1706, 4000, 4000, &f) &&
+           !pictureOn(full, none, W, H, 2560, 1706, 4000, 4000, &f));
+    assert(pictureOn(full, full, W, H, W, H, W, H, &f) && f.whole(W, H) && pictureOn(full, full, W, H, 0, 0, W, H, &f) && f.whole(W, H) &&
+           pictureOn(more, full, W, H, W, H, 2944, 1952, &f) && is(2928, 1952, 0, W));
     puts("PASS: scaled frames");
 }

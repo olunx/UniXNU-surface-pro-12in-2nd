@@ -287,6 +287,54 @@ body = once(body, '''        if(snapshotPin.deferFallbackKickIfActive())return;
 # A swap with no picture in it is shown as black. One that comes between two frames is not: it would be a black flash.
 body = once(body, '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {',
             '            if(surface_display_blank() && !native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {')
+# Surface: a panel that looks like another size (surface-looks=<points across>, SurfaceScale.h says why). macOS is told the larger size in
+# every place it learns the panel's: the family's own dimensions, the display attributes, the timing and the EDID. The copy keeps to
+# the real panel. Without the argument nothing changes. Not with the display hardware reading the surface itself (directOn), which this
+# machine does not use.
+body = once(body, 'static bool surfaceScaling() {',
+            'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;\nstatic bool surfaceScaling() {')
+panel_sites = body.count('getDisplayDimensions(&width,&height);')
+if panel_sites != 8 or body.count('getDisplayDimensions(&bw,&bh);') != 1:
+    raise SystemExit(f'display: {panel_sites} uses of the display dimensions, 8 expected')
+body = body.replace('getDisplayDimensions(&width,&height);', 'panelDimensions(&width,&height);')
+body = once(body, 'getDisplayDimensions(&bw,&bh);', 'panelDimensions(&bw,&bh);')
+# These three stay with what macOS was told: the dimensions of a blank swap, the check after they are installed, and the mode it sets.
+body = once(body, 'panelDimensions(&width,&height);\n            bool options=true;for(unsigned offset=kRequestOptions;',
+            'getDisplayDimensions(&width,&height);\n            bool options=true;for(unsigned offset=kRequestOptions;')
+body = once(body, 'panelDimensions(&width,&height);\n        setProperty("DisplayWidth",width,32);',
+            'getDisplayDimensions(&width,&height);\n        setProperty("DisplayWidth",width,32);')
+body = once(body, """            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
+            uint32_t width=0,height=0;panelDimensions(&width,&height);
+            valid=width==video.v_width && height==video.v_height;
+""", """            uint32_t toldWidth=(uint32_t)video.v_width,toldHeight=(uint32_t)video.v_height;
+            {
+                unsigned points=0;PE_parse_boot_argn("surface-looks",&points,sizeof(points));
+                gSurfacePanel[0]=toldWidth;gSurfacePanel[1]=toldHeight;
+                gSurfaceLooks=points && surfaceScaling() && surfaceScale::looks(gSurfacePanel[0],gSurfacePanel[1],points,&toldWidth,&toldHeight);
+                gSurfaceTold[0]=toldWidth;gSurfaceTold[1]=toldHeight;
+                if(points)IOLog("Yoga FB: to look %u points across: %s; macOS is told %ux%u, the panel is %ux%u\\n",points,gSurfaceLooks?"on":"not possible, left as it is",
+                                toldWidth,toldHeight,gSurfacePanel[0],gSurfacePanel[1]);
+            }
+            installBootDimensions(toldWidth,toldHeight);
+            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+            valid=width==toldWidth && height==toldHeight;
+""")
+body = once(body, 'valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);',
+            'valid=native_legacy_gop_mapping_observed(this,bootMapping,gSurfacePanel[0],gSurfacePanel[1]);')
+body = once(body, '    IOReturn getDotPitch(uint32_t *pitch) override {',
+            '    // The real panel, which the copy writes to; getDisplayDimensions is what macOS was told.\n'
+            '    void panelDimensions(uint32_t *w,uint32_t *h) {if(gSurfaceLooks){*w=gSurfacePanel[0];*h=gSurfacePanel[1];}else getDisplayDimensions(w,h);}\n'
+            '    IOReturn getDotPitch(uint32_t *pitch) override {')
+if body.count('surfaceScale::picture(firstRect,secondRect,width,height,') != 2:
+    raise SystemExit('display: the two places that read a swap\'s rectangles were not found')
+body = body.replace('surfaceScale::picture(firstRect,secondRect,width,height,',
+                    'surfaceScale::pictureOn(firstRect,secondRect,width,height,gSurfaceLooks?gSurfaceTold[0]:0,gSurfaceLooks?gSurfaceTold[1]:0,')
+body = once(body, """                    (word(kRequestDims)==fit.toWidth && word(kRequestDims+4)==fit.toHeight))) {""",
+            """                    (word(kRequestDims)==fit.toWidth && word(kRequestDims+4)==fit.toHeight) ||
+                    (gSurfaceLooks && word(kRequestDims)==gSurfaceTold[0] && word(kRequestDims+4)==gSurfaceTold[1]))) {""")
+# The source may be as large as the copy can reduce: twice the real panel, also when macOS is told more.
+body = once(body, 'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*width:width)',
+            'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*(gSurfaceLooks?gSurfacePanel[0]:width):width)')
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
               f'sys.path.insert(0, {str(driver.parent)!r})\nfrom kernel_target import')

@@ -560,6 +560,8 @@ bool yogaUsbDataFresh()
     return dataFresh;
 }
 
+void yogaDataPageWritten(uint64_t index, const uint8_t *page);
+
 bool yogaUsbDataIO(bool write, uint64_t block, uint8_t *data, uint64_t count)
 {
     if (!dataWindow || !data || !count || block >= dataWindow || count > dataWindow - block) return false;
@@ -568,6 +570,10 @@ bool yogaUsbDataIO(bool write, uint64_t block, uint8_t *data, uint64_t count)
         // The lock is given back between commands, so a long write does not hold up the system volumes.
         IOLockLock(ioLock);
         if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+        // The crash report excerpt (yogaDataPageWritten, below) used to see only the pages of the store kept in memory. Since Data lives on
+        // this partition its pages come through here instead, and no report reached the log (boots 20 to 33). The I/O lock keeps it to one
+        // caller at a time.
+        if (write) for (uint32_t page = 0; page < n; ++page) yogaDataPageWritten(block + page, data + page * 4096ULL);
         const uint64_t start = xhci_now_us();
         const bool ok = dataCommand(write, static_cast<uint32_t>(dataSector + block * kSectorsPerBlock), data, n);
         const uint64_t spent = xhci_now_us() - start;
@@ -706,9 +712,9 @@ bool yogaUsbFirmwareRead(uint32_t block, uint8_t *bytes, uint32_t count)
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSData.h>
 
-// Surface: why the render server ends. The system's own crash reporter writes a text report (.ips) to the Data volume, which lives
-// in memory on this port and is gone at power-off. The first pages of a report for WindowServer are copied as they are written
-// (yogaDataPageWritten, under the block device's gate) and the sampler prints the parts that say what failed: the exception, the
+// Surface: why the render server ends. The system's own crash reporter writes a text report (.ips) to the Data volume. The first
+// pages of a report for WindowServer are copied as they are written (yogaDataPageWritten: from the store kept in memory, under the block
+// device's gate, or, since Data lives on the USB disk, from yogaUsbDataIO under the I/O lock) and the sampler prints the parts that say what failed: the exception, the
 // termination reason, the application's own message and the frames of the thread that raised it. Identifiers in the report's
 // header (incident and reporter keys) are not printed. At most three reports, of which the first is the instance that starts
 // before the GPU is up (abort in WSSystemCanCompositeWithMetal, expected). Round 53: also two reports of Safari's page process, which a

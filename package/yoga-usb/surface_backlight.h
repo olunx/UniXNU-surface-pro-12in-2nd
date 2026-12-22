@@ -49,7 +49,7 @@ int surface_spmi_write(struct surface_spmi *bus, int channel, uint8_t address, c
 enum {
     SURFACE_BACKLIGHT_OK = 0,
     SURFACE_BACKLIGHT_KIND = -10,     /* the block is not a pulse-width output this code knows */
-    SURFACE_BACKLIGHT_IDLE = -11,     /* the firmware did not leave it running: no clock, output off, or not fed from its register */
+    SURFACE_BACKLIGHT_IDLE = -11,     /* the firmware did not leave it running: no clock, output off, or fed from a ramp */
     SURFACE_BACKLIGHT_MISMATCH = -12, /* the pulse width read back is not the one written */
 };
 

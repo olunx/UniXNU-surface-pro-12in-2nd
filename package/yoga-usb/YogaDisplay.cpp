@@ -15,6 +15,7 @@
 #include <machine/machine_routines.h>
 #include <sys/proc.h>
 #include "SurfaceSwitch.h"
+#include "SurfaceScale.h"
 
 namespace {
 IOService *pending;
@@ -137,13 +138,20 @@ void native_legacy_display_late_probe(void) {
         // The Surface's panel: 12 inches across 2196 x 1464, which is 220 dots per inch. The framebuffer turns the density into the
         // display's physical size. Without one WindowServer takes the panel for 0 x 0 inches and makes the unscaled mode the default,
         // with everything half the size it is meant to have (UniXNU-sheng's LegacyDisplayProbe.cpp notes the same of its panel); with
-        // it the default is the 2x mode, 1098 x 732 points on the same 2196 x 1464 pixels, and the sizes in between are offered as
-        // high-density modes. surface-dpi=0 leaves it out, as before round 52.
+        // it the default is the 2x mode, 1098 x 732 points on the same 2196 x 1464 pixels. surface-dpi=0 leaves it out, as before
+        // round 52. Boot 32 (2026-12-22): that default is sharp; the sizes in between came as plain modes, stretched, not as
+        // high-density ones. For those there is surface-looks (SurfaceScale.h): macOS is told a larger panel of the same physical
+        // size, so the density given here grows by the same factor.
         if (v.v_width == 2196 && v.v_height == 1464) {
-            uint32_t dpi = 220;
+            uint32_t dpi = 220, points = 0, scaling = 1, toldWidth = 0, toldHeight = 0;
             PE_parse_boot_argn("surface-dpi", &dpi, sizeof(dpi));
-            if (dpi >= 72 && dpi <= 600) nub->setProperty("dot-pitch", &dpi, sizeof(dpi));
-            IOLog("Yoga panel: density %u dots per inch%s\n", dpi, dpi >= 72 && dpi <= 600 ? "" : ", not given to macOS");
+            PE_parse_boot_argn("surface-looks", &points, sizeof(points));
+            PE_parse_boot_argn("surface-fb-scale", &scaling, sizeof(scaling));
+            const bool given = dpi >= 72 && dpi <= 600;
+            if (given && points && scaling && surfaceScale::looks(uint32_t(v.v_width), uint32_t(v.v_height), points, &toldWidth, &toldHeight))
+                dpi = uint32_t((uint64_t(dpi) * toldWidth + v.v_width / 2) / v.v_width);
+            if (given) nub->setProperty("dot-pitch", &dpi, sizeof(dpi));
+            IOLog("Yoga panel: density %u dots per inch%s%s\n", dpi, given ? "" : ", not given to macOS", toldWidth ? ", for the size macOS is told" : "");
         }
         attached = nub->attach(parent);
         running = attached && nub->start(parent);
