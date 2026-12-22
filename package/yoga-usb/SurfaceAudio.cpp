@@ -659,7 +659,13 @@ void ask()
     static const struct { uint32_t id; const char *name; } parts[] = {{0x07001000, "write"}, {0x07001005, "decode"}, {0x07001003, "convert"}, {0x07001015, "resample"},
         {0x07001023, "speaker output"}, {0x07001024, "microphone input"}, {0x07001002, "gain"}, {0x070010e2, "speaker protection"}, {0x070010e3, "its sensing"}};
     uint32_t token = 0x5300;
-    for (const auto &p : parts) {
+    // Not asked any more unless surface-audioparts=1: the first of these questions ended the processor on this machine. Boot 34 of
+    // 2026-12-22, the first in which it came up (state 2 after 320 ms, framework ready): all nine went unanswered and its own record
+    // reads 'EX:audio_process:0x2:AMDB:...:PC=0x0', a jump to nothing in the module database's thread. Linux never asks this; it goes
+    // straight to the requests below.
+    unsigned wanted = 0;
+    PE_parse_boot_argn("surface-audioparts", &wanted, sizeof(wanted));
+    if (wanted == 1) for (const auto &p : parts) {
         ArModuleVersion v = {};
         const bool got = request(packet, ar_amdb_module_version(packet, sizeof(packet), 0x2001, ++token, p.id), AR_OP_GET_CFG_DONE, a);
         const int r = got ? ar_amdb_version_result(a, p.id, &v) : -9;

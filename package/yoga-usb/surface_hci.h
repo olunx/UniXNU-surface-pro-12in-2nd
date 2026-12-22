@@ -38,6 +38,9 @@ struct hci_stream {
     void (*packet)(void *ctx, const uint8_t *begin, uint32_t have, uint32_t length);
     uint32_t at, length, packets, dropped;
     uint8_t begin[8];
+    /* Of the dropped bytes, the chip's sleep marks (Linux hci_qca.c: HCI_IBS_WAKE_IND 0xfd, HCI_IBS_SLEEP_IND 0xfe): the chip says its
+     * sender sleeps, and before it sends again it asks to be heard, again and again, until the other side answers 0xfc. */
+    uint32_t wake_asks, sleeps;
 };
 uint32_t hci_stream_pass(struct hci_stream *s, uint8_t *bytes, uint32_t length);    /* in place; what is left of it */
 

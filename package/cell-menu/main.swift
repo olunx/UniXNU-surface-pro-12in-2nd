@@ -4,6 +4,7 @@
 // with the administrator's password (the system's own dialog) and written down for the next start, where
 // /private/var/ngpu/etc/cell/apply.sh sets it again. Usage is kept in ~/Library/Application Support/Surface5G/usage.json:
 // bytes per day, nothing else. No network name, number or address is read, shown or stored.
+// Since round 60 the menu also holds the screen's sharp sizes (sizes.swift), when that file compiles.
 // Built by tools/build-cell-menu.py with -swift-version 5; started for the logged-in user by a launchd agent.
 import AppKit
 import Darwin
@@ -182,6 +183,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dayItem = NSMenuItem(title: "每月起算日", action: nil, keyEquivalent: "")
         dayItem.submenu = days
         menu.addItem(dayItem)
+#if DISPLAY_SIZES
+        addSizes()                                                  // sizes.swift: the sharp sizes of the screen
+#endif
         menu.addItem(NSMenuItem.separator())
         let quit = NSMenuItem(title: "退出", action: #selector(quit(_:)), keyEquivalent: "")
         quit.target = self

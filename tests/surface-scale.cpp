@@ -61,9 +61,16 @@ int main() {
     assert(looks(W, H, 1280, &tw, &th) && tw == 2560 && th == 1706);
     assert(looks(W, H, 1440, &tw, &th) && tw == 2880 && th == 1920 && looks(W, H, 2046, &tw, &th) && tw == 4092 && th == 2728);
     assert(looks(W, H, 1100, &tw, &th) && tw == 2200 && th == 1466);
-    assert(surfaceScale::looksUsual(W, H) == 1280 && !surfaceScale::looksUsual(2944, 1840) && !surfaceScale::looksUsual(W, 1465));
+    assert(surfaceScale::looksUsual(W, H) == 1464 && !surfaceScale::looksUsual(2944, 1840) && !surfaceScale::looksUsual(W, 1465));
     assert(looks(W, H, 1152, &tw, &th) && tw == 2304 && th == 1536 && looks(W, H, 1600, &tw, &th) && tw == 3200 && th == 2134);
     assert(looks(W, H, 1464, &tw, &th) && tw == 2928 && th == 1952 && looks(W, H, 1756, &tw, &th) && tw == 3512 && th == 2342 && looks(W, H, 1254, &tw, &th) && tw == 2508 && th == 1672);   // Windows at 150, 125, 175 percent
+    {   // What macOS may choose between: the one from the start first, no size twice, only on this panel.
+        uint32_t list[6][2] = {};
+        assert(surfaceScale::sizes(W, H, 2928, 1952, list, 6) == 5 && list[0][0] == 2928 && list[0][1] == 1952 && list[1][0] == W && list[1][1] == H && list[2][0] == 2508 &&
+               list[2][1] == 1672 && list[3][0] == 2560 && list[3][1] == 1706 && list[4][0] == 3512 && list[4][1] == 2342);
+        assert(surfaceScale::sizes(W, H, W, H, list, 6) == 5 && list[0][0] == W && list[1][0] == 2508 && list[2][0] == 2560);
+        assert(surfaceScale::sizes(W, H, 2560, 1706, list, 2) == 2 && surfaceScale::sizes(2944, 1840, 2944, 1840, list, 6) == 1 && list[0][0] == 2944);
+    }
     tw = th = 7;
     assert(!looks(W, H, 1098, &tw, &th) && !looks(W, H, 0, &tw, &th) && !looks(W, H, 1281, &tw, &th) && !looks(W, H, 2198, &tw, &th) &&
            !looks(0, H, 1280, &tw, &th) && !looks(W, 0, 1280, &tw, &th) && !looks(16000, 9000, 8200, &tw, &th) && !looks(W, H, 2196, &tw, &th) &&

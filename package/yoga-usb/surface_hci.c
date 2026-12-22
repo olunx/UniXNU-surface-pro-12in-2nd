@@ -210,7 +210,12 @@ uint32_t hci_stream_pass(struct hci_stream *s, uint8_t *bytes, uint32_t length)
     for (uint32_t i = 0; i < length; ++i) {
         const uint8_t b = bytes[i];
         if (!s->at) {
-            if (b < 1 || b > 5) { ++s->dropped; continue; }
+            if (b < 1 || b > 5) {
+                if (b == 0xfd) ++s->wake_asks;
+                else if (b == 0xfe) ++s->sleeps;
+                ++s->dropped;
+                continue;
+            }
             s->length = 0;
         }
         if (s->at < sizeof s->begin) s->begin[s->at] = b;

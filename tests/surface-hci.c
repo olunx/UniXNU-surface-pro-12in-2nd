@@ -100,6 +100,11 @@ static void stream(void)
         }
         assert(g == w && !memcmp(got, want, w) && told == sent && toldBytes == w && s.packets == sent && s.dropped == n - w && !s.at);
     }
+    {   /* The chip's sleep marks are counted where they stand between packets, and are bytes like any other inside one. */
+        struct hci_stream m; memset(&m, 0, sizeof m);
+        uint8_t marks[] = {0xfe, 0xfd, 0xfd, 4, 0x0e, 4, 0xfd, 0xfe, 0xfc, 0, 0xfd, 0xfc, 0xfe, 0};
+        assert(hci_stream_pass(&m, marks, sizeof marks) == 7 && m.packets == 1 && m.wake_asks == 3 && m.sleeps == 2 && m.dropped == 7 && !m.at);
+    }
     memset(&ledger, 0, sizeof ledger);
     const uint8_t ask[] = {1, 0x79, 0xfc, 0}, no[] = {4, 0x0e, 4, 1, 0x79, 0xfc, 1}, wait[] = {4, 0x0f, 4, 0, 1, 1, 4}, more[] = {4, 0x0e, 3, 1, 0, 0, 0}, other[] = {4, 0x3e, 4, 1, 0, 0, 0};
     assert(hci_ledger_note(&ledger, ask, 4) == 0 && hci_ledger_note(&ledger, no, 7) == 0 && hci_ledger_note(&ledger, ask, 4) == 0);

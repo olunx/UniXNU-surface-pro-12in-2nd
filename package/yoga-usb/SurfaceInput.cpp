@@ -428,7 +428,7 @@ int bluetoothLoad(const char *name)
 }
 
 // ---- handed to macOS (surface-bt=2) ----
-struct Serve { hci_stream out, in; hci_ledger ledger; uint8_t address[6], held[256], sending[256]; uint32_t waiting, offset; volatile uint32_t power; };
+struct Serve { hci_stream out, in; hci_ledger ledger; uint8_t address[6], held[256], sending[256]; uint32_t waiting, offset, heard, acks; volatile uint32_t power; };
 Serve gServe;
 
 // Of /chosen/unique-chip-id, locally administered, as en0's (YogaEthernet.cpp): the same at every start, so that paired devices know the machine again.
@@ -521,6 +521,17 @@ int bluetoothServe()
             gServe.waiting = hci_stream_pass(&gServe.in, gServe.held, n);
             busy |= n != 0;
         }
+        // The chip's sender sleeps when idle and asks to be heard before every answer (0xfd, repeated). Nobody answered: boot 34 of
+        // 2026-12-22 has macOS sending its reset and version commands, no packet coming back and about a hundred bytes a second taken
+        // out of the line. The answer is one byte, 0xfc, between two of our own packets. This side never says that it sleeps, so the
+        // chip goes on listening.
+        if (gServe.in.wake_asks != gServe.heard && !gServe.out.at) {
+            static const uint8_t awake = 0xfc;
+            gServe.heard = gServe.in.wake_asks;
+            if (geni_uart_send(&line, &awake, 1)) return -19;
+            ++gServe.acks;
+            busy = true;
+        }
         if (uint32_t n = qbt_transport_tx_take(gServe.sending, sizeof(gServe.sending))) {
             n = hci_stream_pass(&gServe.out, gServe.sending, n);
             if (n && geni_uart_send(&line, gServe.sending, n)) return -19;
@@ -529,8 +540,9 @@ int bluetoothServe()
         if (microseconds() - told > 30000000) {
             told = microseconds();
             const hci_ledger &l = gServe.ledger;
-            IOLog("Surface Bluetooth: macOS: open=%u packets out=%u in=%u dropped=%u/%u kinds=%u(+%u) last=%04x line errors=%llu\n", unsigned(qbt_transport_active()),
-                  gServe.out.packets, gServe.in.packets, gServe.out.dropped, gServe.in.dropped, l.count, l.lost, l.last_sent, line.errors);
+            IOLog("Surface Bluetooth: macOS: open=%u packets out=%u in=%u dropped=%u/%u kinds=%u(+%u) last=%04x line errors=%llu; chip asked to be heard %u, answered %u, said it sleeps %u\n",
+                  unsigned(qbt_transport_active()), gServe.out.packets, gServe.in.packets, gServe.out.dropped, gServe.in.dropped, l.count, l.lost, l.last_sent, line.errors,
+                  gServe.in.wake_asks, gServe.acks, gServe.in.sleeps);
         }
         if (!busy) IOSleep(qbt_transport_active() ? 1 : 10);
     }

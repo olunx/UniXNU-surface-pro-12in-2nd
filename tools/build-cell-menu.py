@@ -46,12 +46,24 @@ exit 0
     'RunAtLoad': True, 'UserName': 'root', 'ProcessType': 'Background'}))
 
 binary = out / 'bin/surface-cell-menu'
+swiftc = ['xcrun', '--sdk', 'macosx', 'swiftc', '-O', '-swift-version', '5', '-target', 'arm64-apple-macos13.0']
+source = device / 'package/cell-menu'
 try:
-    compiled = subprocess.run(['xcrun', '--sdk', 'macosx', 'swiftc', '-O', '-swift-version', '5', '-target', 'arm64-apple-macos13.0',
-                               str(device / 'package/cell-menu/main.swift'), '-o', str(binary)],
+    # First with the screen sizes (sizes.swift, round 60; written without a Mac to compile it on), then without them, so that a
+    # mistake there costs that part of the menu and nothing else.
+    compiled = subprocess.run(swiftc + ['-D', 'DISPLAY_SIZES', str(source / 'main.swift'), str(source / 'sizes.swift'), '-o', str(binary)],
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(compiled.stdout, end='')
     built = compiled.returncode == 0 and binary.is_file()
+    if built:
+        print('Menu bar tool: with the screen sizes')
+    else:
+        print('WARNING: the screen sizes in the menu bar tool did NOT compile (the compiler\'s words are above). The tool is built\n'
+              '         without them; sizes can still be chosen in System Settings or by the boot menu. Tell Claude.')
+        binary.unlink(missing_ok=True)
+        compiled = subprocess.run(swiftc + [str(source / 'main.swift'), '-o', str(binary)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(compiled.stdout, end='')
+        built = compiled.returncode == 0 and binary.is_file()
 except OSError as error:
     print(f'swiftc: {error}')
     built = False

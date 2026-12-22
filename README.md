@@ -8,7 +8,7 @@ An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 1
 
 | | |
 | --- | --- |
-| Last build run on the device | `81d2cbc` (branch `drivers`; by the owner's report, its log is not in yet) |
+| Last build run on the device | `81d2cbc` (branch `drivers`) |
 | Newest code | branch `drivers`; what it adds over that build is marked 🧪 below |
 | Verified machines | one: the owner's model 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Internal disk | not used and not written; Windows stays as it is |
@@ -50,7 +50,7 @@ Whether the hardware does its basic job under macOS at all.
 | CPU | 6 Oryon cores | ✅ | All six cores run. Interrupt controller (GICv3/v4) and timer work |
 | Memory | 16 GB LPDDR5X | 🟡 | macOS uses a 6 GiB window of the 16 GiB |
 | Display | 12" 2196×1464 panel | ✅ | Picture through the firmware's frame buffer; other resolutions can be chosen in System Settings |
-| Sharp picture | 220 dots per inch | ✅ | macOS draws at two pixels a point. By default it is told a panel of 2560×1706, so everything looks like 1280×853, and the copy reduces each frame to the real 2196×1464 (sharp on the device, build `81d2cbc`; the default from the newest code 🧪). Menu entries 7 to 9 are the sizes of Windows's 200, 150 and 125 percent 🧪 (the default lies next to its 175); a list of sharp sizes for System Settings is also installed, and whether macOS takes it is not known 🧪 |
+| Sharp picture | 220 dots per inch | ✅ | macOS draws at two pixels a point for a panel larger than the real one, and the copy reduces each frame to 2196×1464 (sharp on the device at "looks like 1280×853", build `81d2cbc`). The newest code 🧪 starts at 1464×976, which is Windows's recommended 150% for this panel, and offers macOS five sizes to switch between while it runs (Windows's 200, 175, 150 and 125 percent, and 1280×853): in the menu bar tool and in System Settings |
 | Brightness | Backlight on the power chip's pulse-width output | ✅ | The slider in Control Centre and the keyboard cover's keys work (build `81d2cbc`, in the test entry). Part of the main entry from the newest code 🧪 |
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
@@ -67,9 +67,9 @@ Whether the hardware does its basic job under macOS at all.
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
 | Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks; macOS does not join one |
-| Bluetooth | FastConnect 7800 | ❌ | The chip's firmware runs. With the service built for this controller (UniXNU's QcaBluetooth component) Bluetooth can be switched on, finds nothing and switches itself off again (build `81d2cbc`) |
-| Sound | Audio processor, speaker amplifiers | ❌ | The secure world accepts the audio processor's firmware and starts it; the processor does not report that it runs. The newest code also asks for its bus 🧪 |
-| Safari | | ❌ | Starts; every page process is ended at one labelled trap (`brk 0xbb08`) in a system library. The system's own crash report never reached the log, because the excerpt watched the wrong write path; corrected in the newest code 🧪 |
+| Bluetooth | FastConnect 7800 | ❌ | The chip's firmware runs, and with the service built for this controller macOS opens it and sends its first commands; no answer came back, because the chip asks to be heard before every answer and nothing replied (build `81d2cbc`). The newest code replies 🧪 |
+| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor comes up and its framework answers, since the driver asks for its bus bandwidth first (build `81d2cbc`). One question the driver then put to it ended it; the newest code leaves that question out and goes on to the speaker block's clocks 🧪. No sound yet: the speaker amplifiers and a device for macOS are still to do |
+| Safari | | ❌ | Starts; every page process is ended at one labelled trap (`brk 0xbb08`) in a system library. The system's own crash report is in the log now and names thread 2; its frames lie beyond the page that was kept. The newest code keeps that page too 🧪 |
 
 ### Layer 2: it works well
 
@@ -169,15 +169,15 @@ A number key starts an entry at once. With no key, the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Main: everything that has been shown to work, with sleep, brightness and the sharp size of 1280×853 |
+| none | Main: everything that has been shown to work, with sleep, brightness and a sharp size (1464×976, others from the menu bar) |
 | 2 | Main with a 5G data connection (**uses the SIM's data plan**) |
 | 3 | Under test: Wi‑Fi, 5G, Bluetooth and sound together (**uses the SIM's data plan**) |
 | 4 | Way back: screen at its own size, no brightness control |
 | 5 | Under test, alone: audio processor |
 | 6 | Way back: no sleep |
-| 7 | Size as Windows at 200% (looks like 1098×732) |
-| 8 | Size as Windows at 150% (looks like 1464×976) |
-| 9 | Size as Windows at 125% (looks like 1756×1171) |
+| 7 | One size: as Windows at 200% (looks like 1098×732) |
+| 8 | One size: as Windows at 175% (looks like 1254×836) |
+| 9 | One size: as Windows at 125% (looks like 1756×1171) |
 
 The menu holds only what is in use. Every other switch is still in the code and can be tried without a rebuild: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds arguments to every entry; [boot-menu.toml](boot-menu.toml) lists them. Each driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`.
 

@@ -724,8 +724,10 @@ namespace {
 struct CrashWho { const char *match, *name; unsigned most, done; };
 CrashWho gCrashWho[] = {{":\"WindowServer\"", "WindowServer", 3, 0}, {":\"com.apple.WebKit.WebContent\"", "WebContent", 2, 0}, {":\"locationd\"", "locationd", 1, 0}};
 unsigned gCrashFrom;
-// One page: boot 17 showed a report's later pages are not written next to its first, and a longer window copied unrelated pages.
-constexpr unsigned kCrashPages = 1, kCrashPage = 4096;
+// The first page, then the page that names the thread which raised it and the one written after that. Boot 17 showed a report's later
+// pages are not written next to its first, and a longer window copied unrelated pages; boot 34 (2026-12-22) had Safari's page process
+// end in thread 2, whose frames lie beyond the first page.
+constexpr unsigned kCrashPages = 3, kCrashPage = 4096;
 uint8_t gCrashText[kCrashPages * kCrashPage + 1];
 uint64_t gCrashNext;
 unsigned gCrashGot, gCrashDone, gCrashAge;
@@ -787,10 +789,14 @@ void yogaCrashReport() {
 
 void yogaDataPageWritten(uint64_t index, const uint8_t *page) {
     if (!page || gCrashDone >= 6u || __atomic_load_n(&gCrashReady, __ATOMIC_ACQUIRE)) return;
-    if (gCrashOpen && index == gCrashNext && gCrashGot < kCrashPages) {
-        memcpy(gCrashText + gCrashGot * kCrashPage, page, kCrashPage);
-        ++gCrashNext;
-        if (++gCrashGot == kCrashPages) __atomic_store_n(&gCrashReady, 1u, __ATOMIC_RELEASE);
+    if (gCrashOpen && gCrashGot < kCrashPages) {
+        const char *more = reinterpret_cast<const char *>(page);
+        const bool wanted = gCrashGot == 1 ? crashFind(more, kCrashPage, "\"triggered\"") != nullptr : index == gCrashNext;
+        if (wanted) {
+            memcpy(gCrashText + gCrashGot * kCrashPage, page, kCrashPage);
+            gCrashNext = index + 1;
+            if (++gCrashGot == kCrashPages) __atomic_store_n(&gCrashReady, 1u, __ATOMIC_RELEASE);
+        }
         return;
     }
     if (gCrashOpen || page[0] != '{' || page[1] != '"') return;

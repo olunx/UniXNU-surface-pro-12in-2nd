@@ -335,6 +335,61 @@ body = once(body, """                    (word(kRequestDims)==fit.toWidth && wor
 # The source may be as large as the copy can reduce: twice the real panel, also when macOS is told more.
 body = once(body, 'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*width:width)',
             'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*(gSurfaceLooks?gSurfacePanel[0]:width):width)')
+# Surface, round 60: several sizes to choose between while the system runs (the owner, 2026-12-23: all of them in one place). The way
+# is the one UniXNU-sheng's external display driver uses on this same family (package/ShengExternalDisplay.cpp): one timing element
+# for each size, the first preferred by its score, and macOS names the one it wants in setDigitalOutMode. Here every timing is the
+# same panel; they differ in what macOS draws at, and the copy reduces it (SurfaceScale.h sizes()). With surface-looks given there
+# is the one size, as in round 58.
+body = once(body, 'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;',
+            'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;\n'
+            'static uint32_t gSurfaceModes[6][2];static unsigned gSurfaceModeCount,gSurfaceModeNow;')
+body = once(body, '            installBootDimensions(toldWidth,toldHeight);\n',
+            """            {
+                unsigned named=0;
+                const bool one=PE_parse_boot_argn("surface-looks",&named,sizeof(named)) || !surfaceScaling();
+                gSurfaceModeNow=0;
+                gSurfaceModeCount=one?1:surfaceScale::sizes(gSurfacePanel[0],gSurfacePanel[1],toldWidth,toldHeight,gSurfaceModes,6);
+                if(one){gSurfaceModes[0][0]=toldWidth;gSurfaceModes[0][1]=toldHeight;}
+                if(gSurfaceModeCount>1)IOLog("Yoga FB: %u sizes for macOS to choose between; it starts with %ux%u\\n",gSurfaceModeCount,toldWidth,toldHeight);
+            }
+            installBootDimensions(toldWidth,toldHeight);
+""")
+body = once(body, '            native_legacy_ioav_timing_colors(timing,timingColors);\n',
+            """            native_legacy_ioav_timing_colors(timing,timingColors);
+            bool surfaceTimings=true;
+            if(gSurfaceModeCount>1) {
+                const uint32_t first=200000;memcpy(reinterpret_cast<uint8_t *>(timing)+kIOAVElementScore,&first,4);
+            }
+            for(unsigned i=1;i<gSurfaceModeCount && surfaceTimings;++i) {
+                uint8_t more[80]={};const uint32_t w=gSurfaceModes[i][0],h=gSurfaceModes[i][1],across=w+160,down=h+23;
+                auto put=[&](unsigned offset,uint32_t value){memcpy(more+offset,&value,4);};
+                put(4,across);put(8,w);put(12,32);put(16,80);put(20,48);put(28,1);
+                put(36,down);put(40,h);put(44,6);put(48,14);put(52,3);put(56,hz<<16);
+                put(68,(uint32_t)((uint64_t)across*down*hz));
+                OSObject *element=native_legacy_ioav_timing(more,2,4);
+                if(!element){surfaceTimings=false;break;}
+                ident(element,kDisplayTimingID+i);
+                const uint32_t score=100000-i;memcpy(reinterpret_cast<uint8_t *>(element)+kIOAVElementScore,&score,4);
+                native_legacy_ioav_timing_colors(element,timingColors);
+                surfaceTimings=timings->setObject(element);
+                element->release();
+            }
+            if(!surfaceTimings)break;
+""")
+body = once(body, """        if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID)return kIOReturnBadArgument;
+        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+""", """        const unsigned surfaceMode=timingID>=kDisplayTimingID?(unsigned)(timingID-kDisplayTimingID):~0u;
+        if(colorID!=kDisplayColorID || (surfaceMode && surfaceMode>=gSurfaceModeCount))return kIOReturnBadArgument;
+        if(gSurfaceModeCount>1 && surfaceMode!=gSurfaceModeNow) {
+            gSurfaceModeNow=surfaceMode;
+            gSurfaceTold[0]=gSurfaceModes[surfaceMode][0];gSurfaceTold[1]=gSurfaceModes[surfaceMode][1];
+            gSurfaceLooks=gSurfaceTold[0]!=gSurfacePanel[0] || gSurfaceTold[1]!=gSurfacePanel[1];
+            installBootDimensions(gSurfaceTold[0],gSurfaceTold[1]);
+            IOLog("Yoga FB: macOS chose size %u of %u: it draws at %ux%u for the panel's %ux%u\\n",surfaceMode+1,gSurfaceModeCount,gSurfaceTold[0],gSurfaceTold[1],
+                  gSurfacePanel[0],gSurfacePanel[1]);
+        }
+        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+""")
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
               f'sys.path.insert(0, {str(driver.parent)!r})\nfrom kernel_target import')

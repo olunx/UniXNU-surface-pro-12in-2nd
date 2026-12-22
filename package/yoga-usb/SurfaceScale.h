@@ -113,9 +113,28 @@ inline bool looks(uint32_t panelWidth, uint32_t panelHeight, uint32_t points, ui
     return true;
 }
 
-// Without the argument: 1280 points across on the Surface's panel, which the owner found sharp and the right size on the machine
-// (2026-12-22, build 81d2cbc, entry looks). surface-looks=0 is the panel's own size. No other panel is changed.
-inline uint32_t looksUsual(uint32_t panelWidth, uint32_t panelHeight) { return panelWidth == 2196 && panelHeight == 1464 ? 1280 : 0; }
+// Without the argument: 1464 points across on the Surface's panel. That is Windows's own choice for it, 150 percent, which its
+// settings mark "Recommended" and the owner finds comfortable (his photographs of 2026-12-23). 1280 points was sharp on the machine
+// (build 81d2cbc, entry looks) and stays on offer. surface-looks=0 is the panel's own size. No other panel is changed.
+inline uint32_t looksUsual(uint32_t panelWidth, uint32_t panelHeight) { return panelWidth == 2196 && panelHeight == 1464 ? 1464 : 0; }
+
+// The sizes macOS may choose between while it runs, as what it is told for each; the first is `first` (the one from the start), the
+// rest are the panel's own and the steps Windows scales this panel by: 175, 150 and 125 percent (1254, 1464 and 1756 points across;
+// 200 percent is the panel's own at two pixels a point; its 100 and 225 percent have no sharp form here), and 1280. Only for the Surface's panel; any other gets the one size. Returns how many.
+inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstWidth, uint32_t firstHeight, uint32_t out[][2], unsigned room)
+{
+    unsigned count = 0;
+    auto offer = [&](uint32_t w, uint32_t h) {
+        for (unsigned i = 0; i < count; ++i) if (out[i][0] == w && out[i][1] == h) return;
+        if (count < room) { out[count][0] = w; out[count][1] = h; ++count; }
+    };
+    offer(firstWidth, firstHeight);
+    if (!looksUsual(panelWidth, panelHeight)) return count;
+    offer(panelWidth, panelHeight);
+    static const uint32_t points[] = {1254, 1280, 1464, 1756};
+    for (uint32_t p : points) { uint32_t w = 0, h = 0; if (looks(panelWidth, panelHeight, p, &w, &h)) offer(w, h); }
+    return count;
+}
 
 // A rectangle of the size macOS was told, as the part of the panel it covers (edges outwards). False if it does not lie in that size.
 inline bool onPanel(const uint32_t in[4], uint32_t toldWidth, uint32_t toldHeight, uint32_t panelWidth, uint32_t panelHeight, uint32_t out[4])
