@@ -28,6 +28,24 @@ int hci_load(struct hci *h, uint8_t *file, uint32_t size);
 int hci_ready(struct hci *h, uint8_t version[8]);                                   /* the chip's log off, reset, version of the running firmware */
 int hci_listen(struct hci *h, uint32_t ms);                                         /* counts advertising reports in h->reports */
 
+/* The address, first byte first as people write it; the chip answers with an event of its own. Then it is read back: 0 if it is that. */
+int hci_address_set(struct hci *h, const uint8_t address[6]);
+
+/* One direction of the serial line once macOS uses it: whole packets go through as they are, what lies between packets (the chip's sleep marks) is
+ * taken out. Told about each packet by its beginning, at most 8 bytes from the type on: enough for a command's number and an answer's status. */
+struct hci_stream {
+    void *ctx;
+    void (*packet)(void *ctx, const uint8_t *begin, uint32_t have, uint32_t length);
+    uint32_t at, length, packets, dropped;
+    uint8_t begin[8];
+};
+uint32_t hci_stream_pass(struct hci_stream *s, uint8_t *bytes, uint32_t length);    /* in place; what is left of it */
+
+/* Which commands macOS sends and how the chip answers: numbers and results alone, nothing out of the packets' contents. */
+struct hci_ledger { struct { uint16_t opcode; uint16_t sent, answered; uint8_t status, told; } entry[96]; uint32_t count, lost, last_sent; };
+/* The entry a packet belongs to, or -1 (data, or an event that answers nothing). */
+int hci_ledger_note(struct hci_ledger *l, const uint8_t *begin, uint32_t have);
+
 #ifdef __cplusplus
 }
 #endif

@@ -178,3 +178,77 @@ int hci_listen(struct hci *h, uint32_t ms)
     }
     return hci_command(h, 0x200c, off, 2, 1000, a, sizeof a, &n);
 }
+
+int hci_address_set(struct hci *h, const uint8_t address[6])
+{
+    uint8_t a[16];
+    uint32_t n = 0;
+    int r = transmit(h, 0xfc14, address, 6), seen = 0;
+    if (r) return r;
+    for (uint32_t t = 0; !seen; ) {
+        const uint32_t k = event(h);
+        if (!k) {
+            if (t >= 2000) return HCI_SILENT;
+            h->wait_ms(h->ctx, 2);
+            t += 2;
+            continue;
+        }
+        const uint8_t *e = h->buffer + 1;
+        seen = e[0] == 0xff || (e[0] == 0x0e && k >= 5 && le16(e + 3) == 0xfc14);
+        drop(h, k + 1);
+    }
+    r = hci_command(h, 0x1009, 0, 0, 1000, a, sizeof a, &n);
+    if (r) return r;
+    if (n < 7 || a[0]) return HCI_REFUSED;
+    for (unsigned i = 0; i < 6; ++i) if (a[1 + i] != address[5 - i]) return HCI_REFUSED;
+    return HCI_OK;
+}
+
+uint32_t hci_stream_pass(struct hci_stream *s, uint8_t *bytes, uint32_t length)
+{
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < length; ++i) {
+        const uint8_t b = bytes[i];
+        if (!s->at) {
+            if (b < 1 || b > 5) { ++s->dropped; continue; }
+            s->length = 0;
+        }
+        if (s->at < sizeof s->begin) s->begin[s->at] = b;
+        ++s->at;
+        bytes[kept++] = b;
+        if (!s->length) {                                   /* the header says how long: command, data, voice, event, isochronous */
+            static const uint8_t header[6] = {0, 4, 5, 4, 3, 5};
+            const uint8_t type = s->begin[0];
+            if (s->at < header[type]) continue;
+            s->length = header[type] + (type == 2 ? le16(s->begin + 3) : type == 5 ? le16(s->begin + 3) & 0x3fffu : s->begin[header[type] - 1]);
+        }
+        if (s->at == s->length) {
+            ++s->packets;
+            if (s->packet) s->packet(s->ctx, s->begin, s->length < sizeof s->begin ? s->length : (uint32_t)sizeof s->begin, s->length);
+            s->at = 0;
+        }
+    }
+    return kept;
+}
+
+int hci_ledger_note(struct hci_ledger *l, const uint8_t *begin, uint32_t have)
+{
+    uint16_t opcode;
+    uint8_t status = 0;
+    const int sent = begin[0] == 1 && have >= 4;
+    if (sent) opcode = le16(begin + 1);
+    else if (begin[0] == 4 && have >= 7 && begin[1] == 0x0e) { opcode = le16(begin + 4); status = begin[6]; }
+    else if (begin[0] == 4 && have >= 7 && begin[1] == 0x0f) { opcode = le16(begin + 5); status = begin[3]; }
+    else return -1;
+    if (!sent && !opcode) return -1;                        /* "more commands welcome" */
+    uint32_t i = 0;
+    while (i < l->count && l->entry[i].opcode != opcode) ++i;
+    if (i == l->count) {
+        if (i == sizeof l->entry / sizeof l->entry[0]) { ++l->lost; return -1; }
+        ++l->count;
+        l->entry[i].opcode = opcode;
+    }
+    if (sent) { ++l->entry[i].sent; l->last_sent = opcode; }
+    else { ++l->entry[i].answered; l->entry[i].status = status; }
+    return (int)i;
+}

@@ -49,18 +49,24 @@ id = "opp572"
 title = "7  GPU at 572 MHz (experiment)"
 add = ["surface-gpu-opp=2"]
 
-# macOS is told that this panel has no camera housing and no Mac's artwork (YogaDisplay.cpp), so the menu bar has its normal height and no black
-# pill. That was entry 9 of round 40 and is in every entry now. notch: the MacBook Pro's description as it was, should the change do harm.
+# Bluetooth given to macOS as the serial device its own service opens (SurfaceInput.cpp). A first look: the log says which commands the service sends.
 [[variant]]
-id = "notch"
-title = "8  Menu bar as on a MacBook Pro with a notch"
-add = ["surface-notch=1"]
+id = "bluetooth"
+title = "8  Bluetooth for macOS (first look)"
+add = ["surface-on=bt:2"]
 
 # Round 41. Every entry waits for the GPU before it shows a frame, against the flashing of the whole screen. nowait: as before, to compare.
 [[variant]]
 id = "nowait"
 title = "9  Show frames without waiting for the GPU (as before, may flash)"
 add = ["surface-fbwait=0"]
+
+# macOS is told that this panel has no camera housing and no Mac's artwork (YogaDisplay.cpp), so the menu bar has its normal height and no black
+# pill. That was entry 9 of round 40 and is in every entry now. notch: the MacBook Pro's description as it was, should the change do harm.
+[[variant]]
+id = "notch"
+title = "-  Menu bar as on a MacBook Pro with a notch"
+add = ["surface-notch=1"]
 
 # Turnip renders through tile memory again. Boot 22 showed misplaced tiles with it; the GPU's unit counters tell what it saves.
 [[variant]]

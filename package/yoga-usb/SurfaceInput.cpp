@@ -11,8 +11,12 @@
 #include "surface_sam.h"
 #include "surface_touch.h"
 #include "usb_hid.h"
+#include "../qbt/qbt_transport.h"
 #include "../snap-i2c/i2c-hid.h"
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IODeviceTreeSupport.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
@@ -396,8 +400,11 @@ void touchThread(void *, wait_result_t)
 
 // ---- The Bluetooth half of the wireless card ----------------------------------------------------------------------------------------
 // surface-bt=1: switched on (pin 116), asked for its version, given its patch and settings from the system disk (SurfaceFirmware.h), reset, and left
-// listening for eight seconds to count what advertises nearby (surface_hci.c). No Bluetooth device appears in macOS yet. Its address is not read, and
+// listening for eight seconds to count what advertises nearby (surface_hci.c). No Bluetooth device appears in macOS. Its address is not read, and
 // nothing that names another device is logged.
+// surface-bt=2: instead of listening it is given an address and handed to macOS as the serial device its own Bluetooth service looks for, /dev/cu.BLTH
+// (package/qbt, from UniXNU/QcaBluetooth). Apple's service is left as it is. It expects one of Apple's own chips and may ask for things this one does not
+// know; which commands it sends and what the chip answers is counted by number and logged (hci_ledger), nothing of their contents.
 
 struct Bluetooth { Registers gcc, uart, pins; geni_uart line; hci port; };
 Bluetooth *gBluetooth;
@@ -418,6 +425,116 @@ int bluetoothLoad(const char *name)
     IOLog("Surface Bluetooth: %s, %lu bytes in %llu ms: %d (events=%u line errors=%llu)\n", name, size, (end - begin) / 1000000, r, gBluetooth->port.events, gBluetooth->line.errors);
     IOFreeData(file, (size + 4095) & ~size_t(4095));
     return r;
+}
+
+// ---- handed to macOS (surface-bt=2) ----
+struct Serve { hci_stream out, in; hci_ledger ledger; uint8_t address[6], held[256], sending[256]; uint32_t waiting, offset; volatile uint32_t power; };
+Serve gServe;
+
+// Of /chosen/unique-chip-id, locally administered, as en0's (YogaEthernet.cpp): the same at every start, so that paired devices know the machine again.
+bool bluetoothAddress()
+{
+    IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+    OSData *id = chosen ? OSDynamicCast(OSData, chosen->getProperty("unique-chip-id")) : nullptr;
+    bool some = false;
+    if (id && id->getLength() >= 8) {
+        uint64_t hash = 0xcbf29ce484222325ull;
+        for (const char *c = "surface-bluetooth"; *c; ++c) hash = (hash ^ uint8_t(*c)) * 0x100000001b3ull;
+        const uint8_t *bytes = static_cast<const uint8_t *>(id->getBytesNoCopy());
+        for (unsigned i = 0; i < id->getLength(); ++i) { some |= bytes[i] != 0; hash = (hash ^ bytes[i]) * 0x100000001b3ull; }
+        for (unsigned i = 0; i < 6; ++i) gServe.address[i] = uint8_t(hash >> (8 * i));
+        gServe.address[0] = uint8_t((gServe.address[0] & 0xfc) | 2);
+        if (some) chosen->setProperty("mac-address-bluetooth0", gServe.address, 6);
+    }
+    if (chosen) chosen->release();
+    return some;
+}
+
+// What a device tree of Apple's has for the chip: a serial one (transport 1). Only with surface-bt=2, so that nothing looks for it otherwise.
+bool bluetoothDescribe(IORegistryEntry *entry)
+{
+    uint32_t encoding = 1, speed = 115200;
+    entry->setName("bluetooth");
+    return entry->setProperty("device_type", const_cast<char *>("bluetooth"), 10) && entry->setProperty("transport-encoding", &encoding, 4) &&
+           entry->setProperty("transport-speed", &speed, 4) && entry->setProperty("local-mac-address", gServe.address, 6);
+}
+
+void bluetoothPublish()
+{
+    static const qbt_transport_ops ops = {nullptr, [](void *) {}, [](void *, bool on) -> int {
+        if (gBluetoothState < 0) return 6;                                  // ENXIO: it did not start
+        __atomic_store_n(&gServe.power, on ? 1u : 2u, __ATOMIC_RELEASE);
+        return 0;
+    }};
+    const bool known = bluetoothAddress();
+    bool node = false, nub = false;
+    if (known) {
+        IORegistryEntry *parent = IORegistryEntry::fromPath("/arm-io", gIODTPlane), *entry = new IORegistryEntry;
+        node = parent && entry && entry->init() && bluetoothDescribe(entry) && entry->attachToParent(parent, gIODTPlane);
+        if (entry) entry->release();                                        // its parent keeps it
+        if (parent) parent->release();
+        IOService *service = new IOService, *platform = IOService::getPlatform();
+        nub = service && platform && service->init() && bluetoothDescribe(service) && service->attach(platform);
+        if (nub) service->registerService();
+        else if (service) service->release();
+    }
+    IOLog("Surface Bluetooth: for macOS: address=%u node=%u service=%u serial device=%d\n", unsigned(known), unsigned(node), unsigned(nub), qbt_transport_init(&ops));
+}
+
+void bluetoothNote(void *direction, const uint8_t *begin, uint32_t have, uint32_t)
+{
+    const bool out = direction != nullptr;
+    const int i = hci_ledger_note(&gServe.ledger, begin, have);
+    if (i < 0) return;
+    auto &e = gServe.ledger.entry[i];
+    const uint8_t seen = out ? 1 : e.status ? 4 : 2;                        // each command once, each kind of answer once
+    if (e.told & seen) return;
+    e.told |= seen;
+    if (out) IOLog("Surface Bluetooth: macOS sends %04x (group %02x, %u bytes)\n", e.opcode, e.opcode >> 10, begin[3]);
+    else if (e.status) IOLog("Surface Bluetooth: %04x refused by the chip: %02x\n", e.opcode, e.status);
+}
+
+int bluetoothServe()
+{
+    geni_uart &line = gBluetooth->line;
+    const int set = hci_address_set(&gBluetooth->port, gServe.address);
+    IOLog("Surface Bluetooth: address %s (%d)\n", set ? "not taken" : "set and read back", set);
+    if (set) return set;
+    gServe.out.packet = gServe.in.packet = bluetoothNote;
+    gServe.out.ctx = &gServe;
+    qbt_transport_power_result(true, 0, "WCN7850", 115200);
+    gBluetoothState = 2;
+    uint64_t told = microseconds();
+    while (!gBluetooth->uart.faulted) {
+        const uint32_t power = __atomic_exchange_n(&gServe.power, 0u, __ATOMIC_ACQ_REL);
+        if (power) qbt_transport_power_result(true, 0, "WCN7850", 115200);  // it stays on; whoever opens it resets it with a command
+        bool busy = false;
+        if (gServe.waiting) {                                               // macOS had no room: the chip waits behind its flow control
+            const uint32_t taken = qbt_transport_receive(gServe.held + gServe.offset, gServe.waiting);
+            gServe.offset += taken;
+            gServe.waiting -= taken;
+            busy = taken != 0;
+        }
+        if (!gServe.waiting) {
+            const uint32_t n = geni_uart_receive(&line, gServe.held, sizeof(gServe.held));
+            gServe.offset = 0;
+            gServe.waiting = hci_stream_pass(&gServe.in, gServe.held, n);
+            busy |= n != 0;
+        }
+        if (uint32_t n = qbt_transport_tx_take(gServe.sending, sizeof(gServe.sending))) {
+            n = hci_stream_pass(&gServe.out, gServe.sending, n);
+            if (n && geni_uart_send(&line, gServe.sending, n)) return -19;
+            busy = true;
+        }
+        if (microseconds() - told > 30000000) {
+            told = microseconds();
+            const hci_ledger &l = gServe.ledger;
+            IOLog("Surface Bluetooth: macOS: open=%u packets out=%u in=%u dropped=%u/%u kinds=%u(+%u) last=%04x line errors=%llu\n", unsigned(qbt_transport_active()),
+                  gServe.out.packets, gServe.in.packets, gServe.out.dropped, gServe.in.dropped, l.count, l.lost, l.last_sent, line.errors);
+        }
+        if (!busy) IOSleep(qbt_transport_active() ? 1 : 10);
+    }
+    return -20;
 }
 
 int bluetoothStart()
@@ -461,6 +578,7 @@ int bluetoothStart()
     r = hci_ready(&port, v);
     IOLog("Surface Bluetooth: running: %d hci=%x.%02x%02x lmp=%x maker=%02x%02x\n", r, v[0], v[2], v[1], v[3], v[5], v[4]);
     if (r) return r;
+    if (surfaceSwitch("bt", 0) >= 2) return bluetoothServe();
     r = hci_listen(&port, 8000);
     IOLog("Surface Bluetooth: listened 8 s: %d, %u advertising reports\n", r, port.reports);
     return r;
@@ -468,17 +586,19 @@ int bluetoothStart()
 
 void bluetoothThread(void *, wait_result_t)
 {
-    IOSleep(20000);
+    const bool serve = surfaceSwitch("bt", 0) >= 2;
+    IOSleep(serve ? 10000 : 20000);
     const int failed = bluetoothStart();
     if (gBluetooth && gBluetooth->line.io.rd) geni_uart_stop(&gBluetooth->line);
     gBluetoothState = failed ? failed : 1;
+    if (serve) qbt_transport_power_result(false, 5, "", 115200);            // EIO for whoever has it open or asks
     IOLog("Surface Bluetooth: %s (%d)\n", failed ? "stopped" : "works", failed);
     thread_terminate(current_thread());
 }
 
 void begin(const char *argument, void (*body)(void *, wait_result_t), volatile int &state)
 {
-    if (surfaceSwitch(argument, argument[0] != 'b') != 1) return;     // touch and cover have shown that they work: on unless switched off
+    if (surfaceSwitch(argument, argument[0] != 'b') < 1) return;      // touch and cover have shown that they work: on unless switched off
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else state = -1;
@@ -490,6 +610,7 @@ extern "C" void surface_input_probe(void)
 {
     begin("cover", coverThread, gCoverState);
     begin("touch", touchThread, gTouchState);
+    if (surfaceSwitch("bt", 0) >= 2) bluetoothPublish();
     begin("bt", bluetoothThread, gBluetoothState);
 }
 
