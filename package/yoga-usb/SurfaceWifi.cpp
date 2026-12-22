@@ -3,12 +3,14 @@
 //   1  its PCIe link is started and its identity read (surface_pcie.c)
 //   2  the same, but the two pins are driven only where the firmware already made them outputs
 //   3  then its firmware, from the system disk (SurfaceFirmware.h), is started in it (surface_wcn.c): the card reads and writes memory for the first time.
-//      No network interface yet; that is Ath12kWifi's, which goes on from here.
+//      No network interface.
+//   4  the whole driver instead (SurfaceWifiStack.cpp), 12 s after the kernel, so that en0 has its radio before the system asks for it.
 // Pins 117 (radio enable) and 146 (reset) are those of the device tree this machine ran Linux with, the same as on the seven boards of the
 // platform in mainline. The card's 1.8 V supply (L15B, a shared one) is not asked for: the firmware is taken to have left it on. The modem's
 // port and the internal storage are not touched.
 #include "SurfaceFirmware.h"
 #include "SurfaceSwitch.h"
+#include "SurfaceWifiStack.h"
 #include "surface_pcie.h"
 #include "surface_wcn.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -118,9 +120,52 @@ int startFirmware(pcie_port &port, const pcie_card &card)
     return started;
 }
 
+// surface-wifi=4: the whole driver (SurfaceWifiStack.cpp) instead of the firmware alone. It starts the firmware itself. Its memory is one block, taken when the
+// system starts, while there is one of that size: the rings, the frames and what the firmware asks for.
+constexpr uint32_t kStackBytes = 64u << 20, kStackAlign = 0x10000;
+IOBufferMemoryDescriptor *gStack;
+void takeStackMemory()
+{
+    gStack = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+        static_cast<IOOptionBits>(kIOMemoryMapperNone), kStackBytes + kStackAlign, kStackAlign);
+    if (gStack && gStack->prepare() != kIOReturnSuccess) OSSafeReleaseNULL(gStack);
+    IOLog("Surface Wi-Fi: %u MiB for the driver: %s\n", kStackBytes >> 20, gStack ? "taken" : "not to be had");
+}
+int startStack(pcie_port &port, const pcie_card &card)
+{
+    if (!gStack) return -20;
+    IOByteCount run = 0;
+    const uint64_t start = gStack->getPhysicalSegment(0, &run, kIOMemoryMapperNone), physical = (start + kStackAlign - 1) & ~uint64_t(kStackAlign - 1);
+    if (!start || run < kStackBytes + (physical - start)) return -21;
+    pcie_window window;
+    surface_pcie_take();
+    const int opened = pcie_card_open(&port, &card, physical, kStackBytes, &window);
+    surface_pcie_give();
+    IOLog("Surface Wi-Fi: opened: %s (%d): registers=%llx+%x memory=%llx for %llx+%x smmu=%x gbpa=%x\n", opened ? pcie_step(opened) : "yes", opened, window.registers, window.bytes,
+          window.memory, physical, kStackBytes, window.smmu, window.gbpa);
+    if (opened) return -30 - opened;
+    IODeviceMemory *memory = IODeviceMemory::withRange(window.registers, window.bytes);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (memory) memory->release();
+    if (!map || !window.pcie_cap || !window.msi_cap) return -22;
+    surface_wifi_board board = {};
+    board.registers = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+    board.config = gAt[PCIE_CONFIG];
+    board.length = window.bytes;
+    board.memory = static_cast<uint8_t *>(gStack->getBytesNoCopy()) + (physical - start);
+    board.address = window.memory;
+    board.bytes = kStackBytes;
+    board.pcie = window.pcie_cap;
+    board.msi = window.msi_cap;
+    const int ended = surface_wifi_stack(&board);           // comes back only when it cannot start
+    write(nullptr, PCIE_CONFIG, 4, 2);
+    return ended;
+}
+
 void body(void *argument, wait_result_t)
 {
-    IOSleep(40000);
+    if (reinterpret_cast<uintptr_t>(argument) == 4) takeStackMemory();
+    IOSleep(reinterpret_cast<uintptr_t>(argument) == 4 ? 12000 : 40000);
     bool mapped = true;
     for (unsigned n = 0; n < PCIE_BLOCKS && mapped; ++n) {
         IODeviceMemory *memory = IODeviceMemory::withRange(kBlocks[n].base, kBlocks[n].bytes);
@@ -149,6 +194,10 @@ void body(void *argument, wait_result_t)
             const int firmware = card.id == 0x110717cb ? startFirmware(port, card) : -1;
             IOLog("Surface Wi-Fi: firmware step: %d\n", firmware);
         }
+        if (!result && reinterpret_cast<uintptr_t>(argument) == 4) {
+            const int stack = card.id == 0x110717cb ? startStack(port, card) : -1;
+            IOLog("Surface Wi-Fi: driver: %d\n", stack);
+        }
     } else IOLog("Surface Wi-Fi: registers cannot be mapped\n");
     thread_terminate(current_thread());
 }
@@ -162,7 +211,7 @@ extern "C" void surface_pcie_give(void) { __atomic_store_n(&gPortsBusy, 0, __ATO
 extern "C" void surface_wifi_probe(void)
 {
     const unsigned wanted = surfaceSwitch("wifi");
-    if (wanted < 1 || wanted > 3) return;
+    if (wanted < 1 || wanted > 4) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, reinterpret_cast<void *>(uintptr_t(wanted)), &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

@@ -30,6 +30,24 @@ FILES = (
 )
 
 
+def general_board_data(archive):
+    """board.bin, which ath12k takes when board-2.bin has no entry for the machine (it has none for subsystem 1414:00ac): that file's entry for Qualcomm's own
+    reference module (17cb:3378, board 255). Its antenna and power tables are not this Surface's."""
+    wanted = b'bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=3378,qmi-chip-id=2,qmi-board-id=255'
+
+    def records(data, at=0):
+        while at + 8 <= len(data):
+            kind, size = struct.unpack_from('<II', data, at)
+            yield kind, data[at + 8:at + 8 + size]
+            at += 8 + (size + 3 & ~3)
+
+    for kind, entry in records(archive, 20):
+        parts = list(records(entry)) if kind == 0 else []
+        if any(k == 0 and value.rstrip(b'\0') == wanted for k, value in parts):
+            return next(value for k, value in parts if k == 1)
+    raise SystemExit('board-2.bin: no entry for the reference module')
+
+
 def pack(files):
     """Block 0: SURFFW01, count, total blocks, CRC-32 of the entries; then per file name[48], first block, bytes, CRC-32. Files follow on blocks."""
     entries, bodies, block = b'', b'', 1
@@ -64,6 +82,8 @@ def main():
                 args.cache.mkdir(parents=True, exist_ok=True)
                 kept.write_bytes(data)
         files.append((name, data))
+        if name == 'board-2.bin':
+            files.append(('board.bin', general_board_data(data)))
     image = pack(files)
     args.output.write_bytes(image)
     print(f'{args.output}: {len(files)} files, {len(image)} bytes')

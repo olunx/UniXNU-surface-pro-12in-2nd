@@ -466,6 +466,65 @@ eth_late = eth_out / 'YogaEthernet.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_YogaEthernet.cpp', eth_out / 'YogaEthernet.o', eth_late])
 extra_objects += [eth_late, *eth_bind_objs]
+
+# Surface: Wi-Fi (surface-wifi=4). The radio's driver is the component UniXNU/Ath12kWifi (Linux's ath12k and mac80211, GPL-2.0 parts among them); the network
+# side is UniXNU-sheng's WifiNet.cpp and ShengEthernet.cpp (BSD-2-Clause-Patent), which present en0 to this same system as a Wi-Fi interface. Both are pinned
+# checkouts (tools/build-local.sh), neither is part of this repository. ShengEthernet's second class derives from IOEthernetInterface; both of its tables are
+# held against the collection's, slot for slot, as YogaEthernet's is above.
+wifi_ref = Path(os.environ['SURFACE_WIFI_REFERENCE']).resolve() / 'package'
+wifi_component = Path(os.environ['SURFACE_WIFI_COMPONENT']).resolve()
+wifi_eth_src = wifi_ref / 'ShengEthernet.cpp'
+compile_cpp(wifi_eth_src, eth_out / 'ShengEthernet.o',
+            ('-I', str(eth_out / 'include'),
+             '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
+             f'-DSHENG_ETHERNET_CONTROLLER_SIZE={eth_abi["instance_size"]}',
+             f'-DSHENG_ETHERNET_INTERFACE_SIZE={eth_abi["interface_instance_size"]}', '-Wno-error'))
+wifi_raw = (eth_out / 'ShengEthernet.o').read_bytes()
+wifi_found = object_symbols(wifi_raw)
+wifi_used = {n for n, _, k in wifi_found if k == 1 and any(c in n for c in eth_family)}
+
+
+def family_table(cls, base, slots):
+    table = f'__ZTV{len(cls)}{cls}'
+    own = (f'__ZN{len(cls)}{cls}', f'__ZNK{len(cls)}{cls}')
+    entries = object_vtable(wifi_raw, wifi_found, table, len(slots) + 1)
+    require(all(entries[:len(slots)]) and not entries[len(slots)], f'{table}: exactly the {len(slots)} {base} entries')
+    overridden = {}
+    for i, (name, word) in enumerate(entries[:len(slots)]):
+        require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and (word >> 32) & 0xffff == slots[i][1],
+                f'{table} slot {i} ({name}) signed with the original diversity {slots[i][1]:#x}')
+        if name.startswith(own):
+            overridden[name[len(own[0]) if name.startswith(own[0]) else len(own[1]):]] = i
+        elif any(c in name for c in eth_family):
+            require(slots[i][0] != eth_pure, f'{table} slot {i}: the abstract original slot is implemented')
+            require(eth_bindings.setdefault(name, slots[i][0] + slide) == slots[i][0] + slide, f'{table} slot {i} ({name}) is the original entry')
+        else:
+            require(i < BASE, f'{table} slot {i} ({name}) is a kernel method within the IOService slots')
+    for name in sorted(wifi_used - set(eth_bindings)):
+        tail = next((name[len(q):] for q in (f'__ZN{len(base)}{base}', f'__ZNK{len(base)}{base}') if name.startswith(q)), None)
+        if tail in overridden:
+            eth_bindings[name] = slots[overridden[tail]][0] + slide
+    wifi_used.update(e[0] for e in entries[:len(slots)] if not e[0].startswith(own) and any(c in e[0] for c in eth_family))
+
+
+family_table('ShengEthernet', 'IOEthernetController', eth_slots)
+family_table('ShengWifiInterface', 'IOEthernetInterface', [(int(t, 16), int(d, 16)) for t, d in eth_abi['interface_slots']])
+for name in sorted(wifi_used - set(eth_bindings)):
+    require(False, f'{name}: bound to the collection')
+wifi_late = eth_out / 'ShengEthernet.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_ShengEthernet.cpp', eth_out / 'ShengEthernet.o', wifi_late])
+wifi_includes = ('-I', str(wifi_component / 'include'))
+compile_cpp(wifi_ref / 'WifiNet.cpp', eth_out / 'WifiNet.o', (*wifi_includes, '-Wno-error'))
+compile_cpp(device / 'package/yoga-usb/SurfaceWifiStack.cpp', eth_out / 'SurfaceWifiStack.o', wifi_includes)
+print('Surface Wi-Fi: compiling the component', flush=True)
+wifi_module = [Path(line.split(' ', 1)[1]) for line in subprocess.run([sys.executable, str(device / 'scripts/build-surface-wifi.py'), str(wifi_component), str(out / 'ath12k-wifi'),
+    TRIPLE, str(llvm)], check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines() if line.startswith('OBJ ')]
+require(len(wifi_module) > 100, 'the Wi-Fi component\'s objects')
+# Names of the family both classes use are bound once.
+extra_objects += [wifi_late, *emit_collection_bindings(eth_out, 'wifi-eth', wifi_used - eth_used, eth_bindings), eth_out / 'WifiNet.o', eth_out / 'SurfaceWifiStack.o', *wifi_module]
+extra_sources += [wifi_eth_src, wifi_ref / 'WifiNet.cpp', device / 'package/yoga-usb/SurfaceWifiStack.cpp', device / 'package/yoga-usb/SurfaceWifiStack.h', wifi_component / 'include/nw_abi.h']
+print(f'Surface Wi-Fi: {len(wifi_module)} component objects, {len(wifi_used)} original bindings')
 extra_sources += [eth_abi_path, eth_src]
 print(f'Yoga Ethernet: {len(eth_used)} original bindings, {eth_vt} matches {len(eth_slots)} diversities')
 

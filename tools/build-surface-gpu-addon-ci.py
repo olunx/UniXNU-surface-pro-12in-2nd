@@ -21,8 +21,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import zlib
 
 HERE = Path(__file__).resolve().parent
 DEVICE = HERE.parent
@@ -105,11 +107,31 @@ def build_plugin(tree, plugin):
     print(f'Plugin built with {OUTLINER_OFF}', flush=True)
 
 
+def add_files(addon, directory):
+    """The files of a directory at the end of an NGPUADD2 archive (scripts/make-gpu-addon.py has the layout); the configuration is for root alone."""
+    data = addon.read_bytes()
+    count, total = struct.unpack_from('<I', data, 8)[0], struct.unpack_from('<Q', data, 16)[0]
+    if data[:8] != b'NGPUADD2' or total != len(data):
+        raise SystemExit('Not an NGPUADD2 archive')
+    padded = lambda b: b + bytes(-len(b) % 8)
+    body = data[24:]
+    for path in sorted(p for p in directory.rglob('*') if p.is_file()):
+        name = path.relative_to(directory).as_posix().encode() + b'\0'
+        content = path.read_bytes()
+        packed = zlib.compress(content, 9)
+        mode = 0o755 if path.parent.name == 'bin' else 0o600 if path.suffix == '.conf' else 0o644
+        body += struct.pack('<IIQQ', len(name), mode, len(content), len(packed)) + padded(name) + padded(packed)
+        count += 1
+        print(f'{mode:o} {len(content):>10} {name[:-1].decode()}')
+    addon.write_bytes(b'NGPUADD2' + struct.pack('<IIQ', count, 0, 24 + len(body)) + body)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tree', required=True, type=Path, help='Resolved UniXNU tree directory')
     parser.add_argument('--base-trust', required=True, type=Path, help='Verified 3-module 26C5035r trustcache')
     parser.add_argument('--gpu-addon', required=True, type=Path, help='Output NGPUADD2 gpuaddon path')
+    parser.add_argument('--wifi-service', type=Path, help='Directory of tools/build-wifi-service.py, added to the addon')
     parser.add_argument('--out-trust', required=True, type=Path, help='Output 4-module extended trustcache path')
     args = parser.parse_args()
 
@@ -180,6 +202,8 @@ def main():
     args.gpu_addon.unlink(missing_ok=True)
     script('make-gpu-addon.py', '--publish', '--no-daemon', '--allow-no-shader-cache', '--prefix', 'GPUBundles',
            str(args.gpu_addon), env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)))
+    if args.wifi_service:
+        add_files(args.gpu_addon, args.wifi_service)
     hashes = yoga.extract_addon_cdhashes(args.gpu_addon)
     args.out_trust.parent.mkdir(parents=True, exist_ok=True)
     script('trust-append-module.py', str(args.base_trust), str(args.out_trust), *hashes)

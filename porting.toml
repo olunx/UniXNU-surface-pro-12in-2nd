@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "patches/xnu/series: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
   "board.toml: changed for the recovery from a GPU hang (round 36; see gpu). Nothing else specific to this area changed.",
   "board.toml: changed for round 35 (SuperSpeed lanes, power off and restart). Nothing else specific to this area changed.",
   "board.toml: changed for round 32 (USB input on the second port, GPU unit counters, 6 GiB default and menu entries). Nothing else specific to this area changed.",
@@ -219,6 +220,7 @@ procedure = [
   "Boot the Stage 1 kernel and check that the text console is readable.",
 ]
 findings = [
+  "scripts/build-yoga-display.py: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
   "The whole screen flashes with two windows open (owner, 2026-12-22, in all rounds so far). Cause by reading: WindowServer submits a swap when the GPU has been given the frame; the pinned GopFramebuffer waits for the GPU's fence only for direct scanout, and this port's copy read the surface at once, so an unfinished frame was shown. Round 41, not yet built: the same wait before the copy (scripts/build-yoga-display.py, 400 ms at most, only while the GPU runs, surface-fbwait=0 as before, menu entry nowait); a swap without a picture within half a second of a frame is not painted black; the report counts both. The OPPO Pad port cured the same flicker by the same wait; no code copied. The patched driver compiles against the 26C5035r fixture and the XNU headers on Linux.",
   "Device, round 40, entry flatbar (owner, 2026-12-22): with artwork-device-subtype taken out as well the menu bar has its normal height and the black pill is gone. It is the default from round 41 on (surface-notch=1 for the old description).",
   "package/yoga-usb/YogaDisplay.cpp: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
@@ -350,6 +352,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "tools/build-surface-gpu-addon-ci.py: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
   "Device, round 40 (2026-12-22): Safari ends at its start in GLDDeviceRec::initWithDisplayMask (MTLReleaseAssertionFailure) below CGLQueryRendererInfo: Apple's OpenGL on Metal knows no vendor in the device's vendorName. patches/adreno-metal/0002 adds NVIDIA-compat to it, as UniXNU's NativeMetal does for the same system. Not yet built.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry gputest: the hang made on purpose was seen after 2.5 s and the GPU went on 10 ms later (restarts=1, fence 9 of 9).",
   "package/yoga-usb/YogaUsbTransport.cpp: changed for the new drivers of round 37 (see input, cpu, network and power). Nothing else specific to this area changed.",
@@ -558,7 +561,7 @@ evidence = []
 id = "network"
 status = "planned"
 components = []
-paths = ["package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/SurfaceWifi.cpp", "package/yoga-usb/surface_pcie.*", "tests/surface-pcie.c", "package/wcn/**", "package/yoga-usb/surface_wcn.*", "package/yoga-usb/surface_hci.*", "package/yoga-usb/SurfaceFirmware.*", "package/yoga-usb/surface_firmware_list.cpp", "tools/fetch-wireless-fw.py", "tests/surface-wcn.c", "tests/surface-hci.c", "tests/surface-firmware.py"]
+paths = ["scripts/build-surface-wifi.py", "tools/build-wifi-service.py", "tools/fetch-wireless-fw.py", "patches/xnu/surface-addon-daemons.patch", "package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/SurfaceWifi.cpp", "package/yoga-usb/surface_pcie.*", "tests/surface-pcie.c", "package/wcn/**", "package/yoga-usb/surface_wcn.*", "package/yoga-usb/surface_hci.*", "package/yoga-usb/SurfaceFirmware.*", "package/yoga-usb/surface_firmware_list.cpp", "tools/fetch-wireless-fw.py", "tests/surface-wcn.c", "tests/surface-hci.c", "tests/surface-firmware.py"]
 inputs = [
   "Qualcomm FastConnect 7800 Wi-Fi, PCI 17cb:1107, and Bluetooth on a UART (ACPI QCOM0F6B on UR15).",
 ]
@@ -569,6 +572,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Round 41, surface-wifi=4 (menu entries all and wifi), written on 2026-12-22, compiled in parts on Linux, not yet built or run: the radio's whole driver. UniXNU/Ath12kWifi aa9a1b0 (Linux 7.0.14 ath12k, mac80211, cfg80211, MHI, QRTR; GPL-2.0 parts, fetched by the owner's build, not in this repository) on SurfaceWifiStack.cpp: 64 MiB of contiguous memory behind the port's inbound window, configuration space, firmware from partition 4, polling every millisecond, the control socket org.unixnu.wifi.control. The network side is UniXNU-sheng 70a7880's WifiNet.cpp and ShengEthernet.cpp, which run on this same system 26C5035r there: en0 as a Wi-Fi interface with the Apple80211 requests. wpa_supplicant 2.12 checks passwords in user space; it travels in the GPU addon (bin, etc/wifi, LaunchDaemons) and is in the trust cache; patches/xnu/surface-addon-daemons.patch writes its job to /Library/LaunchDaemons. YogaEthernet leaves en0 to it in these entries. board-2.bin has no entry for subsystem 1414:00ac: board.bin is the entry of Qualcomm's reference module, so range and power are not this machine's. Names of networks and addresses are kept out of the log. The driver needs 1.03 MB of code; 4.9 MB are free.",
   "Device, round 40, entry all (2026-12-22): Bluetooth works up to its radio: version 0x40170200, both firmware files loaded, HCI up, 5 advertising reports in 8 s. The other time (round 38) was the serial packing. Wi-Fi: the firmware runs again and again no event was counted, but wcn_start returned in the moment the firmware reached mission mode and nothing looked at the rings after that; so nothing is known about events yet. Round 41 looks for 3 s more and logs the rings' first words. The conclusion of round 40 (memory type) is withdrawn as unproven; the cached mapping stays, as the device's reads of 6 MB from it work.",
   "Device, round 38 bundle (afc5c7f), 2026-12-22: entry all: the Wi-Fi firmware runs (stage 2, mission mode, 13 s after the offer), PCI 17cb:1107, first speed. No event of the chip was seen in memory; the mapping was uncached while the port is coherent, so it is ordinary cached memory now (round 40). Bluetooth answered 261 bytes that made no sense: the same packing error as the keyboard cover's. The build has 4.9 MB of code room and 1.2 MB for constants, enough for Ath12kWifi (961 KB and 131 KB).",
   "Measured on a Linux host (2026-12-22): Ath12kWifi aa9a1b0 compiled with its build script's flags (120 of 128 files; the 8 others need the wpa_supplicant archive) comes to 961 KB of code, 131 KB of strings and constants, 14 KB of constant data and 15 KB of writable static data. Whether that fits is a question of the prelink room, which the build reports now (packaging).",
@@ -716,6 +720,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "patches/xnu/series: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
   "tools/patch-darwinboot-el2.py: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "package/yoga-usb/SurfaceProbe.cpp: changed in round 40 (see cellular, input and network). Nothing else specific to this area changed.",
   "2026-12-22, owner's Mac: --dump-log X.zip ended with 'Invalid argument'. The tool read 8 bytes of a raw disk, and macOS reads those in whole sectors only; Linux files do not mind, so the test had passed. read_at widens every read to sectors now and tests/boot-logs.py refuses anything else. The logs on the disk were not affected.",
@@ -769,6 +774,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for round 41 (the wait before a frame is shown and the menu bar, see display). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for round 41 (touchpad, time of day, see input and firmware). Nothing else specific to this area changed.",
   "boot-menu.toml: changed in round 40 (see cellular, input and network). Nothing else specific to this area changed.",

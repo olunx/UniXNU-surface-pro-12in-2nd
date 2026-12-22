@@ -14,3 +14,4 @@ yoga-gui-progress.patch
 yoga-mmio-guard.patch
 surface-log-after-console-off.patch
 surface-bootstrap-pool-34.patch
+surface-addon-daemons.patch

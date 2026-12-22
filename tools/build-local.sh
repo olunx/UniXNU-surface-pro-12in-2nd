@@ -179,6 +179,19 @@ while read -r repository revision directory; do
     git -C "$directory" checkout --quiet --detach "$revision"
 done <<<"$checkouts"
 
+# Wi-Fi: the radio's driver, and the project whose network side presents it to this macOS (scripts/build-yoga-display.py, tools/build-wifi-service.py).
+while read -r repository revision directory; do
+    say "Check out $repository at $revision into $directory"
+    [[ -d "$directory/.git" ]] || git clone --quiet "https://github.com/$repository" "$directory"
+    git -C "$directory" cat-file -e "$revision^{commit}" 2>/dev/null || git -C "$directory" fetch --quiet origin "$revision"
+    git -C "$directory" checkout --quiet --detach "$revision"
+done <<'PINS'
+UniXNU/Ath12kWifi aa9a1b024ffb5ca782fda6a4f43c23e32f5383af wifi-component
+UniXNU/UniXNU-sheng 70a78800ec3b7a0231007179ac9b112768b72d94 wifi-reference
+PINS
+export SURFACE_WIFI_COMPONENT="$WORK/wifi-component"
+export SURFACE_WIFI_REFERENCE="$WORK/wifi-reference"
+
 if [[ -z "${UNIXNU_IPSW:-}" ]]; then
     # The restore image's name: the last part of the [ipsw] url in the framework's OS profile that board.toml selects.
     image_name="$(python3 - "$DEVICE/board.toml" "$WORK/UniXNU/profiles/os" <<'PY' || true
@@ -255,11 +268,15 @@ export YOGA_ROOT_POLICIES="$RUNNER_TEMP/yoga-root-policies"
 (cd UniXNU && python3 ../UniXNU-surface-pro-12in-2nd/tools/prepare-usb-root-ci.py "$UNIXNU_OUT_DIR/tree" "$RUNNER_TEMP")
 drop_admin
 
+say "Build the Wi-Fi password service (its sources, and the driver's, are fetched the first time: a few minutes)"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-service.py "$SURFACE_WIFI_COMPONENT" "$RUNNER_TEMP/wifi-service"
+
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --tree "$UNIXNU_OUT_DIR/tree" \
     --base-trust "$RUNNER_TEMP/yoga.trustcache" \
     --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
+    --wifi-service "$RUNNER_TEMP/wifi-service" \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"

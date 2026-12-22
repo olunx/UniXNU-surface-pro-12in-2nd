@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     entry = {v['id']: ' '.join(v.get('add', [])) for v in tomllib.loads((root / 'boot-menu.toml').read_text())['variant']}
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
-    assert ask(entry['all'], *names) == ['0', '3', '1', '1', '0', '2'] and ask(entry['modem'], *names) == ['0', '0', '0', '0', '0', '3']
+    assert ask(entry['all'], *names) == ['0', '4', '1', '1', '0', '2'] and ask(entry['modem'], *names) == ['0', '0', '0', '0', '0', '3']
     # A data connection, and one when roaming, only where the entry's title says so.
     for name, line in entry.items():
         assert ask(line, '5g')[0] == {'all': '2', 'modem': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name

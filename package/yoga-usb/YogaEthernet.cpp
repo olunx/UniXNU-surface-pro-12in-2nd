@@ -19,6 +19,7 @@
 #include <sys/errno.h>
 #include <sys/kpi_mbuf.h>
 #include <string.h>
+#include "SurfaceSwitch.h"
 #include "surface_cellular.h"
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-anon-enum-enum-conversion"
@@ -34,6 +35,7 @@ static_assert(sizeof(IOEthernetController) == YOGA_ETHERNET_CONTROLLER_SIZE,
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void yoga_ethernet_static_init(void) __asm__("__GLOBAL__sub_I_YogaEthernet.cpp");
 extern "C" volatile int yoga_ethernet_state = 0;
+extern "C" void sheng_ethernet_probe(void);
 
 namespace {
 
@@ -143,6 +145,13 @@ void worker(void *, wait_result_t)
     if (OSMetaClass::postModLoad(handle)) {
         yoga_ethernet_state = -3;
         IOLog("Yoga Ethernet: not started (-3)\n");
+        thread_terminate(current_thread());
+    }
+    if (surfaceSwitch("wifi") == 4) {
+        // en0 is the Wi-Fi interface then, a class of UniXNU-sheng's (ShengEthernet.cpp); this one is for the modem alone.
+        yoga_ethernet_state = 1;
+        sheng_ethernet_probe();
+        IOLog("Yoga Ethernet: en0 is left to Wi-Fi\n");
         thread_terminate(current_thread());
     }
     YogaEthernet *controller = OSTypeAlloc(YogaEthernet);

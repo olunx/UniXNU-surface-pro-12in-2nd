@@ -13,11 +13,12 @@ timeout = 8
 # in entry 2 all at once, and by itself in the ones after it, so that one that stops the system says which it was. The entries after 9 have no
 # number key: up/down and Enter, or tools/make-surface-usb-disk.py --update-loader --entry ID.
 
-# Both wireless chips started, the modem asked for its state. Nothing connects.
+# The Wi-Fi radio's whole driver with en0 as a Wi-Fi interface: the Wi-Fi menu finds networks and joins them, a service in user space checks the password.
+# Bluetooth's radio started, the modem asked for its state.
 [[variant]]
 id = "all"
-title = "2  Everything new: Wi-Fi, Bluetooth, 5G (look)"
-add = ["surface-on=wifi:3,bt,5g:2,probe"]
+title = "2  Everything new: Wi-Fi, Bluetooth radio, 5G (look)"
+add = ["surface-on=wifi:4,bt,5g:2,probe"]
 
 # A data connection as an Ethernet interface. It uses the SIM's data plan. In the home network only; "modemroam" is for the others.
 [[variant]]
@@ -36,11 +37,10 @@ id = "modemlook"
 title = "5  5G modem only: SIM and signal, no connection"
 add = ["surface-on=5g:2"]
 
-# The wireless card: both halves get their firmware and are started; Bluetooth counts what advertises nearby. No network and no Bluetooth in macOS yet.
 [[variant]]
 id = "wifi"
-title = "6  Wireless card only: start its firmware, no network yet"
-add = ["surface-on=wifi:3,bt"]
+title = "6  Wi-Fi only"
+add = ["surface-on=wifi:4"]
 
 # 572 MHz. Boot 31 hung with it, but with the 14 GiB window, which fails by itself at times: to be tried with 6 GiB, now that the GPU
 # comes back after a hang (round 38's test).
@@ -118,6 +118,12 @@ add = ["surface-gpu-hang-test=1"]
 id = "modemroam"
 title = "-  5G data connection, when roaming, too (can cost a lot)"
 add = ["surface-on=5g:4"]
+
+# The Wi-Fi radio's firmware alone, as in round 40, should the driver not come up.
+[[variant]]
+id = "wififw"
+title = "-  Wi-Fi: only start the firmware"
+add = ["surface-on=wifi:3"]
 
 # Without the keyboard cover's driver and the battery, should they keep the system from starting.
 [[variant]]
