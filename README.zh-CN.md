@@ -66,7 +66,7 @@
 | 登录 | | ✅ | 用构建时生成的账户自动登录 |
 | 5G | Snapdragon X65，PCIe（MHI、MBIM） | ✅ | 注册、拨号，macOS 把它当网卡使用。只有选了 5G 启动项才打开；漫游时不连接，除非机主自己打开 |
 | 5G 菜单栏小工具 | `package/cell-menu` | ✅ | 显示状态、信号和流量；移动数据和漫游两个开关，切换时要输管理员密码 |
-| Wi‑Fi | FastConnect 7800 | ❌ | 网卡固件运行，驱动能扫到网络；macOS 连不上 |
+| Wi‑Fi | FastConnect 7800 | ❌ | 网卡固件能跑，驱动能扫到网络（几秒内扫到 25 个，构建 `adfba6d`）；macOS 只在登录时要求扫描一次，之后既不读结果也不再扫描，菜单里的开关会自己关掉。结果是在哪一边丢的还不清楚：最新代码把“谁发的请求、扫描何时结束”记进日志 🧪，并带上了 `locationd` 的内核修复（一加那个移植的记录里说 Wi‑Fi 服务会等它） |
 | 蓝牙 | FastConnect 7800 | 🟡 | 能搜到设备，蓝牙鼠标能连上、能用，睡眠唤醒两次之后仍然可用（构建 `adfba6d`，日常启动项加蓝牙）。用的是在机主的 Mac 上为这颗芯片生成的蓝牙服务。最新代码里已并入所有启动项 🧪；菜单第 5 项是不带蓝牙的退路。键盘、音频、传文件还没试过 |
 | 声音 | 音频处理器、扬声器功放 | ❌ | 音频处理器能运行，它的框架有应答，扬声器部分的供电和时钟申请都批准了（构建 `988b144`）。还没有声音。最新代码会在总线上看一眼两颗功放（谁有应答）🧪；功放驱动、处理器里的音频通路、给 macOS 的音频设备都还没做 |
 | Safari | | ❌ | 能启动；每个网页进程都死在 WebKit 的第一步 `Gigacage::ensureGigacage()`。内核自己的记录说明了原因（构建 `adfba6d`）：WebKit 要一整块 128 GiB 的地址空间，而本移植里每个进程一共只有 512 GiB，其中 384 GiB 被留给苹果自家显卡驱动（“GPU carveout”），本移植并不使用。最新代码不再预留这一块 🧪 |
@@ -234,7 +234,9 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 
 - [UniXNU](https://github.com/UniXNU/UniXNU)：引导程序、引导链和本移植所依赖的框架。
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)：本仓库从它的 `2ad5ffd` 派生。X1E 基线（引导链、补丁、驱动源码、CI）是该项目的成果；沿用下来的文件保留 `yoga` 前缀。
-- UniXNU-sheng（一加平板的移植）：Wi‑Fi、蓝牙、睡眠的参考。
+- UniXNU-sheng（小米平板 6S Pro 的移植）：Wi‑Fi、蓝牙、睡眠的参考。
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：原样取用了它的一个内核补丁，APSL-2.0（`patches/xnu/surface-kqueue-discover-only.patch`：macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。
+- [nansi00/OPPO-Pad-Mini-macOS-Release](https://github.com/nansi00/OPPO-Pad-Mini-macOS-Release)：USB 主机模式和外接显示器的对照参考。
 - 主线 Linux（`glymur.dtsi`、`kalambo.dtsi`，Surface Aggregator、Adreno、MHI、ath12k 驱动）和 Omarchy 为这台机器写的设备树：硬件描述的来源。
 - Mesa（Turnip）：显卡的用户态驱动。
 - [Snapintosh](https://github.com/Snapintosh)：X2 显卡部分的对照参考。

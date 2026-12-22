@@ -20,3 +20,5 @@ surface-brk-label.patch
 surface-addon-sbin-switch.patch
 surface-vm-refusal.patch
 surface-no-gpu-carveout.patch
+surface-kqueue-discover-only.patch
+surface-wifi-association-event.patch

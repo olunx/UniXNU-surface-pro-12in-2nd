@@ -99,7 +99,7 @@ bool has(const char *s, const char *what)
     for (; *s; ++s) if (!strncmp(s, what, n)) return true;
     return false;
 }
-// Levels up to 6 (information) go to the log, a line that was among the last sixteen only once, and 600 in all: the log is one for the whole system.
+// Levels up to 6 (information) go to the log, a line that was among the last sixteen only once, and 1500 in all (600 until round 66, when the requests alone came to 265): the log is one for the whole system.
 void logLine(int level, const char *line)
 {
     static uint32_t recent[16], told;
@@ -110,7 +110,7 @@ void logLine(int level, const char *line)
     for (const uint32_t r : recent) if (r == h) return;
     memmove(&recent[1], &recent[0], sizeof(recent) - sizeof(recent[0]));
     recent[0] = h;
-    if (level > 4 && told >= 600) return;
+    if (level > 4 && told >= 1500) return;
     ++told;
     IOLog("Surface Wi-Fi stack: %d %.150s\n", level, line);
 }

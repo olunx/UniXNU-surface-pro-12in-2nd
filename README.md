@@ -66,7 +66,7 @@ Whether the hardware does its basic job under macOS at all.
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
-| Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks; macOS does not join one |
+| Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks (25 within a few seconds, build `adfba6d`); macOS asks for one scan at login, never reads its results and never asks again, and the switch in the menu goes off by itself. Which side lets the results go is not known: the newest code logs who asks and when a scan's end is told 🧪, and has the kernel fix for `locationd` (the OnePlus port records that the Wi‑Fi service waits for it) |
 | Bluetooth | FastConnect 7800 | 🟡 | Devices are found, a Bluetooth mouse connects and moves the pointer, and it still does after sleeping and waking twice (build `adfba6d`, the everyday entry with Bluetooth added). It uses a service built for this controller on the owner's Mac. Part of every entry in the newest code 🧪; menu entry 5 starts without it. Keyboards, audio and file transfer have not been tried |
 | Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock (build `988b144`). No sound yet. The newest code takes one look at the two speaker amplifiers on their bus (who answers) 🧪; the amplifier driver, the audio path in the processor and a device for macOS are still to do |
 | Safari | | ❌ | Starts; every page process ends in WebKit's first step, `Gigacage::ensureGigacage()`. The kernel's own record says why (build `adfba6d`): WebKit asks for 128 GiB of address space in one piece, and of the 512 GiB a process has in this port 384 GiB are kept free for Apple's graphics drivers (the "GPU carveout"), which this port does not use. The newest code leaves that reservation out 🧪 |
@@ -234,7 +234,9 @@ A built bundle holds the account you made and firmware that may not be passed on
 
 - [UniXNU](https://github.com/UniXNU/UniXNU): the loader, the boot chain and the framework this port stands on.
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x): forked at `2ad5ffd`. The X1E baseline (boot chain, patches, package sources, CI) is that project's work; files keep their `yoga` names where they started there.
-- UniXNU-sheng (the OnePlus tablet port): the reference for Wi‑Fi, Bluetooth and sleep.
+- UniXNU-sheng (the Xiaomi Pad 6S Pro port): the reference for Wi‑Fi, Bluetooth and sleep.
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): one kernel patch is taken from it unchanged, APSL-2.0 (`patches/xnu/surface-kqueue-discover-only.patch`: the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part.
+- [nansi00/OPPO-Pad-Mini-macOS-Release](https://github.com/nansi00/OPPO-Pad-Mini-macOS-Release): read for USB host mode and the external display.
 - Mainline Linux (`glymur.dtsi`, `kalambo.dtsi`, the Surface Aggregator, Adreno, MHI and ath12k drivers) and Omarchy's device tree for this machine: the hardware descriptions.
 - Mesa (Turnip): the GPU's user-space driver.
 - [Snapintosh](https://github.com/Snapintosh): read for comparison on the X2 GPU.

@@ -632,7 +632,12 @@ wifi_late = eth_out / 'ShengEthernet.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_ShengEthernet.cpp', eth_out / 'ShengEthernet.o', wifi_late])
 wifi_includes = ('-I', str(wifi_component / 'include'))
-compile_cpp(wifi_ref / 'WifiNet.cpp', eth_out / 'WifiNet.o', (*wifi_includes, '-Wno-error'))
+# Round 66: the copy with this board's lines in its log (scripts/surface-wifi-net.py: who asks, when a scan is asked for and told
+# ended, how many results were read; no network's name or address). The pinned source's own headers are beside the original.
+wifi_net_src = eth_out / 'WifiNet.surface.cpp'
+print(subprocess.run([sys.executable, str(device / 'scripts/surface-wifi-net.py'), str(wifi_ref / 'WifiNet.cpp'), str(wifi_net_src)],
+                     check=True, stdout=subprocess.PIPE, text=True).stdout, end='', flush=True)
+compile_cpp(wifi_net_src, eth_out / 'WifiNet.o', (*wifi_includes, '-I', str(wifi_ref), '-Wno-error'))
 compile_cpp(device / 'package/yoga-usb/SurfaceWifiStack.cpp', eth_out / 'SurfaceWifiStack.o', wifi_includes)
 print('Surface Wi-Fi: compiling the component', flush=True)
 wifi_module = [Path(line.split(' ', 1)[1]) for line in subprocess.run([sys.executable, str(device / 'scripts/build-surface-wifi.py'), str(wifi_component), str(out / 'ath12k-wifi'),
@@ -640,7 +645,7 @@ wifi_module = [Path(line.split(' ', 1)[1]) for line in subprocess.run([sys.execu
 require(len(wifi_module) > 100, 'the Wi-Fi component\'s objects')
 # Names of the family both classes use are bound once.
 extra_objects += [wifi_late, *emit_collection_bindings(eth_out, 'wifi-eth', wifi_used - eth_used, eth_bindings), eth_out / 'WifiNet.o', eth_out / 'SurfaceWifiStack.o', *wifi_module]
-extra_sources += [wifi_eth_src, wifi_ref / 'WifiNet.cpp', device / 'package/yoga-usb/SurfaceWifiStack.cpp', device / 'package/yoga-usb/SurfaceWifiStack.h', wifi_component / 'include/nw_abi.h']
+extra_sources += [wifi_eth_src, wifi_ref / 'WifiNet.cpp', device / 'scripts/surface-wifi-net.py', device / 'package/yoga-usb/SurfaceWifiStack.cpp', device / 'package/yoga-usb/SurfaceWifiStack.h', wifi_component / 'include/nw_abi.h']
 print(f'Surface Wi-Fi: {len(wifi_module)} component objects, {len(wifi_used)} original bindings')
 extra_sources += [eth_abi_path, eth_src]
 print(f'Yoga Ethernet: {len(eth_used)} original bindings, {eth_vt} matches {len(eth_slots)} diversities')
