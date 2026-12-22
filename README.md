@@ -67,8 +67,8 @@ Whether the hardware does its basic job under macOS at all.
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
 | Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks; macOS does not join one |
-| Bluetooth | FastConnect 7800 | ❌ | The chip's firmware runs; the system's Bluetooth service never opens it |
-| Sound | Audio processor, speaker amplifiers | ❌ | The secure world accepts the audio processor's firmware and starts it; the processor does not report that it runs |
+| Bluetooth | FastConnect 7800 | ❌ | The chip's firmware runs; the system's Bluetooth service never opens it. The newest code builds the service for this controller with UniXNU's QcaBluetooth component 🧪 |
+| Sound | Audio processor, speaker amplifiers | ❌ | The secure world accepts the audio processor's firmware and starts it; the processor does not report that it runs. The newest code also asks for its bus 🧪 |
 | Safari | | ❌ | Starts; every page process is ended at one labelled trap (`brk 0xbb08`) in a system library. The newest code prints the system's own crash report for it 🧪 |
 
 ### Layer 2: it works well
@@ -214,6 +214,7 @@ Then layer 2: the system on the internal disk for speed (this erases Windows and
 - No macOS images, Apple binaries or prebuilt kernels. The build reads Apple's restore image on your own Mac.
 - No vendor firmware. The Wi‑Fi and Bluetooth firmware is fetched from linux-firmware at build time, pinned by SHA-256. The audio firmware exists only in each machine's own Windows driver package and is read from your own export.
 - No keys, device identifiers or raw logs.
+- No changed Apple program. One is made at build time, on your Mac, from your system image: a copy of the Bluetooth daemon with its controller routing changed, by UniXNU's QcaBluetooth component (`tools/build-bluetooth-service.py`). The owner decided on this one exception to the rule of leaving Apple's programs alone; it runs only in a menu entry that asks for it.
 
 A built bundle holds the account you made and firmware that may not be passed on. Keep it to yourself.
 

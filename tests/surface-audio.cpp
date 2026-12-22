@@ -164,7 +164,11 @@ void IOSleep(unsigned ms)
     if (a[11] == 0xffff) { a[12] = 0xffff; a[5] = 0xffff; }
     if (a[0x100 / 4]) { assert(!strncmp(reinterpret_cast<char *>(a) + 0x104, "{class: image, res: load_state, name: adsp, val: on}", 52)); a[0x100 / 4] = 0; calls.push_back("told"); }
     uint32_t *r = words(kRsc) + kTcs / 4;
-    if (r[(672 + 0x24) / 4] == (1u << 16 | 1u << 24)) { assert(r[(672 + 0x3c) / 4] == 2 && r[(672 + 24 + 0x3c) / 4] == 1 && r[(672 + 0x38) / 4] == 0x30010); r[1] = 2; r[(672 + 0x24) / 4] = 0; calls.push_back("rails"); }
+    if (r[(672 + 0x24) / 4] == (1u << 16 | 1u << 24)) {
+        if (r[(672 + 0x38) / 4] == 0x50000) { const uint32_t v = r[(672 + 0x3c) / 4]; assert(v == 0x60003fff || v == 0x40000000); calls.push_back(v >> 29 & 1 ? "bus" : "bus off"); }   // the bus voter: no average, the highest peak; or taken back
+        else { assert(r[(672 + 0x3c) / 4] == 2 && r[(672 + 24 + 0x3c) / 4] == 1 && r[(672 + 0x38) / 4] == 0x30010); calls.push_back("rails"); }
+        r[1] = 2; r[(672 + 0x24) / 4] = 0;
+    }
     for (unsigned i = 0; i < (ms < 5 ? ms : 5); ++i) processor();
     if (!budget--) throw Ended();
 }
@@ -192,9 +196,10 @@ static void reset()
     uint32_t *a = words(kAoss); a[0] = 0x4d41494c; a[1] = 1; a[13] = 0x80; a[14] = 0x100;
     uint32_t *r = words(kRsc); r[0] = 0x00030001; r[(kTcs + 672 + 0x28) / 4] = 1;
     uint8_t *db = chip[kCommands].data(); auto p16 = [&](size_t o, uint16_t v) { memcpy(db + o, &v, 2); }; auto p32 = [&](size_t o, uint32_t v) { memcpy(db + o, &v, 4); };
-    p32(0, 1); p32(4, 0x0c0330db); p16(8, 3); p16(10, 0); p16(12, 48); p16(14, 2);
+    p32(0, 1); p32(4, 0x0c0330db); p16(8, 3); p16(10, 0); p16(12, 72); p16(14, 3);
     memcpy(db + 144, "lcx.lvl", 7); p32(144 + 16, 0x30010); p16(144 + 20, 6); p16(144 + 22, 0); memcpy(db + 168, "lmx.lvl", 7); p32(168 + 16, 0x30020); p16(168 + 20, 4); p16(168 + 22, 6);
-    p16(192, 16); p16(194, 64); p16(196, 256); p16(198, 16); p16(200, 256);
+    memcpy(db + 192, "LP0", 3); p32(192 + 16, 0x50000);     // the audio subsystem's bus voter
+    p16(216, 16); p16(218, 64); p16(220, 256); p16(222, 16); p16(224, 256);
     uint32_t *u = words(kSmmu); u[8] = 0x80 | (plain ? 0 : 1u << 27); if (blocked) u[0] = 1u << 10; else { u[0x200 + 3] = 1u << 31 | 0x80u << 16 | 0x1000; u[0x300 + 3] = 1u << 16; }
     if (lite) { QcomSmem s = {chip[kSmem].data(), uint32_t(kSmemBytes)}; QcomSmemPartition p; assert(!qcom_smem_partition(&s, 0, 2, &p)); uint32_t at, n; assert(!qcom_smem_alloc(&s, &p, 443, QCOM_SMP2P_ITEM_BYTES) && !qcom_smem_find(&s, &p, 443, &at, &n)); QcomSmp2p q = {}; qcom_smp2p_init_out(&q, m + at / 4, 2, 0); qcom_smp2p_update(&q, qcom_smp2p_add_entry(&q, "slave-kernel"), 7, 6); }
 }
@@ -209,7 +214,7 @@ int main()
         wantBridges = round & 1;
         assert(run(2) == 1);
         assert(dsp.told && dsp.queries == 4 && dsp.clocks.size() == 3 && said("the processor answers") && said("speaker link:") && shared.empty());
-        assert(at("told") < at("rails") && at("rails") < at("header 36") && at("header 36") < at("start 36") && at("start 36") < at("header 1") && at("header 1") < at("start 1"));
+        assert(at("told") < at("rails") && at("rails") < at("bus") && at("bus") < at("header 36") && at("header 36") < at("start 36") && at("start 36") < at("header 1") && at("header 1") < at("start 1"));
         assert(!wantBridges || at("bridges") < at("header 36"));
     }
     assert(run(1) == 0 && calls.empty() && said("passes=1"));                               // looking changes nothing
@@ -223,7 +228,7 @@ int main()
     lite = true;        assert(run(2) == -43 && calls.empty()); lite = false;
     refuse = true;      assert(run(2) == -54); refuse = false;
     max_mem = 14ull << 30; assert(run(2) == -40 && calls.empty()); max_mem = 6ull << 30;
-    crash = true;       assert(run(2) == -80 && calls.back() == "stop 36"); crash = false;
+    crash = true;       assert(run(2) == -80 && calls.back() == "bus off" && calls[calls.size() - 2] == "stop 36"); crash = false;   // stopped, and the bus voter taken back
     silent = true;      assert(run(2) == -80); silent = false;
     std::swap(file[0], file[1]); assert(run(2) == -45 && calls.empty()); std::swap(file[0], file[1]);      // made for other memory
     printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file\n");

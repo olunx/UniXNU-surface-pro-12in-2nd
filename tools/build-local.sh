@@ -211,9 +211,12 @@ while read -r repository revision directory; do
 done <<'PINS'
 UniXNU/Ath12kWifi aa9a1b024ffb5ca782fda6a4f43c23e32f5383af wifi-component
 UniXNU/UniXNU-sheng 70a78800ec3b7a0231007179ac9b112768b72d94 wifi-reference
+UniXNU/QcaBluetooth 2e10ce0cb3282d24ba511dc3ac11b9d108ec2073 bt-component
 PINS
 export SURFACE_WIFI_COMPONENT="$WORK/wifi-component"
 export SURFACE_WIFI_REFERENCE="$WORK/wifi-reference"
+# Bluetooth: the component whose serial device is in the kernel already (package/qbt), for its user side (tools/build-bluetooth-service.py).
+export SURFACE_BT_COMPONENT="$WORK/bt-component"
 
 if [[ -z "${UNIXNU_IPSW:-}" ]]; then
     # The restore image's name: the last part of the [ipsw] url in the framework's OS profile that board.toml selects.
@@ -290,6 +293,10 @@ export YOGA_DISPLAY_REFERENCE="$WORK/display-reference"
 export YOGA_STORAGE_REFERENCE="$WORK/storage-reference"
 export YOGA_ROOT_POLICIES="$RUNNER_TEMP/yoga-root-policies"
 (cd UniXNU && python3 ../UniXNU-surface-pro-12in-2nd/tools/prepare-usb-root-ci.py "$UNIXNU_OUT_DIR/tree" "$RUNNER_TEMP")
+
+# Before the administrator rights are dropped: the system image is attached read-only for one file, as this user if that works.
+say "Build the Bluetooth service for this board's controller (a changed copy of the system's own, for your bundle only; skipped if it cannot be made)"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-bluetooth-service.py "$SURFACE_BT_COMPONENT" "$RUNNER_TEMP/bluetooth-service"
 drop_admin
 
 say "Build the Wi-Fi password service (its sources, and the driver's, are fetched the first time: a few minutes)"
@@ -305,6 +312,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
     --wifi-service "$RUNNER_TEMP/wifi-service" \
     --extra "$RUNNER_TEMP/cell-menu" \
+    --extra "$RUNNER_TEMP/bluetooth-service" \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"

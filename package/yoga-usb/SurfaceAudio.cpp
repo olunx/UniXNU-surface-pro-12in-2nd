@@ -252,6 +252,55 @@ bool rails()
     return done;
 }
 
+// ---- power: the bus between the processor and memory -----------------------------------------------------------------------------------
+// Linux asks for bandwidth from this processor to memory before it starts it (qcom_q6v5.c: icc_set_bw(path, 0, UINT_MAX), on glymur.dtsi's
+// MASTER_LPASS_PROC to SLAVE_EBI1). Of the voters on that path (interconnect/qcom/glymur.c) one is the audio subsystem's own, LP0; the
+// others (SH0, MC0, ACV) are the memory's, which runs. The request is what icc-rpmh.c and bcm-voter.c make of that for one voter: no
+// average, the highest peak (BCM_TCS_CMD: commit, valid, y = 0x3fff). Taken back with a request that is not valid. Boot 30 started the
+// processor without it and heard nothing; whether this is why is not known. surface-audiobus=0: not asked for, as then.
+bool gBusAsked;
+bool bus(bool on)
+{
+    unsigned wanted = 1;
+    PE_parse_boot_argn("surface-audiobus", &wanted, sizeof(wanted));
+    if (!wanted || (!on && !gBusAsked)) return false;
+    Window commands;
+    uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCommandsBytes));
+    if (!copy || !commands.open(kCommands, kCommandsBytes)) {
+        if (copy) IOFreeData(copy, kCommandsBytes);
+        return false;
+    }
+    for (uint32_t i = 0; i < kCommandsBytes; i += 4) *reinterpret_cast<uint32_t *>(copy + i) = commands.read(i);
+    commands.close();
+    QcomRpmhResource voter = {};
+    const int found = qcom_cmd_db_find(copy, kCommandsBytes, "LP0", &voter);
+    IOFreeData(copy, kCommandsBytes);
+    const QcomRscLayout l = qcom_rsc_layout(g->rsc.read(0));
+    constexpr unsigned set = 1;
+    const uint32_t before = g->rsc.read(kTcs + l.tcs_stride * set + l.status), address = voter.address, value = on ? 1u << 30 | 1u << 29 | 0x3fffu : 1u << 30;
+    QcomRpmhWrite w[16];
+    const unsigned n = found ? 0 : qcom_rpmh_active_request(&l, set, &address, &value, 1, w, 16);
+    if (!n || !(before & 1)) {
+        IOLog("Surface audio: bus voter not asked: found %d, set idle=%x\n", found, before);
+        return false;
+    }
+    onDisk();
+    g->rsc.write(kTcs, g->rsc.read(kTcs) | 1u << set);
+    g->rsc.write(kTcs + l.irq_clear, 1u << set);
+    for (unsigned i = 0; i < n; ++i) g->rsc.write(kTcs + w[i].offset, w[i].value);
+    bool done = false;
+    for (unsigned t = 0; t < 100 && !done; ++t) {
+        IOSleep(1);
+        done = g->rsc.read(kTcs + l.irq_status) >> set & 1;
+    }
+    const unsigned m = qcom_rpmh_finish(&l, set, w, 16);
+    for (unsigned i = 0; i < m; ++i) g->rsc.write(kTcs + w[i].offset, w[i].value);
+    g->rsc.write(kTcs + l.irq_clear, 1u << set);
+    IOLog("Surface audio: bus voter %x=%x: %s\n", address, value, done ? "taken" : "not confirmed");
+    if (on) gBusAsked = done;
+    return done;
+}
+
 // ---- the firmware ------------------------------------------------------------------------------------------------------------------------
 int fromImage(void *context, uint64_t offset, void *to, size_t bytes)
 {
@@ -531,6 +580,7 @@ int start(unsigned level)
     IOLog("Surface audio: power mailbox: opened=%d told=%d\n", opened, g->power.state);
     if (g->power.state != QcomQmpOpen) return -47;
     if (!rails()) return -48;
+    (void)bus(true);
     onDisk();
 
     if (!rule.error && rule.value == 1) {
@@ -566,6 +616,7 @@ int start(unsigned level)
         crashReason();
         (void)secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_SHUTDOWN, 1, kProcessor);
         (void)secure(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_SHUTDOWN, 1, kProcessorTree);
+        (void)bus(false);
         return -80;
     }
 
