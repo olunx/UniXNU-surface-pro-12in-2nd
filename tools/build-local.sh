@@ -51,6 +51,13 @@ case "${1:-}" in
 esac
 
 say() { printf '\n== %s\n' "$*"; }
+# Puts the files of a component's checkout back as its pinned revision has them, before this repository's changes go in again: a checkout from an
+# earlier run still holds that run's changes, and changes that have been edited since would go in on top of them.
+as_pinned() {
+    git -C "$1" rev-parse --is-inside-work-tree >/dev/null || fail "$1 is not a git checkout"
+    [[ "$(git -C "$1" rev-parse --show-toplevel)" == "$(cd "$1" && pwd -P)" ]] || fail "$1 is not its own checkout"
+    git -C "$1" checkout --quiet -- .
+}
 fail() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(basename "$DEVICE")" == UniXNU-surface-pro-12in-2nd ]] ||
@@ -283,9 +290,7 @@ say "Build the kernel"
 # The CPU driver's patches build on each other (the third changes lines of the first), so an already patched checkout from
 # an earlier run cannot be checked patch by patch: put its files back as the pinned revision has them, then apply all three.
 armcpu="$UNIXNU_OUT_DIR/tree/drivers/ArmCpu"
-git -C "$armcpu" rev-parse --is-inside-work-tree >/dev/null || fail "$armcpu is not a git checkout"
-[[ "$(git -C "$armcpu" rev-parse --show-toplevel)" == "$(cd "$armcpu" && pwd -P)" ]] || fail "$armcpu is not its own checkout"
-git -C "$armcpu" checkout --quiet -- .
+as_pinned "$armcpu"
 for patch in hamoa-12-cpu.patch surface-gicv4.patch surface-el2-secondary.patch; do
     git -C "$armcpu" apply "$DEVICE/patches/armcpu/$patch"
 done
@@ -307,6 +312,7 @@ PY
 
 say "Build UniXNU.efi and DarwinBoot.efi"
 (cd UniXNU && ./unixnu build package --target RELEASE)
+as_pinned "$UNIXNU_OUT_DIR/tree/drivers/DarwinBoot"
 python3 UniXNU-surface-pro-12in-2nd/tools/patch-darwinboot-el2.py --driver-dir "$UNIXNU_OUT_DIR/tree/drivers/DarwinBoot"
 TARGET=RELEASE \
 UNIXNU_EDK2="$UNIXNU_OUT_DIR/tree/refer/edk2" \

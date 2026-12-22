@@ -776,6 +776,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "2026-12-22: the owner's build of 71d99b6 went through the kernel, the Wi-Fi driver, the addon and the prelink, and stopped at DarwinBoot.c (YogaAppendBootLog defined twice): the checkout still held the changes of an earlier build, and tools/patch-darwinboot-el2.py, whose block had grown by the clock, put its new block in on top. tools/build-local.sh now restores DarwinBoot to the pinned revision first, as it did for ArmCpu (as_pinned). Rehearsed on the pinned source with the previous script's changes in it.",
   "2026-12-22: the owner's build of 3642ed3 stopped at patches/xnu/surface-addon-daemons.patch: the system profile's macos-gpu-bundles.patch had already changed that line (names under Library/ go to /Library). The patch was not needed and is gone; the password service's job is Library/LaunchDaemons/... in the addon. tests/kernel-patches.py applies the whole kernel series to the real source (159 patches, in order).",
   "boot-menu.toml: changed for the Wi-Fi driver of round 41 (see network). Nothing else specific to this area changed.",
   "boot-menu.toml: changed for round 41 (the wait before a frame is shown and the menu bar, see display). Nothing else specific to this area changed.",
