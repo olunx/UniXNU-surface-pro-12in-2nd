@@ -23,7 +23,8 @@ void IODelay(unsigned us) { now += us; hardware(); }
 void IOLog(const char *f, ...) { va_list a; va_start(a, f); size_t n = strlen(lines); vsnprintf(lines + n, sizeof(lines) - n, f, a); va_end(a); }
 bool PE_parse_boot_argn(const char *, void *v, unsigned) { *static_cast<unsigned *>(v) = wanted; return true; }
 extern "C" uint64_t xhci_now_us(void) { return ++now; }
-extern "C" void xhci_delay_us(uint64_t us) { now += us; }
+void cable();
+extern "C" void xhci_delay_us(uint64_t us) { now += us; cable(); }
 std::map<uint64_t, uint32_t> regs;
 unsigned index_;
 constexpr uint64_t gcc = 0x100000;
@@ -51,6 +52,14 @@ extern "C" uint32_t xhci_rd32(uintptr_t a) { return rd(a); }
 extern "C" void xhci_wr32(uintptr_t a, uint32_t v) { wr(a, v); }
 extern "C" uint64_t xhci_rd64(uintptr_t) { return 0; }
 extern "C" void xhci_wr64(uintptr_t, uint64_t) {}
+// The cable: out at `out`, back at `back` (0: left alone); the disk then links on the fast port (`fast`) or comes up on USB 2 again.
+uint64_t out, back; bool fast; unsigned lines_shown, last_left = 999;
+void cable() {
+    if (!out) return;
+    if (now >= back) { if (fast) regs[0x40000410] = 0x1203; else if (!(regs[0x40000400] & 1)) regs[0x40000400] = 0x6e1; }
+    else if (now >= out) regs[0x40000400] = 0x2a0, regs[0x40000410] = 0x2a0;
+}
+void shown(uint32_t left) { ++lines_shown; assert(left <= last_left); last_left = left; }
 unsigned rails;
 static int surface_rail_on(const char *name, unsigned mv) { ++rails; assert(!strcmp(name, "C6A_E0") ? !mv : mv >= 900 && mv <= 1200); return 0; }
 #include "lanes.h"
@@ -91,5 +100,20 @@ int main() {
     const uint64_t t = now; assert(xhci_wait_superspeed(&x, 900) == 0 && now - t >= 900000 && (regs[0x40000400] & 0x210) == 0x210);
     assert((xhci_link_seen[1] & 0x20) && !(xhci_link_seen[1] & 0x81));                              // RxDetect only: no receiver
     regs[0x40000410] = 0x1203; assert(xhci_wait_superspeed(&x, 900) == 2 && (xhci_link_seen[1] & 1));
-    puts("PASS: lane PHY sequence on both ports, both ways round, warm and cold; SuperSpeed wait");
+    // The long wait: the cable out after 3 s and back after 6 s. The fast port links: found at once, with the changes on record.
+    regs[0x40000400] = 0x6e1; regs[0x40000410] = 0x2a0; xhci_wait_second = shown;
+    out = now + 3000000; back = now + 6000000; fast = true;
+    uint64_t t2 = now; assert(xhci_wait_superspeed(&x, 40000) == 2 && now - t2 < 8000000 && lines_shown >= 5);
+    assert(xhci_link_event_count >= 2 && xhci_link_events[0].port == 1 && !(xhci_link_events[0].status & 1));      // USB 2 gone first
+    bool linked = false;
+    for (unsigned n = 0; n < xhci_link_event_count; ++n) linked = linked || (xhci_link_events[n].port == 2 && (xhci_link_events[n].status & 0x3c03) == 0x1003);
+    assert(linked);
+    // The same with a disk that comes back on USB 2 only: it gets one USB 2 reset a second and a half after it is back, the wait
+    // runs its whole length, and the record says the fast port never left RxDetect.
+    regs[0x40000400] = 0x6e1; regs[0x40000410] = 0x2a0; out = now + 3000000; back = now + 6000000; fast = false; last_left = 999;
+    t2 = now; assert(xhci_wait_superspeed(&x, 20000) == 0 && now - t2 >= 20000000);
+    assert((regs[0x40000400] & 0x10) && (xhci_link_seen[1] & 0x20) && !(xhci_link_seen[1] & 0x81));
+    for (unsigned n = 0; n < xhci_link_event_count && n < XHCI_LINK_EVENTS; ++n) assert(xhci_link_events[n].port == 1);
+    out = 0; xhci_wait_second = nullptr;
+    puts("PASS: lane PHY sequence on both ports, both ways round, warm and cold; SuperSpeed wait; the cable taken out and put back");
 }

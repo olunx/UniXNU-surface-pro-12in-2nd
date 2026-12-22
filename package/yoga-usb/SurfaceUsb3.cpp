@@ -110,6 +110,13 @@ extern "C" unsigned surface_usb3_wanted(void)
     return PE_parse_boot_argn("surface-usb3", &value, sizeof(value)) ? value & 3u : 0;
 }
 
+extern "C" unsigned surface_usb3_plug_seconds(void)
+{
+    unsigned value = 0;
+    if (!PE_parse_boot_argn("surface-usb3plug", &value, sizeof(value))) return 0;
+    return value > 120 ? 120 : value;
+}
+
 extern "C" void surface_usb3_describe(unsigned index, const char *when)
 {
     if (!openPort(index)) {

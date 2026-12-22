@@ -31,6 +31,10 @@ void surface_usb3_stop(unsigned) { abort(); }
 unsigned surface_usb3_orientation(unsigned) { abort(); }
 void xhci_stop(struct xhci *) { abort(); }
 uint16_t xhci_link_seen[4];
+struct xhci_link_event xhci_link_events[XHCI_LINK_EVENTS];
+uint32_t xhci_link_event_count;
+void (*xhci_wait_second)(uint32_t);
+unsigned surface_usb3_plug_seconds(void) { return 0; }
 void yoga_cdc_start(void) {}
 uint32_t xhci_portsc(struct xhci *, uint32_t) { abort(); }
 uint32_t yoga_usb_msc_fast_ms;

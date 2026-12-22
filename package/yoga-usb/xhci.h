@@ -94,6 +94,14 @@ uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms);
  * gets halfway; a SuperSpeed port stuck in an error state gets a warm reset. */
 uint32_t xhci_wait_superspeed(struct xhci *x, uint32_t timeout_ms);
 extern uint16_t xhci_link_seen[4];    /* per root port: the link states of the last such wait, one bit each */
+/* The same wait in order: each change of a root port's connection, enabling, link state or speed, with its time. A long wait is for a
+ * person taking the cable out and putting it back; this is its record. Beyond XHCI_LINK_EVENTS changes only the count goes on. */
+#define XHCI_LINK_EVENTS 32
+struct xhci_link_event { uint32_t ms, port, status; };
+extern struct xhci_link_event xhci_link_events[XHCI_LINK_EVENTS];
+extern uint32_t xhci_link_event_count;
+/* Called once a second of such a wait with the seconds left, when set: for a line on the screen. */
+extern void (*xhci_wait_second)(uint32_t left);
 uint32_t xhci_portsc(struct xhci *x, uint32_t port);
 
 /* Enable a slot, build the contexts, and address the device on `port`. */

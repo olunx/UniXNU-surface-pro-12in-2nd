@@ -55,7 +55,7 @@ Whether the hardware does its basic job under macOS at all.
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
 | Internal disk | 512 GB UFS | 🟡 | Read-only test passed (511 GB seen, about 1.97 GB/s). Not used for the system |
-| USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3 never linked ⏸ |
+| USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3 never linked with a device that was already plugged in; a trial with the cable re-plugged is written, not yet run 🧪 |
 | Keyboard cover | Surface keyboard through SAM | ✅ | Typing, boot menu keys |
 | Touchpad | Keyboard cover touchpad | ✅ | Pointer, tap, press, press-and-drag, two-finger scroll; the Trackpad pane appears in System Settings |
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
@@ -86,7 +86,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. No scaling |
 | CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain |
 | Memory above 6 GiB | ❌ | A 14 GiB window was tried and is unreliable |
-| System disk speed | ❌ | About 18 MB/s on USB 2, which is why booting is slow. USB 3 ⏸; moving the system to the internal disk is the plan |
+| System disk speed | ❌ | About 18 MB/s on USB 2, which is why booting is slow. USB 3 under test (menu entry 7); moving the system to the internal disk is the plan either way |
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
 | Touchscreen multi-touch | ⬜ | |
 | Sleep power | ⬜ | After sleep works at all |
@@ -175,7 +175,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | 4 | Way back: screen at its own size, no brightness control |
 | 5 | Under test: Bluetooth in the everyday entry, with sleep |
 | 6 | Way back: no sleep |
-| 7 | One size: as Windows at 200% (looks like 1098×732) |
+| 7 | Under test: USB 3 for the system disk; its cable is taken out and put back when the screen says so (falls back to USB 2) |
 | 8 | One size: as Windows at 175% (looks like 1254×836) |
 | 9 | One size: as Windows at 125% (looks like 1756×1171) |
 

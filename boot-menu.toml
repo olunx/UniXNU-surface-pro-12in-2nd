@@ -8,7 +8,7 @@
 #
 # Round 55 (2026-12-22), at the owner's wish: only the entries in use. The main entry (no key) is what runs every day: desktop,
 # keyboard cover, touchpad, touchscreen, battery, saved data, sleep, and since round 58 the brightness control and a sharp size
-# (1464 points across since round 60). The others are 5G for use, the drivers under test with the audio processor alone, Bluetooth with sleep, two ways back and three
+# (1464 points across since round 60). The others are 5G for use, the drivers under test with the audio processor alone, Bluetooth with sleep, two ways back, the USB 3 trial and two
 # fixed sizes (Windows's scale steps). Twenty-six trial entries are gone from the menu; every switch they set is still in the code and can be tried without a
 # rebuild through --update-loader --args "...":
 #   GPU            surface-gpu-live-at=12 (start a minute in), surface-gpu-opp=2|3|4 (up to 572, 760, 915 MHz), surface-gpu-hang-test=1,
@@ -70,10 +70,15 @@ add = ["surface-cpudone=0"]
 # points and the copy reduces each frame to the real 2196 x 1464 (SurfaceScale.h, scripts/build-yoga-display.py); at 200 percent the
 # panel's own size is used and nothing is reduced. The more points, the more the copy has to reduce: 125 percent is 3512 x 2342 a
 # frame. Any even width above 1098 and up to 2046 works: --update-loader --args "surface-looks=1280" sets it for every entry.
+# Round 64: SuperSpeed for the system disk, with the cable taken out and put back. Every trial so far (boots 10 and 35) had a device
+# that was there before the lanes were; the firmware's own settings found no SuperSpeed device either, and a disk that has come up on
+# USB 2 may not try the fast lanes again until it loses power. Here the lanes are set one way round (the firmware's) and wait 40
+# seconds, with a line a second on the screen; the other way round is the plug turned over. Without a link the disk starts on USB 2 as
+# always. The 200 percent size, which had this key, is entry 4's size and one of the sizes offered while the system runs.
 [[variant]]
-id = "scale200"
-title = "7  Size as Windows at 200% (looks like 1098 x 732)"
-add = ["surface-looks=0"]
+id = "usb3plug"
+title = "7  Under test: USB 3 for the system disk (take its cable out and put it back when the screen says so)"
+add = ["surface-usb3=1", "surface-usb3plug=40"]
 
 [[variant]]
 id = "scale175"

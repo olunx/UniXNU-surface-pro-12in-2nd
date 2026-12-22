@@ -371,25 +371,53 @@ static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t co
 /* Bit n: link state n was seen on that root port during the last wait (5 RxDetect: no receiver found; 7 Polling: one found, training;
  * 10 compliance: training gave up; 0 U0: link). Tells a cable without the fast wires from lanes that do not train. */
 uint16_t xhci_link_seen[4];
+struct xhci_link_event xhci_link_events[XHCI_LINK_EVENTS];
+uint32_t xhci_link_event_count;
+void (*xhci_wait_second)(uint32_t left);
+
+/* What of a port's status tells a change: connected, enabled, link state, speed. */
+#define P_TELLS (P_CCS | P_PED | (15u << 5) | (15u << 10))
+#define NEVER (~(uint64_t)0)
 
 uint32_t xhci_wait_superspeed(struct xhci *x, uint32_t timeout_ms)
 {
     for (uint32_t n = 0; n < 4; n++) xhci_link_seen[n] = 0;
+    xhci_link_event_count = 0;
     const uint64_t start = xhci_now_us(), length = (uint64_t)timeout_ms * 1000;
     struct xhci_event event;
     int nudged = 0;
+    uint32_t last[4] = {0, 0, 0, 0}, second = 0;
+    /* A device that arrives during the wait and comes up on USB 2 gets its USB 2 reset a second and a half later. */
+    uint64_t reset_at[4] = {NEVER, NEVER, NEVER, NEVER};
     for (uint32_t n = 1; n <= x->max_ports; n++) {
         if (!(xhci_portsc(x, n) & P_PP)) portsc_write(x, n, P_PP);
+        if (n <= 4) last[n - 1] = xhci_portsc(x, n) & P_TELLS;
     }
     for (;;) {
         while (xhci_poll(x, &event)) defer(x, &event);
         const uint64_t passed = xhci_now_us() - start;
         for (uint32_t n = 1; n <= x->max_ports; n++) {
             const uint32_t status = xhci_portsc(x, n);
-            if (n <= 4) xhci_link_seen[n - 1] |= (uint16_t)(1u << ((status >> 5) & 15));
+            if (n <= 4) {
+                xhci_link_seen[n - 1] |= (uint16_t)(1u << ((status >> 5) & 15));
+                if ((status & P_TELLS) != last[n - 1]) {
+                    if (xhci_link_event_count < XHCI_LINK_EVENTS) {
+                        struct xhci_link_event *e = &xhci_link_events[xhci_link_event_count];
+                        e->ms = (uint32_t)(passed / 1000), e->port = n, e->status = status;
+                    }
+                    xhci_link_event_count++;
+                    if ((status & P_CCS) && !(last[n - 1] & P_CCS)) reset_at[n - 1] = passed + 1500000;
+                    if (!(status & P_CCS)) reset_at[n - 1] = NEVER;
+                    last[n - 1] = status & P_TELLS;
+                }
+            }
             if (((status >> 10) & 15) >= 4 && (status & P_CCS) && (status & P_PED)) return n;
         }
         if (passed >= length) return 0;
+        if (xhci_wait_second && passed / 1000000 >= second) {
+            second = (uint32_t)(passed / 1000000) + 1;
+            xhci_wait_second((uint32_t)((length - passed) / 1000000));
+        }
         if (!nudged && passed >= length / 3) {
             nudged = 1;
             for (uint32_t n = 1; n <= x->max_ports; n++) {
@@ -397,6 +425,12 @@ uint32_t xhci_wait_superspeed(struct xhci *x, uint32_t timeout_ms)
                 if ((status & P_CCS) && speed && speed < 4) reset_port(x, n, P_PR, P_PRC);
                 else if (link == 6 || link == 10) portsc_write(x, n, P_WPR);     /* SS.Inactive, compliance mode */
             }
+        }
+        for (uint32_t n = 1; n <= x->max_ports && n <= 4; n++) {
+            if (passed < reset_at[n - 1]) continue;
+            reset_at[n - 1] = NEVER;
+            const uint32_t status = xhci_portsc(x, n), speed = (status >> 10) & 15;
+            if ((status & P_CCS) && speed && speed < 4) reset_port(x, n, P_PR, P_PRC);
         }
         xhci_delay_us(1000);
     }

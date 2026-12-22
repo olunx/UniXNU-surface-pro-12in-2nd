@@ -143,6 +143,13 @@ extern "C" uint64_t xhci_now_us(void)
     return (ticks / 96) * 5 + (ticks % 96) * 5 / 96;
 }
 
+// A line a second on the screen while the lanes wait for the disk's cable to be taken out and put back (surface-usb3plug).
+static void surfacePlugLine(uint32_t left)
+{
+    if (left > 8) printf("Surface USB3: TAKE THE DISK'S CABLE OUT, COUNT TO TWO, PUT IT BACK. NOTHING AFTER 10 S: AGAIN, THE PLUG TURNED OVER. %u s\n", left);
+    else printf("Surface USB3: PUT THE CABLE IN NOW AND LEAVE IT. %u s\n", left);
+}
+
 bool yogaUsbStart(const char **reason)
 {
     if (storageReady) return true;
@@ -248,7 +255,10 @@ bool yogaUsbStart(const char **reason)
     bool fast = false;
     if ((surface_usb3_wanted() & 1u) && diskController < kXhciCount) {
         const unsigned first = surface_usb3_orientation(diskController);
-        for (unsigned attempt = 0; attempt < 2 && !fast; ++attempt) {
+        // surface-usb3plug: one way round only, and long enough for the cable to be taken out and put back; the other way round
+        // is the plug turned over.
+        const unsigned plug = surface_usb3_plug_seconds();
+        for (unsigned attempt = 0; attempt < (plug ? 1u : 2u) && !fast; ++attempt) {
             const unsigned reversed = first ^ attempt;
             struct xhci quiet = {};
             quiet.base = registers->getVirtualAddress();
@@ -257,9 +267,18 @@ bool yogaUsbStart(const char **reason)
             const int step = surface_usb3_start(diskController, reversed);
             printf("Surface USB3: disk port, orientation %u: %s (%d)\n", reversed, step ? "PHY not ready" : "PHY ready", step);
             if (step) continue;
-            yoga_usb_msc_fast_ms = 2500;
+            yoga_usb_msc_fast_ms = plug ? plug * 1000 : 2500;
+            xhci_wait_second = plug ? surfacePlugLine : nullptr;
             fast = !yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
             yoga_usb_msc_fast_ms = 0;
+            xhci_wait_second = nullptr;
+            if (plug) {
+                // Times and what each root port showed (port 1 USB 2, port 2 SuperSpeed): connected, enabled, link state, speed.
+                printf("Surface USB3: %u changes in the wait:", xhci_link_event_count);
+                for (unsigned n = 0; n < xhci_link_event_count && n < XHCI_LINK_EVENTS; ++n)
+                    printf(" %ums p%u=%x", xhci_link_events[n].ms, xhci_link_events[n].port, xhci_link_events[n].status & 0x3fe3);
+                printf("\n");
+            }
             surface_usb3_describe(diskController, fast ? "disk started" : "no link");
             if (!fast) printf("Surface USB3: disk start: xHCI step %u, storage step %u, portsc=0x%x 0x%x, link states seen %x %x\n", storage.controller.stats.init_step,
                               storage.step, xhci_portsc(&storage.controller, 1), xhci_portsc(&storage.controller, 2), xhci_link_seen[0], xhci_link_seen[1]);
