@@ -55,7 +55,7 @@ Whether the hardware does its basic job under macOS at all.
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
 | Internal disk | 512 GB UFS | 🟡 | Read-only test passed (511 GB seen, about 1.97 GB/s). Not used for the system |
-| USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3 never linked: not with a device that was already plugged in, and not with the disk re-plugged while the lanes were up, either way round (build `65d089c`): the fast port never sees a device |
+| USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3 never linked in any trial up to build `65d089c`, and every one of them was made with a cable that carries USB 2 only (found on a Mac: the same disk with it runs at 480 Mb/s), so they say nothing. The trial with a 10 Gb/s cable is still to be made 🧪 |
 | Keyboard cover | Surface keyboard through SAM | ✅ | Typing, boot menu keys |
 | Touchpad | Keyboard cover touchpad | ✅ | Pointer, tap, press, press-and-drag, two-finger scroll; the Trackpad pane appears in System Settings |
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
@@ -175,7 +175,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | 4 | Way back: screen at its own size, no brightness control |
 | 5 | Way back: no Bluetooth |
 | 6 | Way back: no sleep |
-| 7 | Under test: USB 3 for the system disk; its cable is taken out and put back when the screen says so, once for each way round (falls back to USB 2) |
+| 7 | Under test: USB 3 for the system disk, with a 10 Gb/s cable: first with the cable left alone, then taken out and put back when the screen says so (falls back to USB 2) |
 | 8 | One size: as Windows at 175% (looks like 1254×836) |
 | 9 | One size: as Windows at 125% (looks like 1756×1171) |
 

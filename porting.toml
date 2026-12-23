@@ -300,6 +300,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Owner's Mac, 2026-12-23: the system disk on the cable used in every boot so far shows 'UsbLinkSpeed = 480000000, Device Speed = 2' (ioreg -p IOUSB), next to a hub at 10000000000 on the same Mac: the cable carries USB 2 only. So no trial of the fast lanes on the device (boots up to 45: firmware's settings, this port's, both ways round, re-plugged) said anything about them: the fast port had nothing to see. Round 71 (written and checked on a host, not built or run): with surface-usb3plug both ways round are tried first for four seconds with the cable left alone ('TRYING THE FAST LANES. LEAVE THE CABLE IN'), then with the cable taken out and put back as before; 'linked in try N' says which. Every start now prints the disk's speed code and both ports' status: with a cable that carries the fast lanes the plain start (no surface-usb3) may find the disk on the fast port by itself on the firmware's settings, since xhci_wait_port takes a SuperSpeed port that is up; that path has never run on this machine.",
   "Round 70: package/yoga-usb/SurfaceUsb3Tables.h is marked GPL-2.0-only, the licence of Linux's phy-qcom-qmp-combo.c its numbers come from (it said MIT); tools/gen-surface-usb3-tables.py writes that line. No number changed.",
   "Device, build 65d089c, boots 44 and 45 (2026-12-23, owner and log). Boot 45, entry usb3plug with two halves: the lanes set the firmware's way round (typec 3030303) and the other (2020202), the disk's cable taken out and put back in each ('5 changes in the wait: 2ms p1=6e1 1555ms p1=e03 6183ms p1=2a0 12412ms p1=6e1 13964ms p1=e03' and '6ms p1=6e1 1559ms p1=e03 6062ms p1=2a0 15011ms p1=6e1 16564ms p1=e03'). Both times the disk came back on USB 2 and the fast port stayed at 2a0 (RxDetect), 'link states seen a1 20'. A fresh attach with the PHY up does not help either way round: the fast port sees no receiver at all. Whether the cable carries the fast lanes is still not known (the owner looked in this machine's System Information, which shows no USB tree; the check meant is on the Mac).",
   "package/yoga-usb/SurfaceAudio.cpp: changed in round 68 (see audio). Nothing else specific to this area changed.",
@@ -404,6 +405,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed in round 71 (see storage). Nothing else specific to this area changed.",
   "Round 70: package/yoga-usb/SurfaceGpuX2Tables.h is marked GPL-2.0-only, the licence of Linux's a8xx_catalog.c its numbers come from (it said MIT); tools/gen-surface-gpu-x2-tables.py writes that line. No number changed.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed in rounds 64 and 65 (USB 3 trial with the cable re-plugged, Bluetooth by default, the GPU carveout left out; see storage, network and memory). Nothing else specific to this area changed.",
   "Round 62 (2026-12-23): surface-gpu-opp defaults to 3, the clock moving between 410 and 760 MHz by load, as entry gpufast ran it in boot 11 of 2026-12-22 (the owner then: no broken picture, the case warm). surface-gpu-opp=1 is the 410 MHz of every boot until now. The owner asked for the optimisations to become defaults. Not built, not on the device as a default.",
@@ -789,6 +791,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: changed in round 71 (see storage). Nothing else specific to this area changed.",
   "Device, build adfba6d, boots 38 to 40 (2026-12-23, owner and log). Boot 38: sleep entry is 0.3 s in the kernel (30 s before round 61), see display. Boot 39 (main entry with Bluetooth): two sleeps by the menu, woken by the power key after 30 s and 7 s; no core refused to go off.",
   "Device, boot 36, build 988b144 (2026-12-23). (1) Round 58's wake works: 'Waking Up', 'back, by the cover; telling macOS a person is here', 'full wake request (reason 1) 35 ms', 'woken by cover'; the owner: resuming is normal. (2) New: going to sleep takes half a minute. Cover: asked at 364.85 s, 'PM response took 28025 ms (110, powerd)', 'Enter Sleep' at 397.9 s. Apple menu, twice: 'going to sleep', no sleep, and exactly 30.0 s later 'did not get to sleep, stopped by nothing'; the owner saw the screen dim and not go dark (the brightness driver answers a request for dark with its least). In boot 35, without the brightness service, the same took 5 s. What is new at that moment: WindowServer sends a swap that changes nothing beside its request to go dark, and the display driver refused it ('rejected swap reason=2', 'verify_swap failed for swap id', once per sleep). Round 61: that swap is accepted and paints nothing (scripts/build-yoga-display.py). Whether this is what the power daemon waited for is to be seen on the device.",
   "Device, boot 35, build 81d2cbc (2026-12-22), confirms round 58's reading: after the cover and after the power key the log has 'Waking Up', then 'full wake request (reason 1) 2766 ms' and '1685 ms', and only then this driver's 'woken by cover' / 'woken by power key' and the touchpad's 'after wake N: all fingers: enabled (mode 3 then 3': the handler ran at the owner's press, and the pad had not fallen back to a mouse. Rounds 58 and after have not run on the device.",
@@ -922,6 +925,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "boot-menu.toml: changed in round 71 (see storage). Nothing else specific to this area changed.",
   "boot-menu.toml: changed in round 70 (see audio). Nothing else specific to this area changed.",
   "tools/build-wifi-log.py: changed in round 69 (see network). Nothing else specific to this area changed.",
   "boot-menu.toml: changed in rounds 64 and 65 (USB 3 trial with the cable re-plugged, Bluetooth by default, the GPU carveout left out; see storage, network and memory). Nothing else specific to this area changed.",

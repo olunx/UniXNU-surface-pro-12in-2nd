@@ -145,12 +145,14 @@ extern "C" uint64_t xhci_now_us(void)
 
 // A line a second on the screen while the lanes wait for the disk's cable to be taken out and put back (surface-usb3plug). Since
 // round 67 the wait has two halves, the lanes set one way round in each, so the plug goes back the same way both times.
-static unsigned gSurfacePlugHalf;
+static unsigned gSurfacePlugHalf, gSurfaceLinkedTry;
 static void surfacePlugLine(uint32_t left)
 {
     if (left > 5) printf("Surface USB3: (%u OF 2) TAKE THE DISK'S CABLE OUT, COUNT TO TWO, PUT IT BACK THE SAME WAY ROUND. %u s\n", gSurfacePlugHalf, left);
     else printf("Surface USB3: (%u OF 2) PUT THE CABLE IN NOW AND LEAVE IT. %u s\n", gSurfacePlugHalf, left);
 }
+// Round 71: before that, each way round is tried for four seconds with the cable left alone.
+static void surfaceLeaveLine(uint32_t left) { printf("Surface USB3: TRYING THE FAST LANES. LEAVE THE CABLE IN. %u s\n", left); }
 
 bool yogaUsbStart(const char **reason)
 {
@@ -260,20 +262,27 @@ bool yogaUsbStart(const char **reason)
         // surface-usb3plug: each way round gets half of the seconds, long enough for the cable to be taken out and put back once.
         // (Boot 43 of 2026-12-23 had one way round only and the plug was not turned over: the disk came back on USB 2 and the
         // fast port never left RxDetect, which says nothing about the other way round.)
+        // Round 71: the cable of every trial until boot 45 carried USB 2 only (on the owner's Mac the same disk with it runs at
+        // 480 Mb/s), so none of them said anything about these lanes. With surface-usb3plug both ways round are now tried first
+        // with the cable left alone, four seconds each, and only then with the cable taken out and put back: one boot tells whether
+        // a link comes by itself, only after a fresh attach, or not at all.
         const unsigned plug = surface_usb3_plug_seconds();
-        for (unsigned attempt = 0; attempt < 2 && !fast; ++attempt) {
-            gSurfacePlugHalf = attempt + 1;
-            const unsigned reversed = first ^ attempt;
+        for (unsigned attempt = 0; attempt < (plug ? 4u : 2u) && !fast; ++attempt) {
+            const bool asked = attempt >= 2;            // the owner is asked to take the cable out and put it back
+            gSurfacePlugHalf = asked ? attempt - 1 : 0;
+            const unsigned reversed = first ^ (attempt & 1u);
             struct xhci quiet = {};
             quiet.base = registers->getVirtualAddress();
             quiet.op = quiet.base + (xhci_rd32(quiet.base) & 0xff);
             xhci_stop(&quiet);
             const int step = surface_usb3_start(diskController, reversed);
-            printf("Surface USB3: disk port, orientation %u: %s (%d)\n", reversed, step ? "PHY not ready" : "PHY ready", step);
+            printf("Surface USB3: disk port, try %u (%s), orientation %u: %s (%d)\n", attempt + 1, asked ? "cable out and in" : "cable left alone", reversed,
+                   step ? "PHY not ready" : "PHY ready", step);
             if (step) continue;
-            yoga_usb_msc_fast_ms = plug ? plug * 500 : 2500;
-            xhci_wait_second = plug ? surfacePlugLine : nullptr;
+            yoga_usb_msc_fast_ms = asked ? plug * 500 : plug ? 4000 : 2500;
+            xhci_wait_second = asked ? surfacePlugLine : plug ? surfaceLeaveLine : nullptr;
             fast = !yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
+            if (fast) gSurfaceLinkedTry = attempt + 1;
             yoga_usb_msc_fast_ms = 0;
             xhci_wait_second = nullptr;
             if (plug) {
@@ -289,12 +298,17 @@ bool yogaUsbStart(const char **reason)
         }
         if (!fast) surface_usb3_stop(diskController);
         printf("Surface USB3: the system disk runs at %s speed\n", fast ? "SuperSpeed" : "USB 2");
+        if (fast) printf("Surface USB3: linked in try %u\n", gSurfaceLinkedTry);
     }
     if (!fast && yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes)) {
         printf("Yoga USB: xHCI init step %u, storage step %u\n", storage.controller.stats.init_step, storage.step);
         *reason = "Yoga right xHCI or USB mass storage initialization failed";
         return false;
     }
+    // Round 71: which speed the disk has, whichever way it was started. With a cable that carries the fast lanes the plain start may
+    // find the disk on the fast port by itself, on the firmware's settings (xhci_wait_port takes a SuperSpeed port that is up).
+    printf("Surface USB3: the system disk's speed code is %u (3: USB 2, 4: 5 Gb/s, 5: 10 Gb/s), ports 0x%x 0x%x\n", storage.device.speed,
+           xhci_portsc(&storage.controller, 1), xhci_portsc(&storage.controller, 2));
     if (endSector > storage.sectors) {
         *reason = "Yoga USB root extent exceeds the attached disk";
         return false;
