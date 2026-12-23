@@ -4,6 +4,7 @@
 // on a register ends that thread, not the system. Where things are: the ACPI tables of this machine (SSH on UR23, ITCH on I2C9) and
 // Linux's glymur.dtsi and gcc-glymur.c.
 #include "SurfaceInput.h"
+#include "SurfaceCoverSleep.h"
 #include "SurfaceFirmware.h"
 #include "SurfaceSwitch.h"
 #include "surface_geni.h"
@@ -22,6 +23,10 @@
 #include <pexpert/pexpert.h>
 
 extern "C" {
+uint32_t surface_sleep_phase(void);                         // SurfaceSleep.cpp: 0 awake, 1 a sleep is announced, 2 back in the dark
+uint32_t surface_sleep_count(void);
+void surface_sleep_held(int held);
+void surface_sleep_person(void);
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
 }
@@ -148,7 +153,9 @@ volatile int gCoverState, gTouchState, gBluetoothState;                      // 
 // ---- The keyboard cover -----------------------------------------------------------------------------------------------------------
 
 struct Cover {
-    Registers gcc, uart;
+    Registers gcc, uart, pins;
+    surfaceCover::Watch sleep;                              // what the controller was told about the display (SurfaceCoverSleep.h)
+    uint32_t told[2], refused;                              // display off, on; notices that were not taken
     geni_uart line;
     sam controller;
     IOLock *lock;
@@ -190,6 +197,11 @@ void *coverAttach(void *, uint32_t instance, uint32_t vendor, uint32_t product, 
 void coverInput(void *, void *client, const uint8_t *bytes, uint32_t length)
 {
     static uint32_t told;
+    if (surface_sleep_phase() == 2 && !gCover->sleep.person) {     // in the dark after a sleep: a person is at the keys or the pad
+        gCover->sleep.person = true;
+        surface_sleep_person();
+        IOLog("Surface cover: a report in the dark after a sleep: a person is here\n");
+    }
     const bool pad = surface_trackpad_is(client);
     if (pad) surface_trackpad_input(bytes, length, microseconds());
     else surface_trackpad_key(microseconds());
@@ -215,7 +227,7 @@ int coverStart()
     if (!gCover) return -2;
     gCover->lock = IOLockAlloc();
     if (!gCover->lock) return -2;
-    Registers pins;
+    Registers &pins = gCover->pins;
     if (!pins.open(kPins, 0x5c000)) return -3;
     for (unsigned n = 88; n < 90; ++n) IOLog("Surface cover: pin %u: config=%x level=%x (flow control, left as found)\n", n, pins.read(n * 0x1000u), pins.read(n * 0x1000u + 4));
     if (!pinFunction("cover", pins, 90, 1, 0) || !pinFunction("cover", pins, 91, 1, 0)) return -3;
@@ -246,6 +258,27 @@ int coverStart()
     return -6;
 }
 
+// Over a sleep (round 82, SurfaceCoverSleep.h): the controller is told that the display is off, which puts the keys' light out where
+// the controller does that and makes its wake line say when a key or the pad is touched, and that it is on again.
+// surface-cover-sleep=0: it is told nothing, as before.
+void coverOverSleep()
+{
+    static int wanted = -1;
+    if (wanted < 0) { unsigned v = 1; PE_parse_boot_argn("surface-cover-sleep", &v, sizeof(v)); wanted = v != 0; }
+    if (!wanted) return;
+    Cover &c = *gCover;
+    const bool line = c.pins.read(71 * 0x1000u + 4) & 1;
+    const surfaceCover::Step step = surfaceCover::step(c.sleep, surface_sleep_phase(), surface_sleep_count(), line, microseconds() / 1000);
+    if (step == surfaceCover::Leave) return;
+    const bool on = step == surfaceCover::On;
+    const int r = sam_display(&c.controller, on);
+    if (r) { ++c.refused; c.sleep.again = microseconds() / 1000 + 1000; }      // not taken: once more in a second
+    else c.sleep.held = !on;
+    surface_sleep_held(c.sleep.held);
+    if (++c.told[on] <= 6 || r) IOLog("Surface cover: display %s told for a sleep: %d (phase %u, wake line %u, %u times, not taken %u)\n", on ? "on" : "off", r, surface_sleep_phase(),
+                                        unsigned(line), c.told[on], c.refused);
+}
+
 void coverThread(void *, wait_result_t)
 {
     const int failed = coverStart();
@@ -269,6 +302,7 @@ void coverThread(void *, wait_result_t)
         }
         IOLockUnlock(gCover->lock);
         const bool busy = surface_trackpad_tick(microseconds());
+        coverOverSleep();
         if (next.client) (void)sam_set_report(&gCover->controller, next.client, 2, next.bytes, next.length);
         else pause(busy ? 500 : us);
     }

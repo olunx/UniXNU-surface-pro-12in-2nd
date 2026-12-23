@@ -69,7 +69,7 @@ unsigned sleepFor(unsigned most)
     for (; s < most; ++s) { const uint64_t t = now; kBoard.tick(); assert(now - t < 19200000); if (kBoard.should_wake(1023)) break; now = t + 19200000; }
     const uint64_t slept = surface_slept_ticks;
     kBoard.restore();
-    assert(lit() == (gLast != Nothing) && gDark && now - began - (surface_slept_ticks - slept) < 2000);   // lit at once only for a person
+    assert(lit() == (gLast != Nothing && gLast != Keys) && gDark && now - began - (surface_slept_ticks - slept) < 2000);   // lit at once only for a person
     return s;
 }
 int main()
@@ -88,7 +88,9 @@ int main()
     auto after = [&](std::vector<std::pair<unsigned, std::function<void()>>> what) { at = now; world = [what, &at] { for (auto &w : what) if (now - at >= w.first * second / 10) w.second(); }; };
     assert(!surface_sleep_waking());
     readings = 7; reading[0] = 30000; reading[1] = 38000;
+    assert(lit() && surface_sleep_phase() == 0);
     sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+    assert(!lit() && surface_sleep_phase() == 1);                                                       // round 82: dark as soon as the sleep is announced
     assert(told == "AWM" && strstr(lines, "drivers told of the sleep: sound 0 ms, Wi-Fi 0 ms, 5G 0 ms") && !surface_sleep_waking());   // sound first, the modem last
     surface_sleep_report(); assert(!strstr(lines, "not asleep"));                                       // just announced: nothing to say
     now += 12 * second; armcpu_halt_calls = armcpu_halt_calls + 2; armcpu_quiesce_calls = armcpu_quiesce_calls + 1;
@@ -131,10 +133,32 @@ int main()
     after({}); assert(sleepFor(20) == 20);                                                              // the pin was busy all along: not a touch
     pin(43, true); pin(2, false); after({{11, [] { pin(43, false); }}}); assert(sleepFor(20) == 20);    // the closed cover presses on the screen
     pin(43, true); pin(2, true); world = [] {};
+    // Round 82: the Surface controller's wake line (pin 71). It counts only while the cover's driver says the events are held back.
+    assert(surface_sleep_phase() == 2 && surface_sleep_count() == gSleeps);
+    after({{15, [] { pin(71, true); }}}); assert(sleepFor(5) == 5 && gLast == Nothing); pin(71, false); // not held back: the line means nothing
+    regs[0x0f100000 + 71 * 0x1000] = 0x200; surface_sleep_held(1);                                     // the pin is an output here: not what was expected, left alone
+    after({{15, [] { pin(71, true); }}}); assert(sleepFor(4) == 4 && gLast == Nothing); pin(71, false);
+    regs[0x0f100000 + 71 * 0x1000] = 0x3; surface_sleep_held(1);                                       // an input with a pull: taken
+    { const uint32_t before = surface_sleep_count();
+      after({{15, [] { pin(71, true); }}}); assert(sleepFor(60) == 1 && gLast == Keys && !lit() && surface_sleep_count() == before + 1); }   // it ends the sleep, in the dark
+    world = [] {}; claims.clear(); active = 0;
+    steps(40); assert(!active && !lit() && claims.empty());                                             // the battery's event: nobody is told, the panel stays dark
+    surface_sleep_person(); steps(1);                                                                   // a key: a person, told like the power key
+    assert(active == 1 && lit() && claims.size() == 1 && claims[0] == "keyboard cover");
+    after({}); assert(sleepFor(4) == 4 && gLast == Nothing && !lit());                                  // high since before the wait: that event is not new
+    pin(71, false); after({{5, [] { pin(71, true); }}, {8, [] { pin(71, false); }}, {25, [] { pin(71, true); }}}); assert(sleepFor(9) == 0 && gLast == Keys);
+    steps(20); assert(active == 1);                                                                     // the person of the sleep before does not count for this one
+    pin(71, false); pin(2, false); after({{15, [] { pin(71, true); }}}); assert(sleepFor(4) == 4 && gLast == Nothing);   // not through a closed cover
+    pin(2, true); pin(71, false); surface_sleep_held(0); world = [] {}; claims.clear(); active = 0;
+    gLast = Keys; sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.empty());   // claimed only when a person's report has come
+    gLast = Nothing;
     sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.empty());
     gLast = Key; sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.size() == 1 && claims[0] == "power key");
     sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); assert(active == 1 && strstr(lines, "woken by power key"));
     sleepNow("cover"); assert(!asleepCalls); now += 6 * second; sleepNow("cover"); assert(asleepCalls == 1);                                // not right after waking
+    // A sleep called off: the light that went out at the announcement is on again.
+    assert(lit()); sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); assert(!lit());
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit() && surface_sleep_phase() == 0 && strstr(lines, "the controller's line: events held back 0"));
 
     // A supply: on, voltage, full strength, in that order, in the second set, and the set given back.
     auto put16 = [](uint32_t o, uint16_t v) { uint32_t &w = regs[0x81c60000 + (o & ~3u)]; w = o & 2 ? (w & 0xffff) | uint32_t(v) << 16 : (w & 0xffff0000) | v; };
@@ -148,5 +172,5 @@ int main()
 
     regs[box] = 0x4d41494c; regs[box + 4] = 1; regs[box + 52] = 0x100; regs[box + 56] = 0x200; claims.clear();
     assert(surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && claims.size() == 2);
-    puts("PASS: sleep: cover, touch, power key, light, time; the drivers told, the battery before and after; supplies and mailbox");
+    puts("PASS: sleep: cover, touch, power key, the controller's line and a person at the keys, light (out when announced), time; the drivers told, the battery before and after; supplies and mailbox");
 }

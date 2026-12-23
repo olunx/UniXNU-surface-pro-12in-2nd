@@ -3,7 +3,14 @@
  *     sysctl kern.surface_brightness
  *     sudo sysctl kern.surface_brightness=40
  * It reads -1, and a change is refused (ENXIO), in a boot whose entry does not let the brightness be set or where the output was not
- * found as expected. Built with the BSD side's flags, as surface_cell_ctl.c is. */
+ * found as expected. Built with the BSD side's flags, as surface_cell_ctl.c is.
+ *
+ * Round 82, for the display driver (scripts/build-yoga-display.py): how many pixels across macOS draws at, as the menu bar tool knows
+ * it after a size was chosen there (any user may write it; the display driver takes it at the next frame if it is one of its sizes):
+ *     sysctl kern.surface_display_draws=3512
+ * After a sleep macOS can change the size it draws at without naming it to the driver: on waking it names the first size, which the
+ * driver does not follow (round 77), and a later choice of that first size is then no news to macOS's display side, so no naming
+ * comes. Boot 61 of 2026-12-23: 100% in use, a sleep, 125% chosen, and the panel showed the upper left of the larger picture. */
 #include <sys/param.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
@@ -11,6 +18,25 @@
 
 extern int surface_backlight_get(void);
 extern int surface_backlight_ask(int percent);
+volatile uint32_t surface_display_asked;                   /* pixels across; taken and cleared by the display driver */
+static uint32_t surface_display_last;
+
+static int
+surface_display_draws SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = (int)surface_display_last;
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value < 640 || value > 8192) {
+		return EINVAL;
+	}
+	surface_display_last = (uint32_t)value;
+	surface_display_asked = (uint32_t)value;
+	return 0;
+}
 
 static int
 surface_brightness SYSCTL_HANDLER_ARGS
@@ -27,4 +53,5 @@ surface_brightness SYSCTL_HANDLER_ARGS
 	return surface_backlight_ask(value) ? ENXIO : 0;
 }
 
+SYSCTL_PROC(_kern, OID_AUTO, surface_display_draws, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_display_draws, "I", "Pixels across that macOS draws at, as the menu bar tool knows it");
 SYSCTL_PROC(_kern, OID_AUTO, surface_brightness, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_brightness, "I", "Panel brightness, 0 to 100");

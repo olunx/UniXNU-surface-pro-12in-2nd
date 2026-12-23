@@ -43,9 +43,11 @@ void *IOMallocData(size_t n) { return malloc(n); }
 void IOFree(void *p, size_t) { free(p); }
 void IOFreeData(void *p, size_t) { free(p); }
 static unsigned loudest;                                    // surface-audio-max, 0: not given
+static unsigned lingerSeconds;                              // surface-audio-linger; 0 here unless a case sets it: down at once
 bool PE_parse_boot_argn(const char *n, void *v, int)
 {
     if (!strcmp(n, "surface-audio-max") && loudest) { *static_cast<unsigned *>(v) = loudest; return true; }
+    if (!strcmp(n, "surface-audio-linger")) { *static_cast<unsigned *>(v) = lingerSeconds; return true; }
     if (strcmp(n, "surface-audio")) return false;
     *static_cast<unsigned *>(v) = level;
     return true;
@@ -247,6 +249,7 @@ extern "C" void surface_audio_sleep(int sleeping);
 extern "C" int surface_sound_ceiling(int percent);
 extern "C" int surface_tone_ask(int percent);
 
+static bool noTone;
 static bool sleepTest;                                      // the system sleeps in the middle of the first sound and comes back
 static size_t playedAsleep[2];
 static void audioServer()
@@ -265,10 +268,10 @@ static void audioServer()
     if (turn == 1) {
         assert(sheng_audio_memory(ShengAudioMemoryControl)->getBytesNoCopy() == c && sheng_audio_memory(ShengAudioMemoryOutput) && sheng_audio_memory(ShengAudioMemoryInput) && !sheng_audio_memory(3));
         assert(gSound->control->retains == 1 && c->magic == SHENG_AUDIO_MAGIC && c->version == SHENG_AUDIO_VERSION && c->rate == 48000 && c->ring_frames == 65536 && c->period_frames == 480);
-        assert(c->lead_frames == 14400 && c->zero_period_frames == 65536 && c->ticks_per_frame_q32 == (1000000000ull << 32) / 48000 && c->out_anchor_host && !c->state);
+        assert(c->lead_frames == 1440 && c->zero_period_frames == 65536 && c->ticks_per_frame_q32 == (1000000000ull << 32) / 48000 && c->out_anchor_host && !c->state);
         assert(sheng_audio_request(9) == -1 && !sheng_audio_request(ShengAudioStartInput) && !sheng_audio_request(ShengAudioStopInput) && !gSound->want);
     }
-    if (turn == 2100 && !sleepTest) {                       // between the two sounds: the tone once more, twice as loud as at the start; and not at a level out of range
+    if (turn == 2100 && !sleepTest && !noTone) {                       // between the two sounds: the tone once more, twice as loud as at the start; and not at a level out of range
         assert(surface_tone_ask(0) == -1 && surface_tone_ask(31) == -1 && surface_tone_ask(20) == 0);
         toneBuffers = 0; tonePeak = 0;
     }
@@ -276,7 +279,7 @@ static void audioServer()
     const bool playing = (turn >= 5 && turn < 1505) || (turn >= 2600 && turn < 3100);
     if (turn == 5 || turn == 2600) { assert(!sheng_audio_request(ShengAudioStartOutput)); serverWritten = 0; }
     if (turn == 1505 || turn == 3100) assert(!sheng_audio_request(ShengAudioStopOutput));
-    if (!playing) return;
+    if (!playing || !gSound->running) return;               // the audio server's start returns when sound runs (round 82), and it writes from then on
     const uint64_t at = surfaceSound::framesAt(now, c->out_anchor_host, c->ticks_per_frame_q32) + c->lead_frames, to = at + 512;
     uint64_t t = serverWritten > at ? serverWritten : at;
     if (!serverWritten) firstWritten[turn >= 2600] = t;
@@ -473,7 +476,7 @@ int main()
     // and stops are followed. What the processor gets: four periods of silence, then every period of the timeline in order, each
     // frame once, from the first the plug-in wrote to the last, in the eight buffers in turn; then the graph is taken down.
     loudest = 100;
-    assert(run(8) == 1 && said("buffer 12 taken after") && said("sound: device for macOS published (service state 1): ring of 65536 frames, 300 ms ahead, period 480 frames, 20833 ticks a frame, loudest 100% of full scale"));
+    assert(run(8) == 1 && said("buffer 12 taken after") && said("sound: device for macOS published (service state 1): ring of 65536 frames, 30 ms ahead, period 480 frames, 20833 ticks a frame, loudest 100% of full scale"));
     assert(classesRegistered == 1 && gSound && !gSound->running && !gSound->failures && gSound->starts == 2 && !gSound->refused && !gSound->leftOut && !gSound->busy && gSound->requests == 7);
     assert(said("sound: amplifier 1 output on: -1") && said("sound: start 1: playing after") && said("sound: stop 1: ") && said("sound: start 2: playing after") && said("sound: stop 2: "));
     assert(said("sound: device opened: answer 2001005, status 0") && said("sound: buffer forgotten: answer 2001005, status 0") && !said("streams off"));   // the path stays up
@@ -486,7 +489,7 @@ int main()
             const size_t begin = at;
             for (; at < begin + 4 * 480; ++at) assert(!played[2 * at] && !played[2 * at + 1]);
             while (at < played.size() / 2 && !played[2 * at]) ++at;                       // the lead: nothing was written for these times
-            assert(at > begin + 4 * 480 && at < played.size() / 2);
+            assert(at >= begin + 4 * 480 && at < played.size() / 2);                     // since round 82 a period is taken as its time begins: there may be none
             const uint64_t first = firstWritten[session];
             assert(played[2 * at] == tune(first));
             uint64_t t = first;
@@ -505,6 +508,29 @@ int main()
     assert(said("sound: state=0 processor=") && said("sound: plug-in: loaded 0, opens 0"));   // the line of every minute
     assert(said("tone again: not now, sound is playing") && said("tone again at 20% of full scale: 12 of 12 buffers played") && toneBuffers == 12 && tonePeak > 6500 && tonePeak <= 6554);
     assert(surface_sound_ceiling(-1) == 100 && surface_sound_ceiling(40) == 40 && gSound->ceiling == 13107 && surface_sound_ceiling(3) == 5 && said("sound: loudest now 40% of full scale"));
+    // Round 82: the graph stays up after a stop. The tone asked for meanwhile takes it down first; without the tone the second
+    // sound finds it up: one start, silence in between, every frame of both sounds once and in order, and down half a minute after the last.
+    lingerSeconds = 30;
+    assert(run(8) == 1 && gSound->starts == 2 && gSound->kept == 0 && said("tone again at 20% of full scale: 12 of 12 buffers played") && said("sound: stop 1: ") && !gSound->running);
+    noTone = true;
+    assert(run(8) == 1 && gSound->starts == 1 && gSound->kept == 1 && !gSound->failures && !gSound->refused && !gSound->leftOut && said("sound: stop 1: ") && !said("sound: stop 2: ") && gSound->done > 2000);
+    {
+        size_t at = 0;
+        for (unsigned session = 0; session < 2; ++session) {
+            while (at < played.size() / 2 && !played[2 * at]) ++at;
+            assert(at < played.size() / 2 && played[2 * at] == tune(firstWritten[session]));
+            uint64_t t = firstWritten[session];
+            for (; at < played.size() / 2 && played[2 * at]; ++at, ++t) assert(played[2 * at] == tune(t) && played[2 * at + 1] == tune(t));
+            assert(t - firstWritten[session] > (session ? 20000u : 60000u));
+        }
+        for (; at < played.size() / 2; ++at) assert(!played[2 * at]);                     // silence for the half minute it stays up, then down
+        assert(said("sound: stays up 30 s, found up 1 times, starts not waited out 0"));
+    }
+    // Level 9, for every day: the tone's four seconds go through the graph as silence, and the device is there as at level 8.
+    toneBuffers = 0; tonePeak = 0;
+    assert(run(9) == 1 && said("buffer 12 taken after") && said("sound: device for macOS published (service state 1)") && toneBuffers == 12 && tonePeak == 0 && gSound->starts == 1);
+    noTone = false;
+    lingerSeconds = 0;
     sleepTest = true;                                       // a sleep while it plays: stopped the whole way at once, nothing handed over meanwhile, a new start after it
     assert(run(8) == 1 && gSound->starts == 3 && !gSound->failures && !gSound->running && gSound->done > 150);
     assert(said("sound: stopped for the system's sleep; playing 1") && said("sound: the system is awake again; playing 0") && said("sound: start 2: playing after") && said("sound: start 3: playing after"));

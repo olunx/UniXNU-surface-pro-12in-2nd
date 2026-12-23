@@ -6,8 +6,12 @@
 // The plug-in is UniXNU-sheng's (hal/ShengAudioPlugIn.c), unchanged, and so is the shared layout (ShengAudioAbi.h): sample time t
 // lives at frame t % ring; sample time 0 plays at host time `anchor`, and one frame lasts ticksPerFrameQ32 / 2^32 host ticks, by
 // the host's clock for the whole boot. The plug-in writes each frame at least `lead` frames before its time; this side takes a
-// period out of the ring kDepth periods before its time, clears it there and hands it to the audio processor, which holds about
-// that many periods, so the frame leaves the speaker close to its time.
+// period out of the ring as its time begins (kAhead periods before it ends), clears it there and hands it to the audio processor,
+// which holds kDepth periods of silence from the start, so the frame leaves the speaker about that long after its time.
+// Until round 82 a period was taken kDepth periods ahead. On the device (boot 59 of 2026-12-23) the audio server wrote only 1717 to
+// 1952 frames ahead, not the 14400 asked for: it had read the device's lead before the service was there for the plug-in to
+// connect to, when the plug-in answers three periods. A period's last frame was then written 33 frames before the period was taken,
+// and 1076 frames came too late in 18 seconds of sound. Taken at its time, a period leaves the writer 30 ms of room.
 //
 // The audio processor plays by its own clock, the timeline runs by the host's. When the processor is the slower one its buffers
 // are all in use when a period is due, this side falls behind and, once it is further behind than the buffers can hold, leaves
@@ -18,7 +22,7 @@
 #include <string.h>
 
 namespace surfaceSound {
-constexpr uint32_t kRate = 48000, kPeriod = 480 /* 10 ms */, kSlots = 8, kSlotBytes = 4096, kDepth = 4, kChannels = 2;
+constexpr uint32_t kRate = 48000, kPeriod = 480 /* 10 ms */, kSlots = 8, kSlotBytes = 4096, kDepth = 4, kAhead = 1, kChannels = 2;
 constexpr uint32_t kPeriodBytes = kPeriod * kChannels * 2;
 
 // Host ticks per frame as 32.32, from the kernel's time base (nanoseconds per tick = numer / denom). 128 bits: with a 19.2 MHz
@@ -32,8 +36,8 @@ inline uint64_t framesAt(uint64_t now, uint64_t anchor, uint64_t ticksPerFrame)
 {
     return now > anchor && ticksPerFrame ? static_cast<uint64_t>((static_cast<__uint128_t>(now - anchor) << 32) / ticksPerFrame) : 0;
 }
-// The first period to hand over when playing starts at sample time `play`: the one kDepth periods ahead, on a period's boundary.
-inline uint64_t firstPeriod(uint64_t play) { return (play + kDepth * kPeriod + kPeriod - 1) / kPeriod * kPeriod; }
+// The first period to hand over when playing starts at sample time `play`: the next one that begins, on a period's boundary.
+inline uint64_t firstPeriod(uint64_t play) { return (play + kAhead * kPeriod + kPeriod - 1) / kPeriod * kPeriod; }
 
 struct Plan {
     uint64_t from;                                          // the sample time of the first period to hand over
@@ -45,7 +49,7 @@ struct Plan {
 inline Plan plan(uint64_t sent, uint64_t play, uint32_t room)
 {
     Plan p = {sent, 0, 0};
-    const uint64_t due = (play + kDepth * kPeriod) / kPeriod * kPeriod;     // every period that begins before this is due
+    const uint64_t due = (play + kAhead * kPeriod) / kPeriod * kPeriod;     // every period that begins before this is due
     if (due <= sent) return p;
     uint64_t behind = (due - sent) / kPeriod;
     if (behind > kSlots) {                                  // further than the buffers hold: only what can still be in time

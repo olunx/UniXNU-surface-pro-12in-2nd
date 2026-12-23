@@ -172,8 +172,15 @@ int firmwareFile(const char *path, const uint8_t **data, size_t *size)
         if (!k.asked) {
             k.asked = true;
             strlcpy(k.name, base, sizeof(k.name));
-            const int r = surface_firmware_get(k.name, &k.data, &k.size);
-            say(6, "wifi: file %s: %d, %lu bytes", k.name, r, k.size);
+            // Round 82: board.bin is this machine's own board data when the owner's export of the Windows drivers had it
+            // (tools/fetch-wireless-fw.py); Qualcomm's reference module's is then board-ref.bin. surface-wifi-board=0 takes that one.
+            unsigned own = 1;
+            PE_parse_boot_argn("surface-wifi-board", &own, sizeof(own));
+            const bool reference = !own && !strcmp(k.name, "board.bin");
+            int r = reference ? surface_firmware_get("board-ref.bin", &k.data, &k.size) : -1;
+            const bool took = reference && !r;
+            if (!took) r = surface_firmware_get(k.name, &k.data, &k.size);
+            say(6, "wifi: file %s%s: %d, %lu bytes", k.name, took ? " (the reference module's, board-ref.bin)" : "", r, k.size);
             if (r) k.data = nullptr;
         }
         if (!k.data) return -1;

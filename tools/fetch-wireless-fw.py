@@ -10,6 +10,11 @@ not committed to this repository. Files that are in --cache already and match ar
 --local: the owner's own export of this machine's Windows drivers. The audio processor only takes firmware that Microsoft has signed for this machine, and
 that is nowhere to be downloaded from; its two files are taken from there if they are there. They are not redistributable: an image with them, and the
 bundle it goes into, stay with the owner.
+
+Since round 82 the Wi-Fi card's board data (its antennas, power tables and calibration layout) is taken from there too, when the export
+has it: linux-firmware has none for this machine (subsystem 1414:00ac), and with Qualcomm's reference module's the card joined a network
+and not one of its data frames was acknowledged (boot 59 of 2026-12-23). The reference module's stays in the image as board-ref.bin
+(boot argument surface-wifi-board=0 takes it).
 """
 import argparse
 import hashlib
@@ -51,6 +56,44 @@ def general_board_data(archive):
         if any(k == 0 and value.rstrip(b'\0') == wanted for k, value in parts):
             return next(value for k, value in parts if k == 1)
     raise SystemExit('board-2.bin: no entry for the reference module')
+
+
+def text_of(inf):
+    raw = inf.read_bytes()
+    return raw.decode('utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'latin-1', 'replace')
+
+
+def surface_board_data(drivers):
+    """bdwlan.elf of the owner's exported Windows driver package for this card (PCI 17CB:1107): the file Qualcomm's drivers take for a card
+    whose board number reads 255, which this one's does (the log: board_id 0xff). A package whose INF names this machine's subsystem
+    (00AC1414) goes before one that does not, then the newest. Nothing found: None, and what was looked at is said."""
+    best, seen = None, []
+    for folder in sorted(p for p in drivers.iterdir() if p.is_dir()) if drivers and drivers.is_dir() else ():
+        infs = [(f, text_of(f)) for f in folder.iterdir() if f.is_file() and f.suffix.lower() == '.inf']
+        infs = [(f, t) for f, t in infs if re.search(r'VEN_17CB&DEV_1107', t, re.I)]
+        if not infs:
+            continue
+        data = [f for f in folder.iterdir() if f.is_file() and f.name.lower().startswith('bdwlan')]
+        seen.append((folder.name, sorted(f.name for f in data)))
+        chosen = next((f for f in data if f.name.lower() == 'bdwlan.elf'), None)
+        if not chosen:
+            continue
+        for _, text in infs:
+            dated = re.search(r'(?mi)^\s*DriverVer\s*=\s*(\d+)/(\d+)/(\d+)', text)
+            key = (bool(re.search(r'SUBSYS_00AC1414', text, re.I)), (int(dated[3]), int(dated[1]), int(dated[2])) if dated else (0, 0, 0))
+            if best is None or key > best[0]:
+                best = key, chosen, folder.name
+    if not best:
+        for name, files in seen:
+            print(f'Wi-Fi board data: {name} names the card and holds {", ".join(files) if files else "no bdwlan file"}: no bdwlan.elf. Tell Claude this line.')
+        return None
+    data = best[1].read_bytes()
+    if data[:4] != b'\x7fELF' or not 16384 <= len(data) <= 1 << 20:
+        print(f'Wi-Fi board data: {best[2]}/{best[1].name} is not board data as expected ({len(data)} bytes): left alone. Tell Claude this line.')
+        return None
+    print('Wi-Fi board data: this machine\'s own, {} bytes from {} ({}the machine\'s subsystem named, driver of {}-{:02}-{:02}), from the owner\'s own drivers: '
+          'this image and the bundle with it are not for passing on'.format(len(data), best[2], '' if best[0][0] else 'without ', *best[0][1]))
+    return data
 
 
 def audio_firmware(drivers):
@@ -126,6 +169,11 @@ def main():
     audio = audio_firmware(args.local)
     if not audio:
         print('audio processor: no firmware found (--local): the entry for it will only look')
+    own = surface_board_data(args.local)
+    if own:                                             # the card is given board.bin; the reference module's stays beside it
+        files = [(('board-ref.bin', data) if name == 'board.bin' else (name, data)) for name, data in files] + [('board.bin', own)]
+    else:
+        print('Wi-Fi board data: none of this machine\'s own found (--local): Qualcomm\'s reference module\'s is used, as before')
     image = pack([*files, *audio])
     args.output.write_bytes(image)
     if len(image) > 64 << 20:

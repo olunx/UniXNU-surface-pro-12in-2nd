@@ -4,9 +4,12 @@
 // own display calls, so macOS itself remembers the choice. Sharp means two pixels a point, or the panel's own size at one pixel a point
 // (Windows's 100 percent: everything at its smallest), so only those modes are shown. A new size is
 // tried first and kept only when confirmed within fifteen seconds: a size that shows nothing undoes itself.
+// Round 82: after every change the display driver is told how many pixels across macOS now draws at (kern.surface_display_draws).
+// After a sleep macOS can change its drawing without telling the driver, and the panel then showed a part of the picture.
 // Compiled together with main.swift when it compiles (tools/build-cell-menu.py tries with it, then without).
 import AppKit
 import CoreGraphics
+import Darwin
 
 struct ScreenSize {
     let mode: CGDisplayMode
@@ -35,7 +38,10 @@ func setScreen(_ mode: CGDisplayMode, keep: Bool) -> Bool {
         CGCancelDisplayConfiguration(config)
         return false
     }
-    return CGCompleteDisplayConfiguration(config, keep ? .permanently : .forSession) == .success
+    guard CGCompleteDisplayConfiguration(config, keep ? .permanently : .forSession) == .success else { return false }
+    var across = Int32(mode.pixelWidth)
+    _ = sysctlbyname("kern.surface_display_draws", nil, nil, &across, MemoryLayout<Int32>.size)
+    return true
 }
 
 extension Controller {

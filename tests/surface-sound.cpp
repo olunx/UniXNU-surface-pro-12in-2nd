@@ -16,8 +16,8 @@ int main()
     assert(framesAt(anchor + 500, anchor, tick) == 1 && framesAt(anchor + 24000000ull, anchor, tick) == 48000);
     assert(framesAt(anchor + 24000000ull * 86400 * 30, anchor, tick) == 48000ull * 86400 * 30 && framesAt(5, 1, 0) == 0);   // a month; no rate
 
-    // Starting: the first period lies four periods ahead, on a boundary.
-    assert(firstPeriod(0) == 1920 && firstPeriod(1) == 2400 && firstPeriod(480) == 2400 && firstPeriod(100000) == 102240);
+    // Starting: the first period is the next one that begins, on a boundary (round 82; four periods ahead before).
+    assert(firstPeriod(0) == 480 && firstPeriod(1) == 960 && firstPeriod(480) == 960 && firstPeriod(100000) == 100800);
     // In step: one period each time ten milliseconds have passed, none in between.
     uint64_t sent = firstPeriod(100000);
     assert(plan(sent, 100000, 8).count == 0 && plan(sent, 100319, 8).count == 0);
@@ -30,7 +30,7 @@ int main()
     p = plan(sent, 100800 + 7 * 480, 8);                    // eight behind: still what the buffers hold
     assert(p.count == 8 && !p.skipped);
     p = plan(sent, 100800 + 8 * 480, 8);                    // nine behind: eight are left out, the one that is due now goes
-    assert(p.count == 1 && p.skipped == 8 && p.from == sent + 8 * 480 && p.from + 480 == (100800 + 8 * 480 + 1920) / 480 * 480);
+    assert(p.count == 1 && p.skipped == 8 && p.from == sent + 8 * 480 && p.from + 480 == (100800 + 8 * 480 + kAhead * 480) / 480 * 480);
     p = plan(sent, 100800 + 48000, 0);                      // a second behind and no buffer free: the count of what is left out stands
     assert(p.count == 0 && p.skipped == 100 && p.from == sent + 100 * 480);
     assert(plan(sent + 4800, 100800, 8).count == 0);        // ahead of the time: nothing

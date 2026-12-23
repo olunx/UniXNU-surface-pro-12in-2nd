@@ -59,6 +59,8 @@ int sam_command(struct sam *s, uint8_t category, uint8_t target, uint8_t instanc
                 uint8_t *answer, uint32_t room);
 /* First words with the controller: its version, that the system is awake, and that it should say when the cover comes and goes. */
 int sam_open(struct sam *s);
+/* Tells the controller that the display is off (0) or on again (1). 0: told and taken; below: sam_command's error; above: its refusal. */
+int sam_display(struct sam *s, int on);
 /* One pass of everything. Returns the microseconds the caller may sleep. */
 uint32_t sam_run(struct sam *s);
 /* An output (type 2) or feature (type 3) report of one device, its identifier first. On the servicing thread only. */

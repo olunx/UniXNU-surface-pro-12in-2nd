@@ -973,6 +973,7 @@ void tone(ArAnswer *a, uint32_t *token, unsigned level, void (*during)(void *), 
         unsigned n = 0;
         for (; n < 12; ++n) {                               // twelve buffers of 16384 frames: four seconds
             surfaceTone::fill(samples, kBytes / 4, &phase);
+            if (level >= 9) bzero(samples, kBytes);         // level 9 (round 82, for every day): the same four seconds through the same graph, silent
             publish();
             const uint64_t began = milliseconds();
             if (!request(gPacket, ar_write(gPacket, sizeof gPacket, kGraphPort, ++*token, at | 1ull << 32, graph.handle, kBytes), AR_OP_WRITE_DONE, a) || a->opcode != AR_OP_WRITE_DONE || a->status) {
@@ -1005,6 +1006,19 @@ void tone(ArAnswer *a, uint32_t *token, unsigned level, void (*during)(void *), 
 // Every start is the tone's whole proven sequence (open to start) and every stop its whole way back: nothing is assumed about what
 // the audio processor allows in between. A stop waits until what the plug-in had written has been handed over (0.6 s at most), or
 // the end of every sound would be cut by the lead the plug-in writes ahead with.
+//
+// Round 82, after the first boot with sound (boot 59 of 2026-12-23: the tone and macOS's sounds were heard; the owner: noise before
+// and after each sound, and after a while nothing until the Sound pane was left and opened again). The log: 22 starts and stops in
+// a minute, each start 210 ms long (the amplifiers' output stages alone 190), none failed, none dry.
+// - After the audio server's stop the graph and the amplifiers stay up for half a minute, silence going to the processor
+//   (surface-audio-linger=<seconds>, 0 to 600; 0: down at once, as before). A sound that follows within it starts at once, with no
+//   switching to hear. A sleep takes everything down at once; so does the tone asked for by sysctl.
+// - The audio server's start waits until sound really runs (0.8 s at most). It used to return at once, and what the server wrote
+//   in the 210 ms of a start was neither played nor cleared: the beginning of every sound was missing.
+// - A stop switches the amplifiers' output stages off first and takes the graph down after, so what the graph does as it closes is
+//   not heard.
+// - Starts and stops beyond the third get a line each (to the fortieth), and the minute's line says more of the plug-in's side, for
+//   the silence the owner met: nothing in the log of boot 59 explains it.
 struct Speakers { surface_swr_io *link; uint8_t *counters; const surface_swr_port *streams; unsigned amplifiers; };
 struct Sound {
     IOBufferMemoryDescriptor *control, *out, *in;
@@ -1017,6 +1031,7 @@ struct Sound {
     uint64_t sent, stopAsked;                               // the sample time after the last period handed over; when the stop was asked (ms)
     uint32_t token[surfaceSound::kSlots];                   // the request each buffer is out with; 0: free
     uint32_t starts, failures, done, refused, leftOut, dry, busy, requests;
+    uint32_t linger, kept, unready;                         // ms the graph stays up after a stop; sounds that found it up; starts the audio server did not wait out
     uint32_t ceiling;                                       // the loudest macOS may play, Q15 (SurfaceSound.h)
 };
 Sound *gSound;
@@ -1056,10 +1071,15 @@ Sound *soundSetup()
     bzero(s->in->getBytesNoCopy(), inBytes);
     // How far ahead of its time the plug-in writes a frame. UniXNU-sheng uses 300 ms on macOS (the audio server's cycles come late);
     // surface-audio-lead=<ms> changes it, between 80 and 600.
-    unsigned leadMs = 300;
+    // Round 82: 30 ms. The audio server of boot 59 never saw the 300 (see SurfaceSound.h): it used the plug-in's three periods, and
+    // that is what was heard. Now both say the same, whenever the plug-in connects.
+    unsigned leadMs = 30;
     PE_parse_boot_argn("surface-audio-lead", &leadMs, sizeof(leadMs));
-    if (leadMs < 80) leadMs = 80;
+    if (leadMs < 30) leadMs = 30;
     if (leadMs > 600) leadMs = 600;
+    unsigned lingerS = 30;
+    PE_parse_boot_argn("surface-audio-linger", &lingerS, sizeof(lingerS));
+    s->linger = (lingerS > 600 ? 600 : lingerS) * 1000;
     unsigned most = surfaceSound::kCeilingPercent;
     PE_parse_boot_argn("surface-audio-max", &most, sizeof(most));
     s->ceiling = surfaceSound::ceilingQ15(most);
@@ -1069,7 +1089,7 @@ Sound *soundSetup()
     c->rate = SHENG_AUDIO_RATE; c->out_channels = SHENG_AUDIO_OUT_CHANNELS; c->in_channels = SHENG_AUDIO_IN_CHANNELS;
     c->period_frames = surfaceSound::kPeriod; c->ring_frames = SHENG_AUDIO_RING_FRAMES;
     c->lead_frames = leadMs * (SHENG_AUDIO_RATE / 1000); c->in_lead_frames = 2 * surfaceSound::kPeriod;
-    c->zero_period_frames = c->lead_frames > 4096 ? SHENG_AUDIO_RING_FRAMES : 8192;       // as UniXNU-sheng chooses it on macOS
+    c->zero_period_frames = SHENG_AUDIO_RING_FRAMES;       // as it ran in boot 59 (UniXNU-sheng's choice on macOS for a lead above 4096 frames)
     c->ticks_per_frame_q32 = surfaceSound::ticksPerFrameQ32(base.numer, base.denom);
     const uint64_t anchored = mach_absolute_time();
     c->out_anchor_host = anchored;
@@ -1136,21 +1156,24 @@ bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
     s->stopAsked = 0;
     __atomic_or_fetch(&s->c->state, ShengAudioOutputRunning | ShengAudioOutputReady, __ATOMIC_ACQ_REL);
     if (say) IOLog("Surface audio: sound: start %u: playing after %llu ms, from sample time %llu\n", s->starts, milliseconds() - began, s->sent);
+    else if (s->starts <= 40) IOLog("Surface audio: sound: start %u after %llu ms\n", s->starts, milliseconds() - began);
     return true;
 }
 void soundStop(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
 {
     const bool say = s->starts <= 3;
     s->running = false;
+    s->stopAsked = 0;
     __atomic_and_fetch(&s->c->state, ~static_cast<uint32_t>(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
+    amplifiers(r, 0, say);                                  // first, since round 82: the graph closes unheard
     gGraphQuiet = !say;
     graphDown(&s->graph, "sound", a, token);
     gGraphQuiet = false;
     memset(s->token, 0, sizeof s->token);
     s->c->periods_done = s->done;
-    amplifiers(r, 0, say);
     bzero(s->ring, size_t(SHENG_AUDIO_RING_FRAMES) * SHENG_AUDIO_OUT_CHANNELS * 2);     // what was written and not played must not sound a turn of the ring later
-    if (say) IOLog("Surface audio: sound: stop %u: %u periods played, %u refused, %u left out, ran dry %u times\n", s->starts, s->done, s->refused, s->leftOut, s->dry);
+    if (say || s->starts <= 40) IOLog("Surface audio: sound: stop %u: %u periods played, %u refused, %u left out, ran dry %u times; %u sounds found it up, %u frames came late\n", s->starts, s->done,
+                                      s->refused, s->leftOut, s->dry, s->kept, s->c->late_drops);
 }
 void soundFeed(Sound *s, uint32_t *token)
 {
@@ -1228,16 +1251,20 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
     while (turn()) {
         const bool resting = __atomic_load_n(&s->sleeping, __ATOMIC_ACQUIRE) != 0;
         const bool want = !resting && (__atomic_load_n(&s->want, __ATOMIC_ACQUIRE) & ShengAudioOutputRunning);
-        if (want) s->stopAsked = 0;
+        if (want && s->stopAsked) { s->stopAsked = 0; ++s->kept; }       // a sound within the time the graph stays up: nothing to start
         if (want && !s->running && s->failures < 5) (void)soundStart(s, a, token, r);     // after five failed starts it is left alone
         else if (!want && s->running) {
             if (!s->stopAsked) s->stopAsked = milliseconds();
-            if (resting || s->sent >= s->c->out_written || milliseconds() - s->stopAsked > 600) soundStop(s, a, token, r);   // for a sleep: at once
+            const uint64_t since = milliseconds() - s->stopAsked;
+            const bool handed = s->sent >= s->c->out_written || since > 600;
+            if (resting || (handed && since >= s->linger)) soundStop(s, a, token, r);     // for a sleep: at once
         }
         if (s->running) soundFeed(s, token);
         if (const uint32_t asked = __atomic_exchange_n(&gToneAsked, 0u, __ATOMIC_ACQ_REL)) {
-            if (!s->running && !want && !resting) toneAgain(a, token, r, asked);
-            else IOLog("Surface audio: tone again: not now, sound is playing or the system goes to sleep\n");
+            if (!want && !resting) {
+                if (s->running) soundStop(s, a, token, r);  // only staying up after a sound: down, the tone has its own graph
+                toneAgain(a, token, r, asked);
+            } else IOLog("Surface audio: tone again: not now, sound is playing or the system goes to sleep\n");
         }
         if (milliseconds() - told > 60000) {
             told = milliseconds();
@@ -1247,6 +1274,9 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
             IOLog("Surface audio: sound: plug-in: loaded %u, opens %d, maps %d, writes %u of %u frames, volume %u/1000 set %u times, peak %u, ahead %d..%d frames, late %u, clock %u (%d)\n",
                   d->loads, native_audio_service[1], native_audio_service[5], d->writes, d->io_frames, d->volume_milli, d->volume_sets, d->mix_peak, d->ahead_min, d->ahead_max,
                   s->c->late_drops, d->host_clock, d->host_clock_result);
+            IOLog("Surface audio: sound: stays up %u s, found up %u times, starts not waited out %u; plug-in: time between writes <15 ms %u, <25 %u, <40 %u, <80 %u, <160 %u, more %u; skipped %u times (%u frames), "
+                  "overlapping %u; its thread: priority %d (lowest %d), time constraint %d\n", s->linger / 1000, s->kept, s->unready, d->interval[0], d->interval[1], d->interval[2], d->interval[3],
+                  d->interval[4], d->interval[5], d->gaps, d->gap_frames, d->overlaps, d->io_pri, d->io_pri_min, d->io_tc);
         }
         IOSleep(s->running ? 2 : 20);
     }
@@ -1506,8 +1536,14 @@ extern "C" int sheng_audio_request(uint32_t selector)
     Sound *s = gSound;
     if (!s) return -1;
     s->requests = s->requests + 1;
-    if (selector == ShengAudioStartOutput) __atomic_or_fetch(&s->want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
-    else if (selector == ShengAudioStopOutput) __atomic_and_fetch(&s->want, ~static_cast<uint32_t>(ShengAudioOutputRunning), __ATOMIC_ACQ_REL);
+    if (selector == ShengAudioStartOutput) {
+        __atomic_or_fetch(&s->want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
+#ifndef SURFACE_AUDIO_TEST                                  // the test has one thread: the driver's turn comes after this returns
+        // Until sound runs (round 82), so that the audio server writes nothing this driver does not take: 0.8 s at most.
+        for (unsigned n = 0; n < 160 && !s->running && !__atomic_load_n(&s->sleeping, __ATOMIC_ACQUIRE) && s->failures < 5; ++n) IOSleep(5);
+        if (!s->running) s->unready = s->unready + 1;
+#endif
+    } else if (selector == ShengAudioStopOutput) __atomic_and_fetch(&s->want, ~static_cast<uint32_t>(ShengAudioOutputRunning), __ATOMIC_ACQ_REL);
     else if (selector != ShengAudioStartInput && selector != ShengAudioStopInput) return -1;   // the microphone: accepted, nothing to do yet
     return 0;
 }

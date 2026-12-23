@@ -45,6 +45,7 @@ static void event(uint8_t tc, uint8_t source, uint8_t instance, uint8_t cid, con
     emit(0x80, ++seq, b, n + 8);
 }
 /* What the controller does with one whole message of the host's. */
+static int shown = -1;                                     /* what the controller was last told of the display: 1 on, 0 off */
 static void controller(void)
 {
     assert(sentLength >= 10 && sent[0] == 0xaa && sent[1] == 0x55);
@@ -62,7 +63,7 @@ static void controller(void)
     if (noAnswer) { --noAnswer; return; }
     const uint8_t zero = 0, one = 1;
     if (c[1] == 1 && c[7] == 0x13) { const uint8_t v[4] = {0x86, 0x10, 0x23, 0x01}; reply(c, v, 4); }
-    else if (c[1] == 1 && (c[7] == 0x34 || c[7] == 0x16)) reply(c, &zero, 1);
+    else if (c[1] == 1 && (c[7] == 0x34 || c[7] == 0x16 || c[7] == 0x15)) { if (c[7] != 0x34) shown = c[7] == 0x16; reply(c, &zero, 1); }
     else if (c[1] == 1 && c[7] == 0x0b) { assert(data[0] == 0x0e && data[1] == 1 && data[2] == 0x0e && !data[3] && !data[4]); reply(c, &zero, 1); }
     else if (c[1] == 0x0e && c[7] == 0x2c) reply(c, coverOn ? &one : &zero, 1);
     else if (c[1] == 0x21 && c[7] == 1) { assert(c[2] == 2 && data[0] == 0x15 && !data[1] && data[2] == 0x15 && !data[3]); enabled[data[4]] = 1; reply(c, &zero, 1); }
@@ -217,6 +218,8 @@ int main(void)
         put(b, 1 + rand() % 64);
         sam_service(&s);
     }
+    /* Round 82: the display notices of a sleep. Told on at the start; off and on again are taken (0), and a dead line is its error. */
+    assert(shown == 1 && sam_display(&s, 0) == 0 && shown == 0 && sam_display(&s, 1) == 0 && shown == 1);
     printf("PASS: cover found, %llu frames, %llu broken, %llu repeated, battery, cover off and on\n", (unsigned long long)s.count.frames,
            (unsigned long long)s.count.bad, (unsigned long long)s.count.repeated);
     return 0;

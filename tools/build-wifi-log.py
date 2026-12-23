@@ -68,7 +68,7 @@ SAMPLE = ("; if [ -x /usr/bin/sample ]; then /usr/bin/sample airportd 2 -mayDie 
 LATER = ("/usr/bin/log show --last 3m --info --style compact --predicate '" + PROGRAMS + "' 2>&1 | "
          "/usr/bin/grep -v -E '" + NOISE + "|_healthCheckTimerHandler' | /usr/bin/grep -E -i '" + WORDS + "' | /usr/bin/tail -n 150 | " + MASK +
          " | /usr/bin/sed 's/^/Surface wifi log: /' > /dev/console")
-SOUND = ("; case \"$(/usr/sbin/sysctl -n kern.bootargs)\" in *audio:8*|*surface-audio=8*) "
+SOUND = ("; case \"$(/usr/sbin/sysctl -n kern.bootargs)\" in *audio:[89]*|*surface-audio=[89]*) "
          "{ /bin/ps -axo pid,etime,comm | /usr/bin/grep -E 'coreaudiod|Core-Audio-Driver|audiomxd' | /usr/bin/grep -v grep; "
          "/bin/ls /Library/Audio/Plug-Ins/HAL 2>&1 | /usr/bin/head -n 6; "
          "/usr/bin/log show --last 3m --info --style compact --predicate "

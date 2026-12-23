@@ -261,6 +261,7 @@ body = once(body, 'putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumbe
 # flicker this way. surface-fbwait=0: as before.
 body = once(body, 'class NativeLegacyDisplay;\nstatic NativeLegacyDisplay *gDirectDisplay=nullptr;', '''extern "C" bool surface_display_waits(void);
 extern "C" uint32_t surface_sleep_waking(void);
+extern "C" volatile uint32_t surface_display_asked;       // package/yoga-usb/surface_backlight_ctl.c: pixels across, from the menu bar tool
 extern "C" void surface_display_gave_up(void);
 extern "C" bool surface_display_blank(void);
 class NativeLegacyDisplay;
@@ -425,6 +426,19 @@ body = once(body, """surface=surfaces[0];
             uint32_t width=0,height=0;panelDimensions(&width,&height);
 """, """surface=surfaces[0];
             gSurfaceBlankAt=surface?0:mach_absolute_time();      // when the display last got a swap without a surface; 0 once it has one again
+            // Round 82: the size macOS draws at, as the menu bar tool tells it after a choice made there (kern.surface_display_draws).
+            // It differs from this driver's only when macOS changed its drawing without a naming (see surface_backlight_ctl.c).
+            if(const uint32_t surfaceAsked=__atomic_exchange_n(&surface_display_asked,0u,__ATOMIC_ACQ_REL)) {
+                unsigned surfaceFound=~0u;
+                for(unsigned i=0;i<gSurfaceModeCount;++i)if(gSurfaceModes[i][0]==surfaceAsked)surfaceFound=i;
+                if(gSurfaceModeCount>1 && surfaceFound<gSurfaceModeCount && surfaceFound!=gSurfaceModeNow) {
+                    const unsigned surfaceWas=gSurfaceModeNow;
+                    surfaceChoose(surfaceFound);
+                    gSurfaceWatch=3;
+                    IOLog("Yoga FB: the menu says macOS draws %u pixels across: size %u of %u taken without a naming (it was %u); it draws at %ux%u for the panel's %ux%u\\n",surfaceAsked,
+                          surfaceFound+1,gSurfaceModeCount,surfaceWas+1,gSurfaceTold[0],gSurfaceTold[1],gSurfacePanel[0],gSurfacePanel[1]);
+                }
+            }
             if(gSurfaceWatch && surface && surface->metaCast("IOSurface")) {
                 uint32_t watchFirst[4]={},watchSecond[4]={};
                 memcpy(watchFirst,bytes+kRequestRect0,sizeof(watchFirst));memcpy(watchSecond,bytes+kRequestRect1,sizeof(watchSecond));

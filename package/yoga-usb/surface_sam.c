@@ -235,6 +235,15 @@ int sam_open(struct sam *s)
     return SAM_OK;
 }
 
+/* Linux's ssam_ctrl_notif_display_off and _on: with the display off the controller holds its events back and raises its wake line
+ * while one waits; told that the display is on, it sends them. */
+int sam_display(struct sam *s, int on)
+{
+    uint8_t answer = 0xff;
+    const int got = sam_command(s, TC_SAM, SAM_TARGET, 0, on ? 0x16 : 0x15, NULL, 0, &answer, 1);
+    return got < 0 ? got : got == 1 ? answer : SAM_REFUSED;
+}
+
 /* A descriptor in slices: {entry, offset (4), length (4), last, data}. */
 static int describe(struct sam *s, uint8_t target, uint8_t instance, uint8_t entry, uint8_t *out, uint32_t length)
 {
