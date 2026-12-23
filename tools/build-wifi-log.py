@@ -1,15 +1,27 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""What the system's own Wi-Fi service says, into this port's boot log: one launchd job in the Data volume's /Library/LaunchDaemons.
+"""What the system's own Wi-Fi service says and where it stands, into this port's boot log: one launchd job in the Data volume's
+/Library/LaunchDaemons.
 
 The driver's side of Wi-Fi is in the boot log; the system's side (airportd, WiFiAgent, wifid) is only in the system's log store on the
-running machine, and the two have to be read together (boot 42 of 2026-12-23: the radio is up, airportd asks for no scan and switches
-the radio off after three minutes, and nothing in the boot log says why). In a boot whose arguments switch Wi-Fi on, this job writes
-the lines of those three programs that speak of scans, power, joining, the driver or a failure to the console, which the boot log
-records (patches/xnu/surface-log-after-console-off.patch): twice, about 170 s and 350 s after the start, the last three minutes each
-time, 200 lines at most. Addresses are replaced by <mac> and what follows the word ssid by <name>; the system's log already hides
-private values. It also removes the launchd agent of round 62 (GIGACAGE_ENABLED), which stays on the Data volume once written.
-No program of Apple's is changed.
+running machine, and the two have to be read together. In a boot whose arguments switch Wi-Fi on, this job writes to the console, which
+the boot log records (patches/xnu/surface-log-after-console-off.patch):
+ 1. about a minute after the start, airportd's own first lines ('Surface wifi start:', 220 at most, its repeated lines left out);
+ 2. then where airportd's threads stand, from the system's /usr/bin/sample over two seconds ('Surface wifi sample:', the call graph
+    only, 150 lines at most: names of functions, no data of the process);
+ 3. a minute later, what the three programs said about scans, power, joining, the driver or a failure in the last three minutes
+    ('Surface wifi log:', 150 at most).
+Addresses are replaced by <mac> and <ip>, what follows the word ssid and the value of anything called a name or a network by <name>;
+the system's log already hides private values.
+
+Why 1 and 2 (boot 44 of 2026-12-23, build 65d089c): every two seconds airportd says that its main run loop is not alive and has never
+checked in ('gRunLoop Health check NOT alive ... count[0]'), from its start to the shut-down; requests answered on its other threads
+work, a scan asked for by the settings pane is 'passed to the daemon' and comes back empty half a minute later without the driver
+ever being asked. So its main thread stands somewhere from the start, and that place is what the sample names. Round 67's first
+dump kept the last 200 lines of three minutes and so had lost the start.
+
+It also removes the launchd agent of round 62 (GIGACAGE_ENABLED), which stays on the Data volume once written. No program of Apple's
+is changed or taken apart: the sample is the system's own tool's list of which functions the threads are in.
 
 Output: <out>/Library/LaunchDaemons/org.surface.wifi-log.plist, the layout of tools/build-surface-gpu-addon-ci.py --extra.
 """
@@ -19,15 +31,25 @@ from pathlib import Path
 
 PROGRAMS = 'process == "airportd" OR process == "WiFiAgent" OR process == "wifid"'
 WORDS = 'scan|power|join|driver|avail|fail|error|denied|unable|time[d ]*out|location|country|locale|interface|disab|enabl|not '
+NOISE = 'BEGIN REQ|END REQ|Update skipped|Received state update|os_boot_mode_query'
+MASK = ("/usr/bin/sed -E -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/<mac>/g' -e 's/([Ss][Ss][Ii][Dd])[^,;)]*/\\1 <name>/g' "
+        "-e 's/(([Nn]etwork|[Nn]ame)[A-Za-z]*[=:] ?)[^,;) ]*/\\1<name>/g' -e 's/([0-9]{1,3}[.]){3}[0-9]{1,3}/<ip>/g' | /usr/bin/cut -c1-240")
+START = ("/usr/bin/log show --last 2m --info --style compact --predicate 'process == \"airportd\"' 2>&1 | "
+         "/usr/bin/grep -v -E '" + NOISE + "' | /usr/bin/awk '!/_healthCheckTimerHandler/ || !seen++' | /usr/bin/head -n 220 | " + MASK +
+         " | /usr/bin/sed 's/^/Surface wifi start: /' > /dev/console; ")
+SAMPLE = ("if [ -x /usr/bin/sample ]; then /usr/bin/sample airportd 2 -mayDie -file /private/tmp/surface-airportd.txt "
+          "> /private/tmp/surface-airportd.err 2>&1; fi; "
+          "if [ -s /private/tmp/surface-airportd.txt ]; then "
+          "/usr/bin/awk '/^Call graph:/{on=1} /^Total number in stack/{on=0} on' /private/tmp/surface-airportd.txt | /usr/bin/head -n 150; "
+          "else echo 'no sample:'; /usr/bin/head -n 3 /private/tmp/surface-airportd.err 2>&1; fi | "
+          "/usr/bin/cut -c1-200 | /usr/bin/sed 's/^/Surface wifi sample: /' > /dev/console; ")
+LATER = ("/usr/bin/log show --last 3m --info --style compact --predicate '" + PROGRAMS + "' 2>&1 | "
+         "/usr/bin/grep -v -E '" + NOISE + "|_healthCheckTimerHandler' | /usr/bin/grep -E -i '" + WORDS + "' | /usr/bin/tail -n 150 | " + MASK +
+         " | /usr/bin/sed 's/^/Surface wifi log: /' > /dev/console")
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist; '
     'case "$(/usr/sbin/sysctl -n kern.bootargs)" in *wifi:*|*surface-wifi=*) ;; *) exit 0 ;; esac; '
-    'for wait in 150 180; do /bin/sleep $wait; '
-    "/usr/bin/log show --last 3m --info --style compact --predicate '" + PROGRAMS + "' 2>&1 | "
-    "/usr/bin/grep -E -i '" + WORDS + "' | "
-    "/usr/bin/sed -E -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/<mac>/g' -e 's/([Ss][Ss][Ii][Dd])[^,;)]*/\\1 <name>/g' | "
-    "/usr/bin/tail -n 200 | /usr/bin/cut -c1-240 | /usr/bin/sed 's/^/Surface wifi log: /' > /dev/console; "
-    'done')
+    '/bin/sleep 45; ' + START + SAMPLE + '/bin/sleep 60; ' + LATER)
 
 
 def main():
@@ -38,7 +60,7 @@ def main():
     (folder / 'org.surface.wifi-log.plist').write_bytes(plistlib.dumps({
         'Label': 'org.surface.wifi-log', 'ProgramArguments': ['/bin/sh', '-c', SCRIPT], 'RunAtLoad': True, 'UserName': 'root',
         'ProcessType': 'Background'}))
-    print('Wi-Fi log: the system service\'s lines go to the boot log in boots with Wi-Fi (twice, the last three minutes each)')
+    print('Wi-Fi log: airportd\'s first lines, where its threads stand, and the service\'s later lines go to the boot log in boots with Wi-Fi')
 
 
 if __name__ == '__main__':
