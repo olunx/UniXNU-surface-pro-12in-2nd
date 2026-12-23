@@ -17,11 +17,23 @@
 #include "surface_wsa_macro.h"
 #include "SurfaceTone.h"
 #include "ArmSmmu4KProgram.h"    // UniXNU's kit (MIT); in the kernel with the GPU driver, which uses it for the GPU's unit
+#include "SurfaceSound.h"
+#include "ShengAudioAbi.h"       // UniXNU-sheng's layout of what its sound plug-in and the kernel share
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#ifndef SURFACE_AUDIO_TEST
+#include <kern/clock.h>
+#include <libkern/OSKextLib.h>
+#include <libkern/c++/OSMetaClass.h>
+extern kmod_info_t g_kernel_kmod_info;
+#endif
+// UniXNU-sheng's ShengAudioService.cpp, built with this driver: the service its plug-in opens. Its classes are registered late.
+extern "C" void native_audio_service_static_init(void) __asm__("__GLOBAL__sub_I_ShengAudioService.cpp");
+extern "C" void sheng_audio_service_start(void);
+extern "C" volatile int32_t native_audio_service[8];     // defined there: [0] 1 once the service is published, [1] opens, [5] memory maps
 extern "C" {
 #include "QcomGlink.h"
 #include "QcomMdt.h"
@@ -414,9 +426,11 @@ void whereIs(void *, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, c
     if (n && !qcom_qrtr_send_data(q, port, node, from, answer, n)) ++g->answered;
 }
 void packetState(void *, QcomGlinkChannel *, int up) { g->packetsUp = up; }
+bool soundAnswer(const uint8_t *bytes, uint32_t length);
 void packetIn(void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length)
 {
     (void)gpr_spf_receive(&g->framework, bytes, length);
+    if (soundAnswer(bytes, length)) return;                 // a period of the sound device was played: not an answer anybody waits for
     if (length > sizeof(g->answer)) return;
     memcpy(g->answer, bytes, length);
     g->answerBytes = length;
@@ -865,13 +879,62 @@ bool usable(const Window &memory, uint32_t bytes)
 // Round 77, after boot 57 (every step answered with status 0 and the three buffers were each taken after 341 or 342 ms, which is
 // their length: the processor plays at the right rate; the owner had not listened for it): four seconds instead of one, at
 // -20 dBFS instead of -30 (SurfaceTone.h), and `during` is called in the middle of it, for the amplifiers' state while sound runs.
+// The playing graph: the device that is the speaker block's interface and the stream that reads from this driver's buffer. Up:
+// both opened and set, the buffer made known, both prepared and started, device first. Down: stopped and closed stream first, the
+// buffer forgotten; only what was reached is undone. Every answer is logged under `label`; `slow` puts each line on the disk before
+// the next step (the tone, where time does not matter).
+constexpr uint32_t kGraphPort = 0x2001, kLowBytes = 64 * 1024;
+constexpr uint64_t kLow = 0x92900000ull + 0xc00000ull - 0x10000ull;
+Window gLow;                                                // stays open: the processor may have been told of it
+uint8_t gPacket[GPR_MAX_PACKET];
+bool gTonePlayed;                                           // the whole tone went through: the path is known to work in this boot
+bool gGraphQuiet;                                           // only what fails is logged (the sound device starts and stops often)
+struct Graph { bool device, stream, mapped, started; uint32_t handle; };
+bool graphStep(const char *label, const char *what, uint32_t length, uint32_t expected, ArAnswer *a)
+{
+    if (!length) { IOLog("Surface audio: %s: %s: no request made\n", label, what); return false; }
+    if (!request(gPacket, length, expected, a)) { IOLog("Surface audio: %s: %s: no answer\n", label, what); return false; }
+    const bool done = a->opcode == expected && !a->status;
+    if (!done || !gGraphQuiet) IOLog("Surface audio: %s: %s: answer %x, status %d\n", label, what, a->opcode, static_cast<int32_t>(a->status));
+    return done;
+}
+bool graphUp(Graph *graph, const char *label, bool slow, ArAnswer *a, uint32_t *token, uint64_t at, uint32_t bytes)
+{
+    const ArFormat format = {48000, 16, 2};
+    auto step = [&](const char *what, uint32_t length, uint32_t expected) {
+        const bool done = graphStep(label, what, length, expected, a);
+        if (slow) onDisk();
+        return done;
+    };
+    *graph = {};
+    if (!(graph->device = step("device opened", surfaceTone::openDevice(gPacket, sizeof gPacket, kGraphPort, ++*token), GPR_OP_BASIC_RESULT))) return false;
+    if (!step("device set", surfaceTone::configDevice(gPacket, sizeof gPacket, kGraphPort, ++*token, &format), GPR_OP_BASIC_RESULT)) return false;
+    if (!(graph->stream = step("stream opened", ar_open_playback_stream(gPacket, sizeof gPacket, kGraphPort, ++*token), GPR_OP_BASIC_RESULT))) return false;
+    if (!step("stream set", ar_config_playback_stream(gPacket, sizeof gPacket, kGraphPort, ++*token, &format), GPR_OP_BASIC_RESULT)) return false;
+    if (!step("stream's input set", ar_config_playback_shmem(gPacket, sizeof gPacket, kGraphPort, ++*token, &format), GPR_OP_BASIC_RESULT)) return false;
+    if (!(graph->mapped = step("buffer made known", ar_map(gPacket, sizeof gPacket, kGraphPort, ++*token, at | 1ull << 32, bytes), AR_OP_MEM_MAP_DONE))) return false;
+    graph->handle = a->handle;
+    if (!step("device prepared", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) return false;
+    if (!step("stream prepared", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) return false;
+    graph->started = true;                                  // from here on a stop is owed
+    if (!graphStep(label, "device started", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_START, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT, a)) return false;
+    return graphStep(label, "stream started", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_START, AR_SG_PLAY), GPR_OP_BASIC_RESULT, a);
+}
+void graphDown(Graph *graph, const char *label, ArAnswer *a, uint32_t *token)
+{
+    if (graph->started) {
+        (void)graphStep(label, "stream stopped", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_PLAY), GPR_OP_BASIC_RESULT, a);
+        (void)graphStep(label, "device stopped", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT, a);
+    }
+    if (graph->stream) (void)graphStep(label, "stream closed", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_CLOSE, AR_SG_PLAY), GPR_OP_BASIC_RESULT, a);
+    if (graph->device) (void)graphStep(label, "device closed", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_CLOSE, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT, a);
+    if (graph->mapped) (void)graphStep(label, "buffer forgotten", ar_unmap(gPacket, sizeof gPacket, kGraphPort, ++*token, graph->handle), GPR_OP_BASIC_RESULT, a);
+    *graph = {};
+}
+
 void tone(ArAnswer *a, uint32_t *token, unsigned level, void (*during)(void *), void *context)
 {
-    constexpr uint64_t kLow = 0x92900000ull + 0xc00000ull - 0x10000ull;
-    static Window low;                                      // stays open: the processor may have been told of it
-    constexpr uint32_t kBytes = 64 * 1024, kPort = 0x2001;
-    static uint8_t packet[GPR_MAX_PACKET];
-    const ArFormat format = {48000, 16, 2};
+    constexpr uint32_t kBytes = kLowBytes;
     constexpr uint32_t kAddress = 0x10000000;               // the translated way: what the processor is told; the unit turns it into the buffer's place
     uint64_t at = 0;
     int16_t *samples = nullptr;
@@ -882,75 +945,279 @@ void tone(ArAnswer *a, uint32_t *token, unsigned level, void (*during)(void *), 
             static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), kBytes, 16384);
         IOByteCount run = 0;
         const uint64_t real = memory && memory->prepare() == kIOReturnSuccess ? memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone) : 0;
-        const int context = real && run >= kBytes ? translate(real, kBytes, kAddress) : -1;
-        if (context >= 0) before("the first stream sent to the context", static_cast<uint64_t>(context));
-        const bool first = context >= 0 && letThrough(0x1001, 0x80, context);
-        if (first) before("the second stream sent to the context", static_cast<uint64_t>(context));
-        const bool second = first && letThrough(0x1061, 0x20, context);
+        const int context7 = real && run >= kBytes ? translate(real, kBytes, kAddress) : -1;
+        if (context7 >= 0) before("the first stream sent to the context", static_cast<uint64_t>(context7));
+        const bool first = context7 >= 0 && letThrough(0x1001, 0x80, context7);
+        if (first) before("the second stream sent to the context", static_cast<uint64_t>(context7));
+        const bool second = first && letThrough(0x1061, 0x20, context7);
         IOLog("Surface audio: tone: buffer %s (%u bytes in one piece, %s 4 GiB), context %d, stream entries %u %u\n", real ? "there" : "not there", static_cast<unsigned>(run),
-              real >> 32 ? "above" : "below", context, unsigned(first), unsigned(second));
+              real >> 32 ? "above" : "below", context7, unsigned(first), unsigned(second));
         onDisk();
         if (!first || !second) return;                      // the buffer stays: the unit may have been told of it
         at = kAddress;
         samples = static_cast<int16_t *>(memory->getBytesNoCopy());
     } else {
-        const bool there = low.open(kLow, kBytes, kIOMapWriteCombineCache), fit = there && usable(low, kBytes);
+        const bool there = gLow.open(kLow, kBytes, kIOMapWriteCombineCache), fit = there && usable(gLow, kBytes);
         const bool first = fit && letThrough(0x1001, 0x80), second = first && letThrough(0x1061, 0x20);
         IOLog("Surface audio: tone: buffer in the video firmware's unused memory at %llx: opened %u, every page reads and writes %u; stream entries %u %u\n", kLow, unsigned(there),
               unsigned(fit), unsigned(first), unsigned(second));
         onDisk();
         if (!first || !second) return;
         at = kLow;
-        samples = const_cast<int16_t *>(reinterpret_cast<volatile int16_t *>(low.at));
+        samples = const_cast<int16_t *>(reinterpret_cast<volatile int16_t *>(gLow.at));
         bzero(samples, kBytes);
     }
-    uint32_t phase = 0, handle = 0;
-    auto step = [&](const char *what, uint32_t length, uint32_t expected) {
-        if (!length) { IOLog("Surface audio: tone: %s: no request made\n", what); return false; }
-        if (!request(packet, length, expected, a)) { IOLog("Surface audio: tone: %s: no answer\n", what); return false; }
-        IOLog("Surface audio: tone: %s: answer %x, status %d\n", what, a->opcode, static_cast<int32_t>(a->status));
-        return a->opcode == expected && !a->status;
-    };
-    // The same, with its line on the disk before the next step: for the steps where time does not matter.
-    auto slowly = [&](const char *what, uint32_t length, uint32_t expected) { const bool done = step(what, length, expected); onDisk(); return done; };
-    bool device = false, stream = false, mapped = false, started = false;
-    do {
-        if (!(device = slowly("device opened", surfaceTone::openDevice(packet, sizeof packet, kPort, ++*token), GPR_OP_BASIC_RESULT))) break;
-        if (!slowly("device set", surfaceTone::configDevice(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
-        if (!(stream = slowly("stream opened", ar_open_playback_stream(packet, sizeof packet, kPort, ++*token), GPR_OP_BASIC_RESULT))) break;
-        if (!slowly("stream set", ar_config_playback_stream(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
-        if (!slowly("stream's input set", ar_config_playback_shmem(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
-        if (!(mapped = slowly("buffer made known", ar_map(packet, sizeof packet, kPort, ++*token, at | 1ull << 32, kBytes), AR_OP_MEM_MAP_DONE))) break;
-        handle = a->handle;
-        if (!slowly("device prepared", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) break;
-        if (!slowly("stream prepared", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) break;
-        started = true;
-        if (!step("device started", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_START, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) break;
-        if (!step("stream started", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_START, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) break;
-        for (unsigned n = 0; n < 12; ++n) {                 // twelve buffers of 16384 frames: four seconds
+    uint32_t phase = 0;
+    Graph graph = {};
+    if (graphUp(&graph, "tone", true, a, token, at, kBytes)) {
+        unsigned n = 0;
+        for (; n < 12; ++n) {                               // twelve buffers of 16384 frames: four seconds
             surfaceTone::fill(samples, kBytes / 4, &phase);
             publish();
             const uint64_t began = milliseconds();
-            if (!request(packet, ar_write(packet, sizeof packet, kPort, ++*token, at | 1ull << 32, handle, kBytes), AR_OP_WRITE_DONE, a) || a->opcode != AR_OP_WRITE_DONE || a->status) {
+            if (!request(gPacket, ar_write(gPacket, sizeof gPacket, kGraphPort, ++*token, at | 1ull << 32, graph.handle, kBytes), AR_OP_WRITE_DONE, a) || a->opcode != AR_OP_WRITE_DONE || a->status) {
                 IOLog("Surface audio: tone: buffer %u not played: answer %x, status %d\n", n + 1, a->opcode, static_cast<int32_t>(a->status));
                 break;
             }
             if (n < 3 || n == 11) IOLog("Surface audio: tone: buffer %u taken after %llu ms\n", n + 1, milliseconds() - began);
             if (n == 5 && during) during(context);
         }
+        gTonePlayed = n == 12 && level != 7;
         IOSleep(400);                                       // the last buffer plays out
-    } while (false);
+    }
     onDisk();
     faults("after the tone");
     translated("after the tone");
-    if (started) {
-        (void)step("stream stopped", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_PLAY), GPR_OP_BASIC_RESULT);
-        (void)step("device stopped", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT);
-    }
-    if (stream) (void)step("stream closed", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_CLOSE, AR_SG_PLAY), GPR_OP_BASIC_RESULT);
-    if (device) (void)step("device closed", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_CLOSE, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT);
-    if (mapped) (void)step("buffer forgotten", ar_unmap(packet, sizeof packet, kPort, ++*token, handle), GPR_OP_BASIC_RESULT);
+    graphDown(&graph, "tone", a, token);
     if (stateBits() & kFatal) crashReason();
+}
+
+// ---- the sound device for macOS (surface-audio=8, round 78; written before the tone was confirmed audible) ------------------------------------
+// macOS gets a sound device from UniXNU-sheng's plug-in for the audio server (hal/ShengAudioPlugIn.c, built unchanged into the
+// bundle by tools/build-sound-device.py) and that project's kernel service for it (ShengAudioService.cpp, built unchanged with this
+// driver). The service hands the plug-in three pieces of memory this driver owns: a control page, a ring the plug-in writes the
+// mixed sound into, and a ring for a microphone (there is none yet: it stays silent and is never marked ready). Volume and mute
+// are the plug-in's (it scales what it writes). SurfaceSound.h says how the ring is read.
+//
+// What this driver does with it: while the audio server plays, the playing graph of the tone is up and a period of 10 ms goes to
+// the audio processor each time one is due, into one of eight buffers at the start of the same memory the tone used. The speaker
+// path (link, streams, speaker block) stays up from the tone on; the amplifiers' output stages are on only while sound plays.
+// Every start is the tone's whole proven sequence (open to start) and every stop its whole way back: nothing is assumed about what
+// the audio processor allows in between. A stop waits until what the plug-in had written has been handed over (0.6 s at most), or
+// the end of every sound would be cut by the lead the plug-in writes ahead with.
+struct Speakers { surface_swr_io *link; uint8_t *counters; const surface_swr_port *streams; unsigned amplifiers; };
+struct Sound {
+    IOBufferMemoryDescriptor *control, *out, *in;
+    ShengAudioControl *c;
+    int16_t *ring;
+    volatile uint32_t want;                                 // ShengAudioOutputRunning: the audio server plays
+    bool running;
+    Graph graph;
+    uint64_t sent, stopAsked;                               // the sample time after the last period handed over; when the stop was asked (ms)
+    uint32_t token[surfaceSound::kSlots];                   // the request each buffer is out with; 0: free
+    uint32_t starts, failures, done, refused, leftOut, dry, busy, requests;
+    uint32_t ceiling;                                       // the loudest macOS may play, Q15 (SurfaceSound.h)
+};
+Sound *gSound;
+
+bool soundAnswer(const uint8_t *bytes, uint32_t length)
+{
+    Sound *s = gSound;
+    GprPacket p;
+    if (!s || gpr_decode(bytes, length, &p) != GprOk || !p.token) return false;
+    for (unsigned i = 0; i < surfaceSound::kSlots; ++i) {
+        if (s->token[i] != p.token) continue;
+        s->token[i] = 0;
+        uint32_t status = 1;                                // anything but "played" for this request is a refusal
+        if (p.opcode == AR_OP_WRITE_DONE && p.payload_bytes >= 16) memcpy(&status, p.payload + 12, 4);
+        if (status) ++s->refused; else ++s->done;
+        return true;
+    }
+    return false;
+}
+
+Sound *soundSetup()
+{
+    constexpr size_t kPage = 4096;
+    auto pages = [](size_t bytes) { return (bytes + kPage - 1) & ~(kPage - 1); };
+    const size_t outBytes = pages(size_t(SHENG_AUDIO_RING_FRAMES) * SHENG_AUDIO_OUT_CHANNELS * 2), inBytes = pages(size_t(SHENG_AUDIO_RING_FRAMES) * SHENG_AUDIO_IN_CHANNELS * 2);
+    const IOOptionBits shared = static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryKernelUserShared);
+    Sound *s = static_cast<Sound *>(IOMallocZero(sizeof(Sound)));
+    if (!s) return nullptr;
+    s->control = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, kPage, kPage);
+    s->out = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, outBytes, kPage);
+    s->in = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, inBytes, kPage);
+    if (!s->control || !s->out || !s->in) return nullptr;   // what was made stays: nothing else has seen it
+    s->c = static_cast<ShengAudioControl *>(s->control->getBytesNoCopy());
+    s->ring = static_cast<int16_t *>(s->out->getBytesNoCopy());
+    bzero(s->c, kPage);
+    bzero(s->ring, outBytes);
+    bzero(s->in->getBytesNoCopy(), inBytes);
+    // How far ahead of its time the plug-in writes a frame. UniXNU-sheng uses 300 ms on macOS (the audio server's cycles come late);
+    // surface-audio-lead=<ms> changes it, between 80 and 600.
+    unsigned leadMs = 300;
+    PE_parse_boot_argn("surface-audio-lead", &leadMs, sizeof(leadMs));
+    if (leadMs < 80) leadMs = 80;
+    if (leadMs > 600) leadMs = 600;
+    unsigned most = surfaceSound::kCeilingPercent;
+    PE_parse_boot_argn("surface-audio-max", &most, sizeof(most));
+    s->ceiling = surfaceSound::ceilingQ15(most);
+    mach_timebase_info_data_t base = {};
+    clock_timebase_info(&base);
+    ShengAudioControl *c = s->c;
+    c->rate = SHENG_AUDIO_RATE; c->out_channels = SHENG_AUDIO_OUT_CHANNELS; c->in_channels = SHENG_AUDIO_IN_CHANNELS;
+    c->period_frames = surfaceSound::kPeriod; c->ring_frames = SHENG_AUDIO_RING_FRAMES;
+    c->lead_frames = leadMs * (SHENG_AUDIO_RATE / 1000); c->in_lead_frames = 2 * surfaceSound::kPeriod;
+    c->zero_period_frames = c->lead_frames > 4096 ? SHENG_AUDIO_RING_FRAMES : 8192;       // as UniXNU-sheng chooses it on macOS
+    c->ticks_per_frame_q32 = surfaceSound::ticksPerFrameQ32(base.numer, base.denom);
+    c->out_anchor_host = c->in_anchor_host = mach_absolute_time();
+    c->volume_gain_q24 = 1u << 24;
+    c->version = SHENG_AUDIO_VERSION;
+    c->magic = SHENG_AUDIO_MAGIC;                           // last: the page is complete
+    return c->ticks_per_frame_q32 ? s : nullptr;
+}
+bool soundPublish()
+{
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (handle) native_audio_service_static_init();
+    const bool ready = handle && OSMetaClass::postModLoad(handle) == kOSReturnSuccess;
+    if (ready) sheng_audio_service_start();
+    return ready && native_audio_service[0] == 1;
+}
+
+void amplifiers(const Speakers *r, int on, bool say)
+{
+    for (unsigned i = 0; i < r->amplifiers; ++i) {
+        surface_wsa_stage out = {};
+        const int stage = surface_wsa_output(r->link, r->counters, r->streams[i].device, on, on ? 50 : 0, &out);
+        if (say || stage) IOLog("Surface audio: sound: amplifier %u output %s: %d, switch %02x state %02x status %02x errors %02x\n", r->streams[i].device, on ? "on" : "off", stage,
+                                out.switch_word, out.state, out.status, out.errors);
+    }
+}
+// One buffer to the audio processor, not waited for: its answer frees the buffer (soundAnswer).
+bool soundSend(Sound *s, uint32_t *token, unsigned slot)
+{
+    const uint32_t length = ar_write(gPacket, sizeof gPacket, kGraphPort, ++*token, (kLow + slot * surfaceSound::kSlotBytes) | 1ull << 32, s->graph.handle, surfaceSound::kPeriodBytes);
+    if (!length || qcom_glink_send(&g->link, g->packets, gPacket, length) != QcomGlinkOk) return false;
+    s->token[slot] = *token;
+    return true;
+}
+int16_t *soundBuffer(unsigned slot) { return const_cast<int16_t *>(reinterpret_cast<volatile int16_t *>(gLow.at + slot * surfaceSound::kSlotBytes)); }
+
+bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
+{
+    using namespace surfaceSound;
+    const bool say = s->starts < 3;                         // the first three in full; later ones only where they fail
+    const uint64_t began = milliseconds();
+    ++s->starts;
+    gGraphQuiet = !say;
+    amplifiers(r, 1, say);
+    bzero(soundBuffer(0), kSlots * kSlotBytes);
+    publish();
+    const bool up = graphUp(&s->graph, "sound", false, a, token, kLow, kLowBytes);
+    bool sent = up;
+    for (unsigned i = 0; sent && i < kDepth; ++i) sent = soundSend(s, token, i);    // silence first: what the processor holds while sound runs
+    if (!sent) {
+        ++s->failures;
+        IOLog("Surface audio: sound: start %u failed (graph %u, after %llu ms); %u failures so far\n", s->starts, unsigned(up), milliseconds() - began, s->failures);
+        graphDown(&s->graph, "sound", a, token);
+        memset(s->token, 0, sizeof s->token);
+        amplifiers(r, 0, say);
+        gGraphQuiet = false;
+        return false;
+    }
+    gGraphQuiet = false;
+    s->sent = firstPeriod(framesAt(mach_absolute_time(), s->c->out_anchor_host, s->c->ticks_per_frame_q32));
+    __atomic_store_n(&s->c->out_consumed, s->sent, __ATOMIC_RELEASE);       // the plug-in writes nothing before this
+    s->running = true;
+    s->stopAsked = 0;
+    __atomic_or_fetch(&s->c->state, ShengAudioOutputRunning | ShengAudioOutputReady, __ATOMIC_ACQ_REL);
+    if (say) IOLog("Surface audio: sound: start %u: playing after %llu ms, from sample time %llu\n", s->starts, milliseconds() - began, s->sent);
+    return true;
+}
+void soundStop(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
+{
+    const bool say = s->starts <= 3;
+    s->running = false;
+    __atomic_and_fetch(&s->c->state, ~(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
+    gGraphQuiet = !say;
+    graphDown(&s->graph, "sound", a, token);
+    gGraphQuiet = false;
+    memset(s->token, 0, sizeof s->token);
+    s->c->periods_done = s->done;
+    amplifiers(r, 0, say);
+    bzero(s->ring, size_t(SHENG_AUDIO_RING_FRAMES) * SHENG_AUDIO_OUT_CHANNELS * 2);     // what was written and not played must not sound a turn of the ring later
+    if (say) IOLog("Surface audio: sound: stop %u: %u periods played, %u refused, %u left out, ran dry %u times\n", s->starts, s->done, s->refused, s->leftOut, s->dry);
+}
+void soundFeed(Sound *s, uint32_t *token)
+{
+    using namespace surfaceSound;
+    uint32_t room = 0;
+    for (unsigned i = 0; i < kSlots; ++i) room += !s->token[i];
+    const Plan p = plan(s->sent, framesAt(mach_absolute_time(), s->c->out_anchor_host, s->c->ticks_per_frame_q32), room);
+    if (p.skipped) {                                        // their time has passed: cleared in the ring, not played
+        if (p.skipped >= SHENG_AUDIO_RING_FRAMES / kPeriod) bzero(s->ring, size_t(SHENG_AUDIO_RING_FRAMES) * SHENG_AUDIO_OUT_CHANNELS * 2);
+        else for (uint64_t t = s->sent; t < p.from; t += kPeriod) {
+            const uint32_t at = static_cast<uint32_t>(t % SHENG_AUDIO_RING_FRAMES), first = SHENG_AUDIO_RING_FRAMES - at < kPeriod ? SHENG_AUDIO_RING_FRAMES - at : kPeriod;
+            bzero(s->ring + kChannels * at, first * kChannels * 2);
+            bzero(s->ring, (kPeriod - first) * kChannels * 2);
+        }
+        s->leftOut += p.skipped;
+        s->sent = p.from;
+        s->c->play_resyncs = s->c->play_resyncs + 1;
+    }
+    if (p.count && room == kSlots) { ++s->dry; s->c->out_late = s->c->out_late + 1; }   // the processor had nothing left to play
+    unsigned slot = 0;
+    for (uint32_t n = 0; n < p.count; ++n) {
+        while (slot < kSlots && s->token[slot]) ++slot;
+        if (slot == kSlots) break;
+        take(s->ring, SHENG_AUDIO_RING_FRAMES, s->sent, soundBuffer(slot));
+        quieter(soundBuffer(slot), s->ceiling);
+        publish();
+        if (!soundSend(s, token, slot)) ++s->busy;          // no room on the link: this period is lost
+        else s->c->periods_sent = s->c->periods_sent + 1;
+        s->sent += kPeriod;
+    }
+    __atomic_store_n(&s->c->out_consumed, s->sent, __ATOMIC_RELEASE);
+    s->c->out_frames = s->sent;
+    s->c->periods_done = s->done;
+}
+
+// The driver's thread from here on: the link is turned as before, and the audio server's starts and stops are followed. Returns
+// when the processor has ended or the link is broken.
+void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
+{
+    Sound *s = soundSetup();
+    if (!s) { IOLog("Surface audio: sound: no memory for the device\n"); return; }
+    gSound = s;
+    const bool published = soundPublish();
+    IOLog("Surface audio: sound: device for macOS %s (service state %d): ring of %u frames, %u ms ahead, period %u frames, %llu ticks a frame, loudest %u%% of full scale\n", published ? "published" : "NOT published",
+          native_audio_service[0], s->c->ring_frames, s->c->lead_frames / (SHENG_AUDIO_RATE / 1000), s->c->period_frames, s->c->ticks_per_frame_q32 >> 32, s->ceiling * 100 / 32768);
+    onDisk();
+    if (!published) return;
+    uint64_t told = milliseconds();
+    while (turn()) {
+        const bool want = __atomic_load_n(&s->want, __ATOMIC_ACQUIRE) & ShengAudioOutputRunning;
+        if (want) s->stopAsked = 0;
+        if (want && !s->running && s->failures < 5) (void)soundStart(s, a, token, r);     // after five failed starts it is left alone
+        else if (!want && s->running) {
+            if (!s->stopAsked) s->stopAsked = milliseconds();
+            if (s->sent >= s->c->out_written || milliseconds() - s->stopAsked > 600) soundStop(s, a, token, r);
+        }
+        if (s->running) soundFeed(s, token);
+        if (milliseconds() - told > 60000) {
+            told = milliseconds();
+            const ShengAudioDiag *d = reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(s->c) + SHENG_AUDIO_DIAG_OFFSET);
+            IOLog("Surface audio: sound: state=%x processor=%x, asked %u, starts %u (%u failed), periods played %u refused %u left out %u, dry %u, link busy %u\n", s->c->state, g->bits,
+                  s->requests, s->starts, s->failures, s->done, s->refused, s->leftOut, s->dry, s->busy);
+            IOLog("Surface audio: sound: plug-in: loaded %u, opens %d, maps %d, writes %u of %u frames, volume %u/1000 set %u times, peak %u, ahead %d..%d frames, late %u, clock %u (%d)\n",
+                  d->loads, native_audio_service[1], native_audio_service[5], d->writes, d->io_frames, d->volume_milli, d->volume_sets, d->mix_peak, d->ahead_min, d->ahead_max,
+                  s->c->late_drops, d->host_clock, d->host_clock_result);
+        }
+        IOSleep(s->running ? 2 : 20);
+    }
+    s->running = false;
+    __atomic_and_fetch(&s->c->state, ~(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
 }
 
 extern "C" int surface_rail_on(const char *name, unsigned millivolt);
@@ -1073,9 +1340,9 @@ void speakerBus(unsigned level, ArAnswer *answer, uint32_t *token)
         }
         if (level >= 6 && amplifiers && on == 0) {
             onDisk();
-            struct Running { surface_swr_io *link; uint8_t *counters; const surface_swr_port *streams; unsigned amplifiers; } running = {&here, counters, streams, amplifiers};
+            Speakers running = {&here, counters, streams, amplifiers};
             tone(answer, token, level, [](void *c) {
-                const Running *r = static_cast<const Running *>(c);
+                const Speakers *r = static_cast<const Speakers *>(c);
                 for (unsigned i = 0; i < r->amplifiers; ++i) {
                     surface_wsa_stage out = {};
                     const int stage = surface_wsa_output(r->link, r->counters, r->streams[i].device, 1, 0, &out);
@@ -1094,6 +1361,13 @@ void speakerBus(unsigned level, ArAnswer *answer, uint32_t *token)
             surface_wsa_stage out = {};
             const int stage = surface_wsa_output(&here, counters, streams[i].device, 0, 0, &out);
             IOLog("Surface audio: amplifier %u output off: %d, switch %02x state %02x\n", streams[i].device, stage, out.switch_word, out.state);
+        }
+        // surface-audio=8: with the path still up, the sound device for macOS. Only after a tone that played to its end in this boot.
+        if (level >= 8 && amplifiers && on == 0) {
+            if (gTonePlayed) {
+                const Speakers speakers = {&here, counters, streams, amplifiers};
+                serve(answer, token, &speakers);
+            } else IOLog("Surface audio: sound: no device for macOS: the tone did not play to its end\n");
         }
         if (amplifiers) {
             const int off = surface_swr_streams(&here, counters, streams, amplifiers, 0, &ports);
@@ -1184,6 +1458,25 @@ void audioThread(void *, wait_result_t)
     thread_terminate(current_thread());
 }
 }  // namespace
+
+// What UniXNU-sheng's service asks of the driver behind it: the three pieces of memory (retained for the caller) and the requests.
+extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type)
+{
+    Sound *s = gSound;
+    IOBufferMemoryDescriptor *m = !s ? nullptr : type == ShengAudioMemoryControl ? s->control : type == ShengAudioMemoryOutput ? s->out : type == ShengAudioMemoryInput ? s->in : nullptr;
+    if (m) m->retain();
+    return m;
+}
+extern "C" int sheng_audio_request(uint32_t selector)
+{
+    Sound *s = gSound;
+    if (!s) return -1;
+    s->requests = s->requests + 1;
+    if (selector == ShengAudioStartOutput) __atomic_or_fetch(&s->want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
+    else if (selector == ShengAudioStopOutput) __atomic_and_fetch(&s->want, ~ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
+    else if (selector != ShengAudioStartInput && selector != ShengAudioStopInput) return -1;   // the microphone: accepted, nothing to do yet
+    return 0;
+}
 
 extern "C" void surface_audio_probe(void)
 {

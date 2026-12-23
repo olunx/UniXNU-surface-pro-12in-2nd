@@ -12,7 +12,11 @@ typedef int wait_result_t;
 typedef struct thread *thread_t;
 typedef void (*thread_continue_t)(void *, wait_result_t);
 enum { kIOMapAnywhere = 1, kIOMapInhibitCache = 0x100, kIOMapWriteCombineCache = 0x400, kIOMapReadOnly = 0x1000, kIODirectionInOut = 3, kIOMemoryPhysicallyContiguous = 0x10,
-       kIOMemoryMapperNone = 0x800, kIOReturnSuccess = 0, KERN_SUCCESS = 0 };
+       kIOMemoryMapperNone = 0x800, kIOMemoryKernelUserShared = 0x10000, kIOReturnSuccess = 0, KERN_SUCCESS = 0, kOSReturnSuccess = 0 };
+struct mach_timebase_info_data_t { uint32_t numer, denom; };
+struct kmod_info_t { const char *name; };
+extern kmod_info_t g_kernel_kmod_info;
+struct OSMetaClass { static void *preModLoad(const char *); static int postModLoad(void *); };
 extern void *const kernel_task;
 extern "C" {
 void IOLog(const char *, ...);                             // uint64_t is another type here than on the Mac: formats are checked in the build
@@ -26,6 +30,7 @@ void bzero(void *, size_t);
 bool PE_parse_boot_argn(const char *, void *, int);
 bool PE_parse_boot_arg_str(const char *, char *, int);
 uint64_t mach_absolute_time(void);
+void clock_timebase_info(mach_timebase_info_data_t *);
 void absolutetime_to_nanoseconds(uint64_t, uint64_t *);
 int kernel_thread_start(thread_continue_t, void *, thread_t *);
 void thread_deallocate(thread_t);
@@ -45,6 +50,8 @@ struct IOBufferMemoryDescriptor {
     uint64_t at;
     static IOBufferMemoryDescriptor *inTaskWithOptions(void *, IOOptionBits, uint64_t, uint64_t);
     int prepare() { return 0; }
+    void retain() { ++retains; }
+    unsigned retains = 0;
     void *getBytesNoCopy() { return bytes; }
     uint64_t getPhysicalSegment(uint64_t, IOByteCount *, IOOptionBits);
     uint64_t size;

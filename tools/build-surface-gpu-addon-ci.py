@@ -119,7 +119,7 @@ def add_files(addon, directory):
         name = path.relative_to(directory).as_posix().encode() + b'\0'
         content = path.read_bytes()
         packed = zlib.compress(content, 9)
-        mode = 0o755 if path.parent.name in ('bin', 'sbin') or path.suffix == '.dylib' else 0o600 if path.suffix == '.conf' else 0o644
+        mode = 0o755 if path.parent.name in ('bin', 'sbin', 'MacOS') or path.suffix == '.dylib' else 0o600 if path.suffix == '.conf' else 0o644
         body += struct.pack('<IIQQ', len(name), mode, len(content), len(packed)) + padded(name) + padded(packed)
         count += 1
         print(f'{mode:o} {len(content):>10} {name[:-1].decode()}')

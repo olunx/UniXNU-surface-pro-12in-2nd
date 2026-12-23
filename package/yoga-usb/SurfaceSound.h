@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The sound device for macOS, the part without hardware: where "now" is on the device's timeline, which periods to hand to the
+// audio processor, and taking a period out of the ring the audio server's plug-in writes into. Used by SurfaceAudio.cpp, checked by
+// tests/surface-sound.cpp.
+//
+// The plug-in is UniXNU-sheng's (hal/ShengAudioPlugIn.c), unchanged, and so is the shared layout (ShengAudioAbi.h): sample time t
+// lives at frame t % ring; sample time 0 plays at host time `anchor`, and one frame lasts ticksPerFrameQ32 / 2^32 host ticks, by
+// the host's clock for the whole boot. The plug-in writes each frame at least `lead` frames before its time; this side takes a
+// period out of the ring kDepth periods before its time, clears it there and hands it to the audio processor, which holds about
+// that many periods, so the frame leaves the speaker close to its time.
+//
+// The audio processor plays by its own clock, the timeline runs by the host's. When the processor is the slower one its buffers
+// are all in use when a period is due, this side falls behind and, once it is further behind than the buffers can hold, leaves
+// periods out (counted); when it is the faster one it runs dry for a moment. UniXNU-sheng's own engine steers more finely; this is
+// the first version, to be heard before it is refined.
+#pragma once
+#include <stdint.h>
+#include <string.h>
+
+namespace surfaceSound {
+constexpr uint32_t kRate = 48000, kPeriod = 480 /* 10 ms */, kSlots = 8, kSlotBytes = 4096, kDepth = 4, kChannels = 2;
+constexpr uint32_t kPeriodBytes = kPeriod * kChannels * 2;
+
+// Host ticks per frame as 32.32, from the kernel's time base (nanoseconds per tick = numer / denom). 128 bits: with a 19.2 MHz
+// timer the product does not fit 64 (UniXNU-sheng's finding).
+inline uint64_t ticksPerFrameQ32(uint32_t numer, uint32_t denom)
+{
+    return numer ? static_cast<uint64_t>((static_cast<__uint128_t>(1000000000ull) * denom << 32) / (static_cast<uint64_t>(kRate) * numer)) : 0;
+}
+// The sample time that plays at host time `now`.
+inline uint64_t framesAt(uint64_t now, uint64_t anchor, uint64_t ticksPerFrame)
+{
+    return now > anchor && ticksPerFrame ? static_cast<uint64_t>((static_cast<__uint128_t>(now - anchor) << 32) / ticksPerFrame) : 0;
+}
+// The first period to hand over when playing starts at sample time `play`: the one kDepth periods ahead, on a period's boundary.
+inline uint64_t firstPeriod(uint64_t play) { return (play + kDepth * kPeriod + kPeriod - 1) / kPeriod * kPeriod; }
+
+struct Plan {
+    uint64_t from;                                          // the sample time of the first period to hand over
+    uint32_t count;                                         // how many, one after the other
+    uint32_t skipped;                                       // periods before `from` that are left out: their time has passed
+};
+// What to hand over now. `sent` is the sample time after the last period handed over, `play` the sample time that plays now,
+// `room` the buffers not in use.
+inline Plan plan(uint64_t sent, uint64_t play, uint32_t room)
+{
+    Plan p = {sent, 0, 0};
+    const uint64_t due = (play + kDepth * kPeriod) / kPeriod * kPeriod;     // every period that begins before this is due
+    if (due <= sent) return p;
+    uint64_t behind = (due - sent) / kPeriod;
+    if (behind > kSlots) {                                  // further than the buffers hold: only what can still be in time
+        p.skipped = static_cast<uint32_t>(behind - 1);
+        p.from = due - kPeriod;
+        behind = 1;
+    }
+    p.count = behind < room ? static_cast<uint32_t>(behind) : room;
+    return p;
+}
+
+// One period at sample time `t` out of the ring (interleaved 16-bit, `ringFrames` frames, a power of two or not), cleared there.
+inline void take(int16_t *ring, uint32_t ringFrames, uint64_t t, int16_t *to)
+{
+    const uint32_t at = static_cast<uint32_t>(t % ringFrames), first = ringFrames - at < kPeriod ? ringFrames - at : kPeriod;
+    memcpy(to, ring + kChannels * at, first * kChannels * 2);
+    memset(ring + kChannels * at, 0, first * kChannels * 2);
+    if (first < kPeriod) {
+        memcpy(to + kChannels * first, ring, (kPeriod - first) * kChannels * 2);
+        memset(ring, 0, (kPeriod - first) * kChannels * 2);
+    }
+}
+
+// The loudest this driver lets macOS play, as a part of full scale. The amplifiers take their gain from their registers and the
+// audio processor's graph has no speaker protection in it, so until the speakers have been heard at a known level full volume in
+// macOS is a fifth of full scale (-14 dB; the test tone is a tenth). surface-audio-max=<percent> sets it, 5 to 100.
+constexpr uint32_t kCeilingPercent = 20;
+inline uint32_t ceilingQ15(uint32_t percent)
+{
+    if (percent < 5) percent = 5;
+    if (percent > 100) percent = 100;
+    return (percent << 15) / 100;
+}
+inline void quieter(int16_t *period, uint32_t q15)
+{
+    if (q15 >= 1u << 15) return;
+    for (uint32_t i = 0; i < kPeriod * kChannels; ++i) period[i] = static_cast<int16_t>(period[i] * static_cast<int32_t>(q15) / 32768);
+}
+}  // namespace surfaceSound

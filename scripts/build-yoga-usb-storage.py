@@ -315,7 +315,8 @@ def main():
     sheng = Path(os.environ['SURFACE_WIFI_REFERENCE']).resolve() / 'package'
     includes += ['-idirafter', str(sheng)]
     shared = [sheng / f'{name}.c' for name in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomQrtr', 'QcomRpmh', 'QcomSmem', 'QcomSmp2p', 'ShengGpr', 'ShengAudioReach')]
-    sources = [base, adapted / 'NativeUfs.cpp', adapted / 'NativeRamBlock.cpp',
+    # The service UniXNU-sheng's sound plug-in opens, unchanged; SurfaceAudio.cpp is the driver behind it (surface-audio=8).
+    sources = [base, sheng / 'ShengAudioService.cpp', adapted / 'NativeUfs.cpp', adapted / 'NativeRamBlock.cpp',
                adapted / 'SourceStorage.cpp', adapted / 'SourceRootPolicies.cpp',
                reference / 'SourceRootBinding.cpp', yoga / 'YogaUsbTransport.cpp', yoga / 'YogaBootLog.cpp', yoga / 'YogaKeyEvents.cpp', yoga / 'YogaWatchdog.cpp',
                cdc / 'YogaUsbConsole.cpp', cdc / 'qcom-dwc3.c',
@@ -325,7 +326,7 @@ def main():
                ROOT / 'kits/VerifiedRoot/adapters/xnu_crypto.c', anchor]
     latency = None
 ''' + script[last:]
-    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'SurfaceBattery.cpp', 'SurfaceBacklight.cpp'):")
+    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'SurfaceBattery.cpp', 'SurfaceBacklight.cpp', 'ShengAudioService.cpp'):")
     # The serial device for macOS's Bluetooth service is BSD kernel code.
     script = replace(script, "'WifiFirmware.c', 'BluetoothFirmware.c'}", "'WifiFirmware.c', 'BluetoothFirmware.c', 'qbt_tty.c', 'surface_cell_ctl.c', 'surface_backlight_ctl.c'}")
     script = replace(script, '        result = subprocess.run(command, cwd=record', "        if source.name == 'qbt_tty.c':\n            command.append('-Wno-sign-compare')\n        if source in shared:\n            command.append('-Wno-error')\n"

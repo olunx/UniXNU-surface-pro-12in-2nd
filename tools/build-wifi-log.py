@@ -24,6 +24,10 @@ about scans, power, joining or a failure ('Surface wifi log:'), and where airpor
 /usr/bin/sample over two seconds ('Surface wifi sample:', the call graph only, 120 lines at most: names of functions, no data of
 the process).
 
+In a boot whose arguments ask for the sound device (audio at 8), the same job then says what the system's audio service did with
+this port's plug-in ('Surface sound log:'): the audio programs that run, what lies in the plug-in directory, and the audio
+service's lines that name the plug-in, a driver or a failure (40 at most). The kernel's half is in the boot log already.
+
 It also removes the launchd agent of round 62 (GIGACAGE_ENABLED), which stays on the Data volume once written. No program of Apple's
 is changed, taken apart or run by hand.
 
@@ -64,10 +68,18 @@ SAMPLE = ("; if [ -x /usr/bin/sample ]; then /usr/bin/sample airportd 2 -mayDie 
 LATER = ("/usr/bin/log show --last 3m --info --style compact --predicate '" + PROGRAMS + "' 2>&1 | "
          "/usr/bin/grep -v -E '" + NOISE + "|_healthCheckTimerHandler' | /usr/bin/grep -E -i '" + WORDS + "' | /usr/bin/tail -n 150 | " + MASK +
          " | /usr/bin/sed 's/^/Surface wifi log: /' > /dev/console")
+SOUND = ("; case \"$(/usr/sbin/sysctl -n kern.bootargs)\" in *audio:8*|*surface-audio=8*) "
+         "{ /bin/ps -axo pid,etime,comm | /usr/bin/grep -E 'coreaudiod|Core-Audio-Driver|audiomxd' | /usr/bin/grep -v grep; "
+         "/bin/ls /Library/Audio/Plug-Ins/HAL 2>&1 | /usr/bin/head -n 6; "
+         "/usr/bin/log show --last 3m --info --style compact --predicate "
+         "'process == \"coreaudiod\" OR process CONTAINS \"Core-Audio-Driver\" OR eventMessage CONTAINS \"ShengAudio\"' 2>&1 | "
+         "/usr/bin/grep -E -i 'ShengAudio|plug-?in|driver|fail|error|denied|sandbox|not ' | /usr/bin/grep -v Timestamp | "
+         "/usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/tail -n 40; } | " + MASK +
+         " | /usr/bin/sed 's/^/Surface sound log: /' > /dev/console ;; esac")
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist; '
     'case "$(/usr/sbin/sysctl -n kern.bootargs)" in *wifi:*|*surface-wifi=*) ;; *) exit 0 ;; esac; '
-    '/bin/sleep 45; ' + P2P + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE)
+    '/bin/sleep 45; ' + P2P + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND)
 
 
 def main():

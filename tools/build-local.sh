@@ -312,6 +312,9 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-log.py "$RUNNER_TEMP/wifi-l
 say "Build the stand-in for system services that cannot run on this board (Wi-Fi waits for one of them)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-absent-service.py "$UNIXNU_OUT_DIR/tree" "$RUNNER_TEMP/absent-service"
 
+say "Build the sound device's plug-in for macOS (the reference project's, unchanged)"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-sound-device.py "$SURFACE_WIFI_REFERENCE" "$RUNNER_TEMP/sound-device"
+
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --tree "$UNIXNU_OUT_DIR/tree" \
@@ -323,6 +326,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --extra "$RUNNER_TEMP/display-sizes" \
     --extra "$RUNNER_TEMP/wifi-log" \
     --extra "$RUNNER_TEMP/absent-service" \
+    --extra "$RUNNER_TEMP/sound-device" \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"

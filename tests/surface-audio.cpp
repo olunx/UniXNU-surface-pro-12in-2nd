@@ -13,6 +13,14 @@
 #include "../package/yoga-usb/SurfaceAudio.cpp"
 
 void *const kernel_task = nullptr;
+kmod_info_t g_kernel_kmod_info = {"kernel"};
+extern "C" { volatile int32_t native_audio_service[8]; }
+static unsigned classesRegistered;
+void *OSMetaClass::preModLoad(const char *name) { assert(!strcmp(name, "kernel")); static int handle; return &handle; }
+int OSMetaClass::postModLoad(void *) { return classesRegistered == 1 ? 0 : 5; }
+extern "C" void native_audio_service_static_init(void) { ++classesRegistered; }
+static bool noService;                                      // the service's start fails
+extern "C" void sheng_audio_service_start(void) { native_audio_service[0] = noService ? -2 : 1; }
 uint64_t max_mem = 6ull << 30;
 static std::map<uint64_t, std::vector<uint8_t>> chip;
 static std::map<uint64_t, uint64_t> shared;                 // handle -> address
@@ -34,9 +42,17 @@ void *IOMallocZero(size_t n) { return calloc(1, n); }
 void *IOMallocData(size_t n) { return malloc(n); }
 void IOFree(void *p, size_t) { free(p); }
 void IOFreeData(void *p, size_t) { free(p); }
-bool PE_parse_boot_argn(const char *n, void *v, int) { if (strcmp(n, "surface-audio")) return false; *static_cast<unsigned *>(v) = level; return true; }
+static unsigned loudest;                                    // surface-audio-max, 0: not given
+bool PE_parse_boot_argn(const char *n, void *v, int)
+{
+    if (!strcmp(n, "surface-audio-max") && loudest) { *static_cast<unsigned *>(v) = loudest; return true; }
+    if (strcmp(n, "surface-audio")) return false;
+    *static_cast<unsigned *>(v) = level;
+    return true;
+}
 bool PE_parse_boot_arg_str(const char *, char *, int) { return false; }
 uint64_t mach_absolute_time(void) { return now; }
+void clock_timebase_info(mach_timebase_info_data_t *b) { *b = {1, 1}; }                 // this model's tick is a nanosecond
 void absolutetime_to_nanoseconds(uint64_t t, uint64_t *n) { *n = t; }
 int kernel_thread_start(thread_continue_t f, void *c, thread_t *) { f(c, 0); return 0; }
 void thread_deallocate(thread_t) {}
@@ -62,7 +78,8 @@ IOMemoryMap *IODeviceMemory::map(IOOptionBits)
 IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithOptions(void *, IOOptionBits, uint64_t n, uint64_t)
 {
     static uint64_t next = 0x900000000;
-    auto *d = new IOBufferMemoryDescriptor{nullptr, next, n};
+    auto *d = new IOBufferMemoryDescriptor();
+    d->at = next; d->size = n;
     next += n + 0x10000;
     d->bytes = static_cast<uint8_t *>(calloc(1, n));
     chip[d->at] = {};
@@ -134,6 +151,8 @@ void surface_audio_test_secure(uint64_t *x0, uint64_t *x1, uint64_t *x2, uint64_
 // ---- the other processors ----
 static bool twoThere;                                                  // the speaker link makes frames and two devices are on it
 static uint32_t refuseAt;                                               // which of the tone's requests the model refuses, counted from 1
+static std::vector<int16_t> played;                                     // the sound device's periods as the processor got them, in order
+static std::vector<uint32_t> playedAt;                                  // and the buffer each came in
 static struct Peer {
     QcomSmem memory; QcomSmemPartition part; QcomGlink link; QcomQrtr names; QcomGlinkChannel *router, *audio; bool up, linked, asked, told, open; uint32_t queries;
     uint8_t a[8 * 1200], b[20 * 512]; std::vector<std::vector<uint8_t>> out; std::vector<uint32_t> clocks;
@@ -152,6 +171,16 @@ static void audioIn(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t n)
              p.opcode == AR_OP_GRAPH_CLOSE || p.opcode == AR_OP_MEM_MAP || p.opcode == AR_OP_MEM_UNMAP || p.opcode == AR_OP_WRITE) {
         dsp.graph.push_back(p.opcode);
         const bool refused = refuseAt && dsp.graph.size() == refuseAt;
+        if (p.opcode == AR_OP_WRITE && !refused) {                      // a period of the sound device: 1920 bytes in one of its eight buffers
+            uint32_t low, high, handle, count; memcpy(&low, p.payload, 4); memcpy(&high, p.payload + 4, 4); memcpy(&handle, p.payload + 8, 4); memcpy(&count, p.payload + 12, 4);
+            assert(high == 1 && handle == 0x44);
+            if (count == 1920) {
+                assert(low >= kLowBuffer && (low - kLowBuffer) % 4096 == 0 && (low - kLowBuffer) / 4096 < 8);
+                const int16_t *from = reinterpret_cast<const int16_t *>(chip[kLowBuffer].data() + (low - kLowBuffer));
+                played.insert(played.end(), from, from + 960);
+                playedAt.push_back((low - kLowBuffer) / 4096);
+            }
+        }
         if (p.opcode == AR_OP_MEM_MAP && !refused) { op = AR_OP_MEM_MAP_DONE; body[0] = 0x44; memcpy(&dsp.mapped, p.payload + 8, 8); }
         else if (p.opcode == AR_OP_WRITE && !refused) { op = AR_OP_WRITE_DONE; memcpy(body, p.payload, 8); body[8] = 0x44; bytes = 16; }
         else { op = GPR_OP_BASIC_RESULT; memcpy(body, &p.opcode, 4); body[4] = refused ? 2 : 0; bytes = 8; }
@@ -199,6 +228,41 @@ static void processor()
     while (!dsp.out.empty() && qcom_glink_send(&dsp.link, dsp.audio, dsp.out[0].data(), dsp.out[0].size()) == 0) dsp.out.erase(dsp.out.begin());
 }
 static unsigned budget;
+// The audio server and UniXNU-sheng's plug-in, as far as this driver sees them: once the device is there it asks for the memory,
+// starts, writes every frame a lead ahead of its time (the frame's own sample time, folded, so what is played can be checked),
+// stops, and does both once more.
+static unsigned serverTurns;
+static uint64_t serverWritten, firstWritten[2];
+extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type);
+extern "C" int sheng_audio_request(uint32_t selector);
+static int16_t tune(uint64_t t) { return static_cast<int16_t>(t % 20000 + 1); }
+static void audioServer()
+{
+    if (!gSound || native_audio_service[0] != 1) return;
+    const unsigned turn = ++serverTurns;
+    ShengAudioControl *c = gSound->c;
+    if (turn == 1) {
+        assert(sheng_audio_memory(ShengAudioMemoryControl)->getBytesNoCopy() == c && sheng_audio_memory(ShengAudioMemoryOutput) && sheng_audio_memory(ShengAudioMemoryInput) && !sheng_audio_memory(3));
+        assert(gSound->control->retains == 1 && c->magic == SHENG_AUDIO_MAGIC && c->version == SHENG_AUDIO_VERSION && c->rate == 48000 && c->ring_frames == 65536 && c->period_frames == 480);
+        assert(c->lead_frames == 14400 && c->zero_period_frames == 65536 && c->ticks_per_frame_q32 == (1000000000ull << 32) / 48000 && c->out_anchor_host && !c->state);
+        assert(sheng_audio_request(9) == -1 && !sheng_audio_request(ShengAudioStartInput) && !sheng_audio_request(ShengAudioStopInput) && !gSound->want);
+    }
+    const bool playing = (turn >= 5 && turn < 1505) || (turn >= 2600 && turn < 3100);
+    if (turn == 5 || turn == 2600) { assert(!sheng_audio_request(ShengAudioStartOutput)); serverWritten = 0; }
+    if (turn == 1505 || turn == 3100) assert(!sheng_audio_request(ShengAudioStopOutput));
+    if (!playing) return;
+    const uint64_t at = surfaceSound::framesAt(now, c->out_anchor_host, c->ticks_per_frame_q32) + c->lead_frames, to = at + 512;
+    uint64_t t = serverWritten > at ? serverWritten : at;
+    if (!serverWritten) firstWritten[turn >= 2600] = t;
+    int16_t *ring = static_cast<int16_t *>(gSound->out->getBytesNoCopy());
+    for (; t < to; ++t) {
+        if (t < c->out_consumed) continue;
+        ring[2 * (t % 65536)] = static_cast<int16_t>(ring[2 * (t % 65536)] + tune(t));
+        ring[2 * (t % 65536) + 1] = static_cast<int16_t>(ring[2 * (t % 65536) + 1] + tune(t));
+    }
+    serverWritten = to;
+    c->out_written = to;
+}
 void IOSleep(unsigned ms)
 {
     now += ms * 1000000ull;
@@ -218,6 +282,7 @@ void IOSleep(unsigned ms)
         r[1] = 2; r[(672 + 0x24) / 4] = 0;
     }
     for (unsigned i = 0; i < (ms < 5 ? ms : 5); ++i) processor();
+    audioServer();
     if (!budget--) throw Ended();
 }
 void IODelay(unsigned) {}
@@ -238,7 +303,8 @@ static uint32_t linkVersion;
 extern "C" int surface_rail_on(const char *name, unsigned millivolt) { calls.push_back(std::string("rail ") + name + " " + std::to_string(millivolt)); return 0; }
 static void reset()
 {
-    chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0; gTranslated = nullptr;
+    chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0; gTranslated = nullptr; gSound = nullptr; gTonePlayed = false; gGraphQuiet = false;
+    played.clear(); playedAt.clear(); serverTurns = 0; serverWritten = 0; classesRegistered = 0; for (auto &word : native_audio_service) word = 0;
     for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {0x07660000ull, 0x1000}, {kLowBuffer, 0x10000}})
         chip[r.first].assign(r.second, r.first == kCode || r.first == kTree ? 0xee : 0);
     uint32_t *m = words(kSmem); const uint32_t toc = (kSmemBytes - 0x1000) / 4;
@@ -377,6 +443,61 @@ int main()
     noStage = true;                                         // a unit without first-stage translation: the same
     assert(run(7) == 1 && said("no translation: control=") && said("looks right 0") && !said("device opened") && dsp.graph.empty() && !words(kSmmu)[0x200 + 127]);
     noStage = false;
+    // Level 8, the sound device for macOS: after the tone the path stays up, the service is published, and the audio server's starts
+    // and stops are followed. What the processor gets: four periods of silence, then every period of the timeline in order, each
+    // frame once, from the first the plug-in wrote to the last, in the eight buffers in turn; then the graph is taken down.
+    loudest = 100;
+    assert(run(8) == 1 && said("buffer 12 taken after") && said("sound: device for macOS published (service state 1): ring of 65536 frames, 300 ms ahead, period 480 frames, 20833 ticks a frame, loudest 100% of full scale"));
+    assert(classesRegistered == 1 && gSound && !gSound->running && !gSound->failures && gSound->starts == 2 && !gSound->refused && !gSound->leftOut && !gSound->busy && gSound->requests == 7);
+    assert(said("sound: amplifier 1 output on: -1") && said("sound: start 1: playing after") && said("sound: stop 1: ") && said("sound: start 2: playing after") && said("sound: stop 2: "));
+    assert(said("sound: device opened: answer 2001005, status 0") && said("sound: buffer forgotten: answer 2001005, status 0") && !said("streams off"));   // the path stays up
+    {
+        const size_t periods = played.size() / 960;
+        assert(periods == gSound->done && periods > 200 && playedAt.size() == periods);
+        // Two runs of sound, each: four silent periods first, then the frames the plug-in wrote, each once and in order, to its last.
+        size_t at = 0;
+        for (unsigned session = 0; session < 2; ++session) {
+            const size_t begin = at;
+            for (; at < begin + 4 * 480; ++at) assert(!played[2 * at] && !played[2 * at + 1]);
+            while (at < played.size() / 2 && !played[2 * at]) ++at;                       // the lead: nothing was written for these times
+            assert(at > begin + 4 * 480 && at < played.size() / 2);
+            const uint64_t first = firstWritten[session];
+            assert(played[2 * at] == tune(first));
+            uint64_t t = first;
+            for (; at < played.size() / 2 && played[2 * at]; ++at, ++t) assert(played[2 * at] == tune(t) && played[2 * at + 1] == tune(t));
+            assert(t - first > (session ? 20000u : 60000u));                              // three seconds and one second of sound, to the last frame written
+            while (at < played.size() / 2 && at % 480) { assert(!played[2 * at]); ++at; } // the rest of the last period
+        }
+        assert(at == played.size() / 2);
+        for (size_t i = 1; i < 40; ++i) assert(playedAt[i] < 8);
+        const int16_t *ring = static_cast<const int16_t *>(gSound->out->getBytesNoCopy());
+        for (unsigned i = 0; i < 2 * 65536; ++i) assert(!ring[i]);                        // nothing left to sound a turn of the ring later
+        assert(!(gSound->c->state & (ShengAudioOutputRunning | ShengAudioOutputReady)) && gSound->c->out_consumed == gSound->sent && gSound->c->periods_done == gSound->done);
+        const std::vector<uint32_t> last(dsp.graph.end() - 5, dsp.graph.end());
+        assert((last == std::vector<uint32_t>{AR_OP_GRAPH_STOP, AR_OP_GRAPH_STOP, AR_OP_GRAPH_CLOSE, AR_OP_GRAPH_CLOSE, AR_OP_MEM_UNMAP}));
+    }
+    assert(said("sound: state=0 processor=") && said("sound: plug-in: loaded 0, opens 0"));   // the line of every minute
+    loudest = 0;                                            // not said: a fifth of full scale, every sample
+    assert(run(8) == 1 && said("loudest 19% of full scale") && gSound->done > 200);
+    {
+        size_t loud = 0;
+        for (size_t i = 0; i < played.size(); ++i) { assert(played[i] >= 0 && played[i] <= 20000 * 6553 / 32768 + 1); loud += played[i] != 0; }
+        size_t at = 4 * 480;
+        while (!played[2 * at]) ++at;
+        assert(loud > 100000 && played[2 * at] == tune(firstWritten[0]) * 6553 / 32768);
+    }
+    loudest = 100;
+    refuseAt = 28;                                          // the first request of the first start is refused: taken down, tried again, plays
+    assert(run(8) == 1 && said("sound: device opened: answer 2001005, status 2") && said("sound: start 1 failed (graph 0") && said("sound: start 2: playing after") && gSound->failures == 1);
+    assert(gSound->starts == 3 && gSound->done > 200);
+    refuseAt = 0;
+    noService = true;                                       // the service cannot be published: nothing is served, the driver goes on as before
+    assert(run(8) == 1 && said("sound: device for macOS NOT published (service state -2)") && played.empty() && said("streams off: 0"));
+    noService = false;
+    refuseAt = 13;                                          // the tone did not play to its end: no device
+    assert(run(8) == 1 && said("sound: no device for macOS: the tone did not play to its end") && !gSound && played.empty() && said("streams off: 0"));
+    refuseAt = 0;
+    assert(run(6) == 1 && !gSound && !said("sound:"));      // below level 8: the tone and nothing more
     twoThere = false;
     linkVersion = 0;
     assert(run(3) == 1 && !said("speaker bus"));                                             // not below level 4
@@ -386,6 +507,6 @@ int main()
     crash = true;       assert(run(2) == -80 && calls.back() == "bus off" && calls[calls.size() - 2] == "stop 36"); crash = false;   // stopped, and the bus voter taken back
     silent = true;      assert(run(2) == -80); silent = false;
     std::swap(file[0], file[1]); assert(run(2) == -45 && calls.empty()); std::swap(file[0], file[1]);      // made for other memory
-    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file\n");
+    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a failed start, the ceiling\n");
     return 0;
 }

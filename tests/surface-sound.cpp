@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SurfaceSound.h: the timeline, the plan of what to hand to the audio processor, and taking a period out of the ring.
+//   c++ -std=gnu++17 -Wall -Wextra -Werror -Ipackage/yoga-usb tests/surface-sound.cpp -o t && ./t
+#include "SurfaceSound.h"
+#include <assert.h>
+#include <stdio.h>
+#include <vector>
+using namespace surfaceSound;
+
+int main()
+{
+    // The time base this port runs with (24 MHz, timebase-hz=24000000: 125/3 ns a tick): 500 ticks a frame. And a 19.2 MHz timer.
+    assert(ticksPerFrameQ32(125, 3) == 500ull << 32 && ticksPerFrameQ32(625, 12) == 400ull << 32 && ticksPerFrameQ32(0, 1) == 0);
+    const uint64_t tick = ticksPerFrameQ32(125, 3), anchor = 1000000;
+    assert(framesAt(anchor, anchor, tick) == 0 && framesAt(anchor - 5, anchor, tick) == 0 && framesAt(anchor + 499, anchor, tick) == 0);
+    assert(framesAt(anchor + 500, anchor, tick) == 1 && framesAt(anchor + 24000000ull, anchor, tick) == 48000);
+    assert(framesAt(anchor + 24000000ull * 86400 * 30, anchor, tick) == 48000ull * 86400 * 30 && framesAt(5, 1, 0) == 0);   // a month; no rate
+
+    // Starting: the first period lies four periods ahead, on a boundary.
+    assert(firstPeriod(0) == 1920 && firstPeriod(1) == 2400 && firstPeriod(480) == 2400 && firstPeriod(100000) == 102240);
+    // In step: one period each time ten milliseconds have passed, none in between.
+    uint64_t sent = firstPeriod(100000);
+    assert(plan(sent, 100000, 8).count == 0 && plan(sent, 100319, 8).count == 0);
+    Plan p = plan(sent, 100800, 8);
+    assert(p.count == 1 && p.from == sent && !p.skipped);
+    p = plan(sent, 100800 + 3 * 480, 8);                    // this side was held up for 30 ms: the four that are due, in order
+    assert(p.count == 4 && p.from == sent && !p.skipped);
+    p = plan(sent, 100800 + 3 * 480, 2);                    // only two buffers free: two now, the rest later
+    assert(p.count == 2 && p.from == sent && !p.skipped && plan(sent, 100800, 0).count == 0);
+    p = plan(sent, 100800 + 7 * 480, 8);                    // eight behind: still what the buffers hold
+    assert(p.count == 8 && !p.skipped);
+    p = plan(sent, 100800 + 8 * 480, 8);                    // nine behind: eight are left out, the one that is due now goes
+    assert(p.count == 1 && p.skipped == 8 && p.from == sent + 8 * 480 && p.from + 480 == (100800 + 8 * 480 + 1920) / 480 * 480);
+    p = plan(sent, 100800 + 48000, 0);                      // a second behind and no buffer free: the count of what is left out stands
+    assert(p.count == 0 && p.skipped == 100 && p.from == sent + 100 * 480);
+    assert(plan(sent + 4800, 100800, 8).count == 0);        // ahead of the time: nothing
+
+    // Taking a period: copied in order, cleared in the ring, also across the ring's end.
+    const uint32_t frames = 1000;
+    std::vector<int16_t> ring(2 * frames), out(2 * kPeriod);
+    for (uint32_t i = 0; i < 2 * frames; ++i) ring[i] = static_cast<int16_t>(i + 1);
+    take(ring.data(), frames, 3 * frames + 100, out.data());
+    for (uint32_t i = 0; i < 2 * kPeriod; ++i) assert(out[i] == static_cast<int16_t>(200 + i + 1));
+    for (uint32_t i = 0; i < 2 * frames; ++i) assert(ring[i] == (i >= 200 && i < 200 + 2 * kPeriod ? 0 : static_cast<int16_t>(i + 1)));
+    for (uint32_t i = 0; i < 2 * frames; ++i) ring[i] = static_cast<int16_t>(i + 1);
+    take(ring.data(), frames, 800, out.data());             // 200 frames to the end, 280 from the start
+    for (uint32_t i = 0; i < 400; ++i) assert(out[i] == static_cast<int16_t>(1600 + i + 1));
+    for (uint32_t i = 0; i < 560; ++i) assert(out[400 + i] == static_cast<int16_t>(i + 1));
+    for (uint32_t i = 0; i < 2 * frames; ++i) assert(ring[i] == (i < 560 || i >= 1600 ? 0 : static_cast<int16_t>(i + 1)));
+    assert(kPeriodBytes == 1920 && kPeriodBytes <= kSlotBytes && kSlots * kSlotBytes <= 65536);
+    // The ceiling: a fifth when nothing is said, 5 to 100 percent; every sample scaled towards zero, full scale untouched at 100.
+    assert(kCeilingPercent == 20 && ceilingQ15(20) == 6553 && ceilingQ15(0) == ceilingQ15(5) && ceilingQ15(5) == 1638 && ceilingQ15(100) == 32768 && ceilingQ15(400) == 32768);
+    std::vector<int16_t> loud(2 * kPeriod);
+    for (uint32_t i = 0; i < 2 * kPeriod; ++i) loud[i] = i % 2 ? 32767 : -32768;
+    loud[4] = 5; loud[5] = -5; loud[6] = 0;
+    std::vector<int16_t> same = loud;
+    quieter(same.data(), ceilingQ15(100));
+    assert(same == loud);
+    quieter(loud.data(), ceilingQ15(20));
+    assert(loud[0] == -6553 && loud[1] == 6552 && loud[4] == 0 && loud[5] == 0 && loud[6] == 0 && loud[2 * kPeriod - 1] == 6552);
+    puts("PASS: sound device: the timeline, what to hand over (in step, held up, too far behind), a period out of the ring, the loudness ceiling");
+    return 0;
+}

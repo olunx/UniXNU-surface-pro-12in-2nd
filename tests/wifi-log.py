@@ -44,6 +44,10 @@ Total number in stack (recursive counted multiple, when >=5):
 Binary Images:
        0x100000000 -        0x100777fff  airportd (2600.3) <AAAAAAAA-0000-0000-0000-000000000000> /usr/libexec/airportd
 """
+AUDIO = """2026-12-23 13:11:00.100 Df coreaudiod[310:4c] HALS_PlugInManager: loaded plug-in ShengAudio.driver, deviceName=Speakers
+2026-12-23 13:11:00.200 Df coreaudiod[310:4c] routine tick
+2026-12-23 13:11:01.000 E  Core-Audio-Driver-Service[322:5d] ShengAudio: open failed 0xe00002c7 from 10.0.0.7
+"""
 REPORT = '{"app_name":"usermanagerd","timestamp":"2026-12-23 13:10:55.00 +0800"}\n{\n  "exception" : {"type":"EXC_CRASH","signal":"SIGABRT"},\n' \
          '  "termination" : {"code":6,"indicator":"Abort trap: 6"},\n  "asi" : {"libsystem_c.dylib":["abort() called"]},\n  "threads" : []\n}\n'
 
@@ -54,10 +58,12 @@ def run(script, bootargs, sample=True):
         (work / 'log.txt').write_text(LOG)
         (work / 'launchd.txt').write_text(LAUNCHD)
         (work / 'proxy.txt').write_text(PROXY)
+        (work / 'audio.txt').write_text(AUDIO)
+        (work / 'HAL/ShengAudio.driver').mkdir(parents=True)
         (work / 'reports').mkdir()
         (work / 'reports/usermanagerd-2026-12-23-131055.ips').write_text(REPORT)
-        tools = {'log': 'case "$*" in *xpcproxy*) cat "%s";; *launchd*) cat "%s";; *) cat "%s";; esac' % (work / 'proxy.txt', work / 'launchd.txt', work / 'log.txt'),
-                 'ps': 'echo "  205 01:11 /usr/libexec/airportd"; echo "  311 00:40 /private/var/ngpu/bin/unixnu-absentd"; echo "  9 00:01 /usr/sbin/other"',
+        tools = {'log': 'case "$*" in *coreaudiod*) cat "%s";; *xpcproxy*) cat "%s";; *launchd*) cat "%s";; *) cat "%s";; esac' % (work / 'audio.txt', work / 'proxy.txt', work / 'launchd.txt', work / 'log.txt'),
+                 'ps': 'echo "  205 01:11 /usr/libexec/airportd"; echo "  311 00:40 /private/var/ngpu/bin/unixnu-absentd"; echo "  9 00:01 /usr/sbin/other"; echo "  310 01:02 /usr/sbin/coreaudiod"',
                  'sample': ('while [ $# -gt 0 ]; do [ "$1" = -file ] && out=$2; shift; done; cat > "$out" <<\'EOF\'\n' + SAMPLE + 'EOF') if sample
                            else 'echo "sample: cannot examine process" >&2; exit 1',
                  'launchctl': 'echo "$2 = {"; echo "	path = /System/Library/LaunchDaemons/${2#system/}.plist"; echo "	state = spawn scheduled"; echo; echo "	username = _wifip2pd"; echo "	last exit code = 78: EX_CONFIG"; echo "}"',
@@ -71,7 +77,7 @@ def run(script, bootargs, sample=True):
         for name in ('ps', 'launchctl', 'ls'):
             here = here.replace('/bin/' + name + ' ', str(work / name) + ' ')
         here = here.replace('/bin/rm', str(work / 'rm')).replace('/dev/console', str(work / 'console')).replace('/private/tmp/', str(work) + '/')
-        here = here.replace('/Library/Logs/DiagnosticReports', str(work / 'reports'))
+        here = here.replace('/Library/Logs/DiagnosticReports', str(work / 'reports')).replace('/Library/Audio/Plug-Ins/HAL', str(work / 'HAL'))
         here = here.replace('/Library/LaunchAgents/', str(work) + '/').replace('> ' + str(work / 'console'), '>> ' + str(work / 'console'))
         assert subprocess.run(['sh', '-c', here], env={'PATH': os.environ['PATH']}).returncode == 0
         console = (work / 'console').read_text() if (work / 'console').exists() else ''
@@ -84,7 +90,7 @@ with tempfile.TemporaryDirectory() as work:
     job = plistlib.loads((Path(work) / 'Library/LaunchDaemons/org.surface.wifi-log.plist').read_bytes())
 script = job['ProgramArguments'][2]
 assert job['ProgramArguments'][:2] == ['/bin/sh', '-c'] and job['UserName'] == 'root' and job['RunAtLoad'] is True
-assert subprocess.run(['sh', '-n', '-c', script]).returncode == 0 and script.count('> /dev/console') == 5
+assert subprocess.run(['sh', '-n', '-c', script]).returncode == 0 and script.count('> /dev/console') == 6
 assert '/usr/libexec/wifip2pd' not in script and 'plutil' not in script and 'codesign' not in script     # no program of Apple's is named to be read or run
 
 out, slept = run(script, 'surface-on=wifi:4,bt:2 -v')
@@ -113,8 +119,14 @@ assert not any(word in out for word in ('Binary Images', 'Total number', 'Path:'
 for secret in ('HomeNet', 'CafeGuest', '12:34', 'AA:BB', '192.168'):
     assert secret not in out, (secret, out)
 assert all(len(l) <= 300 + 22 for l in lines)
+assert 'Surface sound log' not in out                    # only when the sound device was asked for
+out, slept = run(script, 'surface-on=wifi:4,bt:2,5g:3,audio:8 -v')
+sound = [l[len('Surface sound log: '):] for l in out.splitlines() if l.startswith('Surface sound log: ')]
+assert len(sound) == 4 and 'coreaudiod' in sound[0] and sound[1] == 'ShengAudio.driver', sound
+assert sound[2] == 'coreaudiod[N] HALS_PlugInManager: loaded plug-in ShengAudio.driver, deviceName=<name>' and sound[3].endswith('ShengAudio: open failed 0xe00002c7 from <ip>'), sound
+assert out.index('Surface wifi sample: ') < out.index('Surface sound log: ') and 'Speakers' not in out and 'routine' not in out
 out, slept = run(script, 'surface-on=wifi:4', False)
 assert 'Surface wifi sample: no sample:' in out and 'cannot examine process' in out and 'Surface wifi log: ' in out
 out, slept = run(script, 'surface-on=5g:3 -v')
 assert out == '' and slept == []
-print('PASS: Wi-Fi service log job: who runs, how crashes ended, the peer-to-peer service\'s state, the later lines, the sample\'s call graph; names and addresses out; nothing without Wi-Fi')
+print('PASS: Wi-Fi service log job: who runs, how crashes ended, the peer-to-peer service\'s state, the later lines, the sample\'s call graph; the audio service\'s lines when the sound device is asked for; names and addresses out; nothing without Wi-Fi')

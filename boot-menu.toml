@@ -39,11 +39,14 @@ timeout = 8
 # refuses that program (deny-exec in macos-droidvm-k27-parity.patch, boot 57: 'posix_spawn(/usr/libexec/wifip2pd), error 0x1'), and
 # airportd waited for it for ever because this port's bundle lacked the framework's stand-in for refused services, which answers
 # "not there" at once. Round 77 adds the stand-in (tools/build-absent-service.py); no boot argument is needed for it.
+# audio:8 (round 78): after the test tone of level 6, and only when the tone played to its end, the speakers are given to macOS as a sound
+# device (the reference project's plug-in and service; SurfaceAudio.cpp plays what the system mixes). Full volume is a fifth of full
+# scale until the speakers have been heard (surface-audio-max=<percent> changes that; surface-audio-lead=<ms> the plug-in's lead).
 [[variant]]
 id = "all"
 title = "2  Under test: Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound"
 remove = ["exec-log", "metal-rows", "platform-sleep"]
-add = ["surface-on=wifi:4,bt:2,5g:3,audio:6", "surface-sbin=1"]
+add = ["surface-on=wifi:4,bt:2,5g:3,audio:8", "surface-sbin=1"]
 
 # A data connection as an Ethernet interface, for use. It uses the SIM's data plan, in the home network only; the menu bar tool "5G" switches
 # data and roaming while the system runs (administrator password).
