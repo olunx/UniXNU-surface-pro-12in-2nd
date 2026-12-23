@@ -42,10 +42,18 @@ int main(void)
     assert(surface_wsa_setup(&io, ids, 2, &r) == SURFACE_WSA_OK && r.kind == 0xc && amp[WSA884X_ANA_WO_CTL_0] == 0x2d);
     stuck = 0x300b; amp[0x300b] = 0x11; amp[WSA884X_OTP_REG_0] = 5;   /* one register keeps its own value: said, and the rest goes on */
     assert(surface_wsa_setup(&io, ids, 2, &r) == SURFACE_WSA_OK && r.differ == 1 && r.first_differ == 0x300b && r.first_value == 0x11 && r.first_wanted == 0xd1);
+    /* The output stage on: a speaker's delay and current limit, the watchdog, the gain from the registers, the switch; and off. */
+    struct surface_wsa_stage o;
+    stuck = 0; amp[WSA884X_DRE_CTL_0] = 0x05; amp[WSA884X_CURRENT_LIMIT] = 0x02; amp[WSA884X_PDM_WD_CTL] = 0x10; amp[WSA884X_PA_STATUS0] = 0x80; amp[WSA884X_INTR_STATUS1] = 0x04;
+    assert(surface_wsa_output(&io, ids, 2, 1, 50, &o) == SURFACE_WSA_OK && amp[WSA884X_DRE_CTL_0] == 0xf5 && amp[WSA884X_CURRENT_LIMIT] == (0x80 | 0x15 << 2 | 0x02));
+    assert((amp[WSA884X_PDM_WD_CTL] & 0x11) == 0x11 && (amp[WSA884X_DRE_CTL_1] & 1) && (amp[WSA884X_PA_FSM_EN] & 1) && o.switch_word == amp[WSA884X_PA_FSM_EN]);
+    assert(o.state == 0x40 && o.status == 0x80 && o.interrupts[1] == 0x04 && o.watchdog == amp[WSA884X_PDM_WD_CTL] && !o.unread);
+    assert(surface_wsa_output(&io, ids, 2, 0, 0, &o) == SURFACE_WSA_OK && !(amp[WSA884X_PA_FSM_EN] & 1) && !(amp[WSA884X_DRE_CTL_1] & 1) && amp[WSA884X_PDM_WD_CTL] == 0x10 && !o.switch_word);
     stuck = 0; silent = 1; writes = 0;                                /* nobody answers: nothing is written */
     assert(surface_wsa_setup(&io, ids, 2, &r) == SURFACE_WSA_NO_ANSWER && !writes);
     silent = 0; full = 1;                                             /* the master's queue stays full */
     assert(surface_wsa_setup(&io, ids, 2, &r) == SURFACE_WSA_FULL && !writes && !r.settings);
-    puts("PASS: amplifier set-up: the list and five words written and read back, both kinds, a register that differs, nobody there, a full queue");
+    assert(surface_wsa_output(&io, ids, 2, 1, 0, &o) == SURFACE_WSA_FULL);
+    puts("PASS: amplifier set-up: the list and five words written and read back, both kinds, a register that differs, the output stage on and off, nobody there, a full queue");
     return 0;
 }

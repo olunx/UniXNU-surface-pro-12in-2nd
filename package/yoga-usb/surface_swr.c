@@ -4,7 +4,7 @@
 enum {
     kVersion = 0x000, kComponent = 0x004, kReset = 0x008, kOldState = 0x014, kOwner = 0x018, kParameters = 0x100, kFlush = 0x308,
     kCommands = 0x314, kEnumerate = 0x500, kIdentity = 0x530, kFrame = 0x101c, kMaster = 0x1048, kDevices = 0x1090, kInterruptsClear = 0x5008,
-    kWriteCommand = 0x5020, kReadCommand = 0x5024, kReadData = 0x5040, kFifo = 0x5050, kClock = 0x5060, kLink = 0x5064,
+    kWriteCommand = 0x5020, kReadCommand = 0x5024, kReadData = 0x5040, kFifo = 0x5050, kClock = 0x5060, kLink = 0x5064, kBank = 0x104c,
     kEnable = 1u << 0, kPulse = 1u << 1,
     kRows50Columns16 = 1u << 3 | 7u,                        /* row index 1 (50 rows), column index 7 (16 columns): the default shape */
     kNoPings = 0x1fu << 17, kRetries = 7u, kGoOnWhenIgnored = 1u << 31,
@@ -85,5 +85,66 @@ int surface_swr_write(const struct surface_swr_io *io, uint8_t *id, unsigned dev
     }
     *id = *id < 14 ? *id + 1 : 0;
     io->write(io->ctx, kWriteCommand, (reg & 0xffffu) | (uint32_t)*id << 16 | (device & 0xfu) << 20 | (uint32_t)value << 24);
+    return 0;
+}
+
+/* ---- data ports ---- */
+/* The master's port words lie 0x100 a port and 0x40 a bank apart; from version 3 the first is at 0x1224, before at 0x1124
+ * (qcom.c swrm_v3_0_reg_layout). A device's port n has its words at 0x100 * n, the second bank's 0x10 further (the SoundWire
+ * specification's DPn registers); its frame word is at 0x60 and 0x70. */
+static uint32_t master_port(const struct surface_swr_io *io, unsigned port, unsigned bank, unsigned word)
+{
+    return (io->read(io->ctx, kVersion) >= 0x03000000u ? 0x1224u : 0x1124u) + 0x100u * (port - 1) + 0x40u * bank + word;
+}
+
+static int place_ports(const struct surface_swr_io *io, uint8_t ids[2], const struct surface_swr_port *ports, unsigned count, unsigned bank, int channels)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        const struct surface_swr_port *p = &ports[i];
+        const uint32_t mask = channels ? p->channels : 0;
+        uint8_t control = 0;
+        io->write(io->ctx, master_port(io, p->master_port, bank, 0), mask << 24 | (uint32_t)p->offset2 << 16 | (uint32_t)p->offset1 << 8 | p->interval);
+        io->write(io->ctx, master_port(io, p->master_port, bank, 0x10), 0xf0);     /* the whole row: hstop 15, hstart 0 */
+        io->write(io->ctx, master_port(io, p->master_port, bank, 0x14), p->pack);
+        io->write(io->ctx, master_port(io, p->master_port, 0, 0x08), 0);           /* one bit a sample */
+        const unsigned at = 0x100u * p->device_port, b = 0x10u * bank;
+        if (!surface_swr_read(io, &ids[0], p->device, at + 2, &control) && (control & 0xf) &&
+            surface_swr_write(io, &ids[1], p->device, at + 2, control & 0xf0)) return SURFACE_SWR_QUEUE;
+        if (surface_swr_write(io, &ids[1], p->device, at + 0x22 + b, p->interval) || surface_swr_write(io, &ids[1], p->device, at + 0x24 + b, p->offset1) ||
+            surface_swr_write(io, &ids[1], p->device, at + 0x25 + b, p->offset2) || surface_swr_write(io, &ids[1], p->device, at + 0x27 + b, p->pack) ||
+            surface_swr_write(io, &ids[1], p->device, at + 0x20 + b, (uint8_t)mask)) return SURFACE_SWR_QUEUE;
+    }
+    return 0;
+}
+
+static int switch_bank(const struct surface_swr_io *io, unsigned bank)
+{
+    io->write(io->ctx, kFrame + 0x40u * bank, (io->read(io->ctx, kFrame + 0x40u * bank) & ~0xffu) | kRows50Columns16);
+    /* The devices' frame word for that bank, to all of them at once: device 15 with command number 15. */
+    io->write(io->ctx, kWriteCommand, (0x60u + 0x10u * bank) | 15u << 16 | 15u << 20 | (uint32_t)kRows50Columns16 << 24);
+    for (unsigned waited = 0; waited < 100; ++waited) {
+        io->sleep(io->ctx, 1);
+        if ((io->read(io->ctx, kBank) & 1u) == bank) return 0;
+    }
+    return SURFACE_SWR_BANK;
+}
+
+int surface_swr_streams(const struct surface_swr_io *io, uint8_t ids[2], const struct surface_swr_port *ports, unsigned count, int on,
+                        struct surface_swr_ports_report *report)
+{
+    int r;
+    for (unsigned i = 0; i < sizeof *report; ++i) ((uint8_t *)report)[i] = 0;
+    if (count > 4) count = 4;
+    unsigned bank = io->read(io->ctx, kBank) & 1u;
+    report->bank_before = bank;
+    for (unsigned step = 0; step < 2; ++step) {
+        bank ^= 1u;
+        if ((r = place_ports(io, ids, ports, count, bank, on && step)) || (r = switch_bank(io, bank))) { report->bank_after = io->read(io->ctx, kBank) & 1u; return r; }
+    }
+    report->bank_after = io->read(io->ctx, kBank) & 1u;
+    for (unsigned i = 0; i < count; ++i) {
+        report->master_word[i] = io->read(io->ctx, master_port(io, ports[i].master_port, bank, 0));
+        if (surface_swr_read(io, &ids[0], ports[i].device, 0x100u * ports[i].device_port + 0x20 + 0x10u * bank, &report->device_channels[i])) ++report->unread;
+    }
     return 0;
 }

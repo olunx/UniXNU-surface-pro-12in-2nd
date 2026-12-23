@@ -14,6 +14,7 @@
 #include "SurfaceSwitch.h"
 #include "surface_swr.h"
 #include "surface_wsa884x.h"
+#include "surface_wsa_macro.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -727,6 +728,53 @@ void speakerBus(unsigned level)
         written = counters[1];
         IOLog("Surface audio: amplifier %u set up: %d, kind %x, %u settings, %u read back otherwise (first %x: %02x for %02x), %u not read; output switch %02x, state %02x\n", n, set,
               told.kind, told.settings, told.differ, told.first_differ, told.first_value, told.first_wanted, told.unread, told.output, told.state);
+    }
+    // Round 73: the speaker block's own path, from its two input channels to the link, switched on for both speakers as Linux does for
+    // a playback (surface_wsa_macro.c), every word read back, and put back. Nothing comes in on the input channels yet (the audio
+    // processor's part is not started), so the path carries silence; the amplifiers' output stages are off.
+    if (level >= 5 && r == SURFACE_SWR_OK) {
+        static const surface_macro_io words = {nullptr, [](void *w, uint32_t at) { return static_cast<Window *>(w)->read(at); },
+                                               [](void *w, uint32_t at, uint32_t v) { static_cast<Window *>(w)->write(at, v); }};
+        surface_macro_io blockWords = words;
+        blockWords.ctx = &block;
+        static surface_macro_state path;
+        surface_macro_speakers_on(&blockWords, &path);
+        IOLog("Surface audio: speaker path: %u words, %u read back otherwise (first %x: %x for %x); inputs were %x %x; paths %x %x, volumes %x %x\n", path.changes, path.differ,
+              path.first_differ, path.first_value, path.first_wanted, path.input_was[0], path.input_was[1], path.path[0], path.path[1], path.volume[0], path.volume[1]);
+        IOSleep(20);
+        IOLog("Surface audio: speaker path: 20 ms on: paths %x %x, link devices %x\n", block.read(0x400), block.read(0x480), link.read(0x1090));
+        // The link's data ports and the amplifiers' output stages, for a fifth of a second of silence. The left amplifier is the one
+        // whose identity ends in 0 (the device tree's speaker@0,0, on the master's port 1), the right one ends in 1 (port 4); the
+        // places in the frame are glymur.dtsi's for those ports. With the path above carrying silence, an amplifier that gets the
+        // link's clock and data keeps its output stage on and its watchdog quiet; one that does not switches it off and says so.
+        surface_swr_port streams[2] = {};
+        unsigned amplifiers = 0;
+        for (unsigned n = 1; n < 4 && amplifiers < 2; ++n) {
+            const uint32_t state = found.status >> (2 * n) & 3u, right = found.id1[n] & 0xfu;
+            if ((state != 1 && state != 2) || (found.id1[n] >> 16) != 0x0217 || right > 1) continue;
+            streams[amplifiers++] = {static_cast<uint8_t>(n), 1, static_cast<uint8_t>(right ? 4 : 1), static_cast<uint8_t>(right ? 2 : 1), 0xff, 7, 0, 1};
+        }
+        surface_swr_ports_report ports = {};
+        uint8_t counters[2] = {command, written};
+        const int on = amplifiers ? surface_swr_streams(&here, counters, streams, amplifiers, 1, &ports) : -1;
+        IOLog("Surface audio: speaker link: %u streams on: %d, bank %u to %u, master %x %x, channels %x %x, %u not read\n", amplifiers, on, ports.bank_before, ports.bank_after,
+              ports.master_word[0], ports.master_word[1], ports.device_channels[0], ports.device_channels[1], ports.unread);
+        for (unsigned i = 0; i < amplifiers && on == 0; ++i) {
+            surface_wsa_stage out = {};
+            const int stage = surface_wsa_output(&here, counters, streams[i].device, 1, 200, &out);
+            IOLog("Surface audio: amplifier %u output on: %d, switch %02x state %02x status %02x errors %02x interrupts %02x %02x watchdog %02x, %u not read\n", streams[i].device,
+                  stage, out.switch_word, out.state, out.status, out.errors, out.interrupts[0], out.interrupts[1], out.watchdog, out.unread);
+        }
+        for (unsigned i = 0; i < amplifiers && on == 0; ++i) {
+            surface_wsa_stage out = {};
+            const int stage = surface_wsa_output(&here, counters, streams[i].device, 0, 0, &out);
+            IOLog("Surface audio: amplifier %u output off: %d, switch %02x state %02x\n", streams[i].device, stage, out.switch_word, out.state);
+        }
+        if (amplifiers) {
+            const int off = surface_swr_streams(&here, counters, streams, amplifiers, 0, &ports);
+            IOLog("Surface audio: speaker link: streams off: %d, bank %u, master %x %x\n", off, ports.bank_after, ports.master_word[0], ports.master_word[1]);
+        }
+        surface_macro_put_back(&blockWords, &path);
     }
     if (r != SURFACE_SWR_OLD) surface_swr_stop(&here);
     block.write(8, linkWas);

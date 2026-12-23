@@ -249,6 +249,10 @@ int main()
     assert(said("amplifier 2 (state 2)") && !said("amplifier 3") && words(kBusPins)[0] == 0x1c5 && words(kResetPin)[0x401] == 1);
     // Level 5: each amplifier is also set up. The model's link answers no read, so the set-up stops before its first write.
     assert(run(5) == 1 && said("amplifier 1 (state 1)") && !said("set up"));
+    // ... and the speaker block's path is switched on, read back and put back: the block's registers are as before.
+    assert(said("speaker path: 32 words, 0 read back otherwise") && said("inputs were 0 0; paths 24 24") && said("speaker path: 20 ms on: paths 24 24"));
+    for (unsigned i = 3; i < 0x400; ++i) assert(!words(kSpeakerBlock)[i]);
+    assert(said("speaker link: 0 streams on: -1") && !said("output on"));       // the model's devices have no identity: no stream, no output stage
     twoThere = false;
     linkVersion = 0;
     assert(run(3) == 1 && !said("speaker bus"));                                             // not below level 4
