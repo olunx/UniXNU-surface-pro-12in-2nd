@@ -372,6 +372,62 @@ extern "C" uint64_t surface_cellular_get(int what)
     }
 }
 
+// The networks around and the owner's choice among them (surface_cell_ctl.c; round 80: when the automatic choice does not connect, the
+// owner looks for networks and picks one by hand in the menu bar tool). Like the switches, only in a boot whose entry runs the data
+// connection. The protocol's side is surface_mbim.c; these only set a word there and wake the modem's thread. Nothing here is logged:
+// the list goes to the menu, not to the log.
+// start != 0 asks for a look around. Returns MBIM_SCAN_* (0 none yet, 1 asked, 2 under way, 3 done, 4 failed); -1 without the connection.
+extern "C" int surface_cellular_scan(int start)
+{
+    Modem *m = gModem;
+    if (!m || !m->ready) return -1;
+    if (start) { mbim_scan(&m->control); surface_cellular_wake(); }
+    return static_cast<int>(m->control.scan);
+}
+
+// The list of the last look, a network a line: its number, state (1 home, 2 forbidden, 4 preferred, 8 visible, 16 registered here),
+// signal (0 to 31, 99 unknown) and name, separated by tabs. Returns the bytes written without the end; nothing until a look is done.
+extern "C" int surface_cellular_operators(char *out, int room)
+{
+    const Modem *m = gModem;
+    int at = 0;
+    if (room < 1) return 0;
+    out[0] = 0;
+    if (!m || m->control.scan != MBIM_SCAN_DONE) return 0;
+    for (uint32_t n = 0; n < m->control.found && n < MBIM_OPERATORS && at < room - 1; ++n) {
+        const mbim_operator &o = m->control.operators[n];
+        const int wrote = snprintf(out + at, static_cast<size_t>(room - at), "%s\t%u\t%u\t%s\n", o.id, o.state, o.signal, o.name);
+        if (wrote <= 0 || wrote >= room - at) { out[at] = 0; break; }
+        at += wrote;
+    }
+    return at;
+}
+
+// Where it is registered and how, and what became of the last choice: "auto 52501 0 0", "manual 52501 3 0", "unknown - 4 15":
+// the mode, the network's number, MBIM_CHOICE_* (2 sent, 3 taken, 4 refused) and the modem's status for a refusal.
+extern "C" int surface_cellular_operator_now(char *out, int room)
+{
+    const Modem *m = gModem;
+    if (room < 1) return 0;
+    out[0] = 0;
+    if (!m || !m->ready) return 0;
+    const mbim &c = m->control;
+    return snprintf(out, static_cast<size_t>(room), "%s %s %u %u", c.register_mode == 2 ? "manual" : c.register_mode == 1 ? "auto" : "unknown",
+                    c.operator_now[0] ? c.operator_now : "-", static_cast<unsigned>(c.choice), c.choice_status);
+}
+
+// The owner's choice: "auto", or a network's number of 5 or 6 digits. 0 taken up; -1 neither, a choice is under way, or no connection.
+extern "C" int surface_cellular_operator(const char *id)
+{
+    Modem *m = gModem;
+    if (!m || !m->ready || !id) return -1;
+    const bool automatic = id[0] == 'a' && id[1] == 'u' && id[2] == 't' && id[3] == 'o' && !id[4];
+    if (mbim_choose(&m->control, automatic ? "" : id)) return -1;
+    IOLog("Surface 5G: the owner's choice of network: %s\n", automatic ? "automatic" : "by hand");
+    surface_cellular_wake();
+    return 0;
+}
+
 // From the sleep driver's notifications, on the power management's thread: 1 when the sleep is announced, 0 when the system is fully
 // awake again or the sleep was called off. The announcement waits up to a second and a half for the modem's thread to get there; the
 // sleep goes on either way, and a thread that arrives later still rests the modem before the cores stop or finds the sleep over.

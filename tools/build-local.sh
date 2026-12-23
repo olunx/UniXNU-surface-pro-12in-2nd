@@ -308,7 +308,6 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-cell-menu.py "$RUNNER_TEMP/cell-
 say "Write the display's list of sharp sizes for System Settings"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-display-sizes.py "$RUNNER_TEMP/display-sizes"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-log.py "$RUNNER_TEMP/wifi-log"
-python3 UniXNU-surface-pro-12in-2nd/tools/build-log-export.py "$RUNNER_TEMP/log-export"
 
 say "Build the stand-in for system services that cannot run on this board (Wi-Fi waits for one of them)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-absent-service.py "$UNIXNU_OUT_DIR/tree" "$RUNNER_TEMP/absent-service"
@@ -326,7 +325,6 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --extra "$RUNNER_TEMP/bluetooth-service" \
     --extra "$RUNNER_TEMP/display-sizes" \
     --extra "$RUNNER_TEMP/wifi-log" \
-    --extra "$RUNNER_TEMP/log-export" \
     --extra "$RUNNER_TEMP/absent-service" \
     --extra "$RUNNER_TEMP/sound-device" \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"

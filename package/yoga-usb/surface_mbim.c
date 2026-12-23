@@ -2,7 +2,8 @@
 #include "surface_mbim.h"
 
 enum { OPEN = 1, COMMAND = 3, OPENED = 0x80000001, DONE = 0x80000003, FAILED = 0x80000004, TOLD = 0x80000007 };
-enum { READY = 2, RADIO = 3, PIN = 4, REGISTER = 9, PACKET = 10, SIGNAL = 11, CONNECT = 12, PROVISIONED = 13, ADDRESSES = 15 };
+enum { READY = 2, RADIO = 3, PIN = 4, VISIBLE = 8, REGISTER = 9, PACKET = 10, SIGNAL = 11, CONNECT = 12, PROVISIONED = 13, ADDRESSES = 15 };
+enum { FOR_SCAN = 1, FOR_CHOICE = 2 };
 enum { HOME = 3, ATTACHED = 2, ACTIVE = 1, UNKNOWN = -1, INFO = 48 };
 static const uint8_t basic[16] = {0xa2, 0x89, 0xcc, 0x33, 0xbc, 0xbb, 0x8b, 0x4f, 0xb6, 0xb0, 0x13, 0x3e, 0xc2, 0xaa, 0xe6, 0xdf};
 static const uint8_t internet[16] = {0x7e, 0x5e, 0x2a, 0x7e, 0x4e, 0x6f, 0x72, 0x72, 0x73, 0x6b, 0x65, 0x6e, 0x7e, 0x5e, 0x2a, 0x7e};
@@ -29,6 +30,38 @@ void mbim_begin(struct mbim *m)
     m->network_error = m->transaction = m->waiting = m->asked = m->open = m->tries = m->attempt = m->not_before = m->polled = m->refused = m->parts = 0;
     m->said[0] = m->said[1] = m->said[2] = m->said[3] = ~0u;
     m->up = m->roaming_said = m->count = m->ours = 0;
+    m->register_mode = m->scan_status = m->choice_status = m->found = m->patience = m->waiting_for = 0;
+    m->operator_now[0] = m->chosen[0] = 0;
+    m->scan = m->scan == MBIM_SCAN_ASKED || m->scan == MBIM_SCAN_RUNS ? MBIM_SCAN_ASKED : MBIM_SCAN_NONE;      /* a wish survives a new start of the modem */
+    m->choice = m->choice == MBIM_CHOICE_ASKED || m->choice == MBIM_CHOICE_SENT ? MBIM_CHOICE_ASKED : MBIM_CHOICE_NONE;
+}
+
+void mbim_scan(struct mbim *m)
+{
+    if (m->scan != MBIM_SCAN_ASKED && m->scan != MBIM_SCAN_RUNS) m->scan = MBIM_SCAN_ASKED;
+}
+
+int mbim_choose(struct mbim *m, const char *id)
+{
+    unsigned n = 0;
+    while (n < 7 && id[n] >= '0' && id[n] <= '9') ++n;
+    if (id[n] || (n && n != 5 && n != 6) || m->choice == MBIM_CHOICE_ASKED || m->choice == MBIM_CHOICE_SENT) return -1;
+    for (unsigned k = 0; k <= n; ++k) m->chosen[k] = id[k];
+    m->choice = MBIM_CHOICE_ASKED;
+    return 0;
+}
+
+/* The answer under way is over, one way or the other. */
+static void answered(struct mbim *m, int failed, uint32_t status)
+{
+    if (failed && m->waiting_for == FOR_SCAN && m->scan == MBIM_SCAN_RUNS) { m->scan_status = status; m->scan = MBIM_SCAN_FAILED; }
+    if (m->waiting_for == FOR_CHOICE && m->choice == MBIM_CHOICE_SENT) {
+        m->choice_status = failed ? status : 0;
+        m->choice = failed ? MBIM_CHOICE_REFUSED : MBIM_CHOICE_TAKEN;
+        m->say(m->ctx, "operator: choice answered: refused, status", failed != 0, status, 0, 0);
+        m->asked &= ~(1u << 3 | 1u << 4 | 1u << 5);                 /* where it is registered now, packet service, signal: asked again at once */
+    }
+    m->waiting = m->patience = m->waiting_for = 0;
 }
 
 static void message(struct mbim *m, uint8_t *b, uint32_t type, uint32_t bytes, uint32_t now)
@@ -87,9 +120,9 @@ static void report(struct mbim *m)
 void mbim_tick(struct mbim *m, uint32_t now)
 {
     if (m->waiting) {
-        if (now - m->waiting_since < (m->open ? 60000u : 5000u)) return;
+        if (now - m->waiting_since < (!m->open ? 5000u : m->patience ? m->patience : 60000u)) return;
         m->say(m->ctx, "no answer to message", m->waiting, m->open, 0, 0);
-        m->waiting = 0;
+        answered(m, 1, ~0u);
     }
     if (!m->open) {
         if (m->tries >= 12) return;
@@ -107,6 +140,30 @@ void mbim_tick(struct mbim *m, uint32_t now)
         return;
     }
     report(m);
+    /* The owner's wishes about the network, before anything else: a choice first, then a look around. */
+    if (m->choice == MBIM_CHOICE_ASKED) {
+        uint8_t b[INFO + 16 + 12 + 4];
+        uint8_t *i = b + INFO;
+        uint32_t digits = 0;
+        for (uint32_t n = 0; n < sizeof(b); ++n) b[n] = 0;
+        while (digits < 6 && m->chosen[digits]) { put16(i + 16 + 2 * digits, (uint8_t)m->chosen[digits]); ++digits; }
+        if (digits) { put32(i, 16); put32(i + 4, 2 * digits); }
+        put32(i + 8, digits ? 1 : 0);                               /* by hand, or automatic; no data class asked for */
+        m->choice = MBIM_CHOICE_SENT;
+        m->say(m->ctx, "operator: choice sent: by hand", digits != 0, 0, 0, 0);
+        command(m, REGISTER, 1, b, 16 + ((2 * digits + 3) & ~3u), now);
+        if (m->waiting) { m->patience = 120000; m->waiting_for = FOR_CHOICE; } else m->choice = MBIM_CHOICE_ASKED;
+        return;
+    }
+    if (m->scan == MBIM_SCAN_ASKED) {
+        uint8_t b[INFO + 4];
+        put32(b + INFO, 0);                                         /* a full scan */
+        m->scan = MBIM_SCAN_RUNS;
+        m->say(m->ctx, "operators: looking for networks", 0, 0, 0, 0);
+        command(m, VISIBLE, 0, b, 4, now);
+        if (m->waiting) { m->patience = 240000; m->waiting_for = FOR_SCAN; } else m->scan = MBIM_SCAN_ASKED;
+        return;
+    }
     /* The modem tells changes by itself; the questions again from time to time are for those that it does not. */
     const uint32_t every = m->mode && !m->up ? 5000 : 30000;
     if (now - m->polled >= every) {
@@ -167,6 +224,66 @@ static void addresses(struct mbim *m, const uint8_t *i, uint32_t bytes)
     m->link(m->ctx, &a);
 }
 
+/* Digits in UTF-16LE to a number as text; 0 unless there are 5 or 6 of them and nothing else. */
+static int number(char out[8], const uint8_t *text, uint32_t bytes)
+{
+    out[0] = 0;
+    if (bytes != 10 && bytes != 12) return 0;
+    for (uint32_t n = 0; n < bytes / 2; ++n) {
+        const uint32_t c = get16(text + 2 * n);
+        if (c < '0' || c > '9') { out[0] = 0; return 0; }
+        out[n] = (char)c;
+        out[n + 1] = 0;
+    }
+    return 1;
+}
+
+/* A name in UTF-16LE as UTF-8 that fits, whole characters only; control characters become spaces (the menu's list has one network a line). */
+static void name8(char *out, uint32_t room, const uint8_t *text, uint32_t bytes)
+{
+    uint32_t at = 0;
+    for (uint32_t n = 0; n + 2 <= bytes; n += 2) {
+        uint32_t c = get16(text + n);
+        if (c >= 0xd800 && c < 0xdc00 && n + 4 <= bytes && get16(text + n + 2) >= 0xdc00 && get16(text + n + 2) < 0xe000) {
+            c = 0x10000 + ((c - 0xd800) << 10) + (get16(text + n + 2) - 0xdc00);
+            n += 2;
+        } else if (c >= 0xd800 && c < 0xe000) c = '?';
+        if (c < 0x20 || c == 0x7f) c = ' ';
+        const uint32_t need = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        if (at + need >= room) break;
+        if (need == 1) out[at++] = (char)c;
+        else if (need == 2) { out[at++] = (char)(0xc0 | c >> 6); out[at++] = (char)(0x80 | (c & 0x3f)); }
+        else if (need == 3) { out[at++] = (char)(0xe0 | c >> 12); out[at++] = (char)(0x80 | (c >> 6 & 0x3f)); out[at++] = (char)(0x80 | (c & 0x3f)); }
+        else { out[at++] = (char)(0xf0 | c >> 18); out[at++] = (char)(0x80 | (c >> 12 & 0x3f)); out[at++] = (char)(0x80 | (c >> 6 & 0x3f)); out[at++] = (char)(0x80 | (c & 0x3f)); }
+    }
+    out[at] = 0;
+}
+
+/* The networks the modem sees, for the owner's menu. Nothing of them is said. */
+static void providers(struct mbim *m, const uint8_t *i, uint32_t bytes)
+{
+    const uint32_t count = field(i, bytes, 0);
+    uint32_t kept = 0;
+    m->scan = MBIM_SCAN_RUNS;                                       /* not to be read while it is written */
+    for (uint32_t n = 0; n < count && n < 64 && kept < MBIM_OPERATORS; ++n) {
+        const uint32_t at = field(i, bytes, 4 + 8 * n), size = field(i, bytes, 8 + 8 * n);
+        if (!inside(bytes, at, size) || size < 32) continue;
+        const uint8_t *e = i + at;
+        const uint32_t id = get32(e), id_bytes = get32(e + 4), name = get32(e + 12), name_bytes = get32(e + 16);
+        struct mbim_operator *o = &m->operators[kept];
+        if (!inside(size, id, id_bytes) || !number(o->id, e + id, id_bytes)) continue;
+        o->state = get32(e + 8);
+        o->signal = get32(e + 24);
+        o->name[0] = 0;
+        if (name_bytes && inside(size, name, name_bytes)) name8(o->name, sizeof(o->name), e + name, name_bytes);
+        ++kept;
+    }
+    m->found = kept;
+    m->scan_status = 0;
+    m->say(m->ctx, "operators: networks found, kept", count, kept, 0, 0);
+    m->scan = MBIM_SCAN_DONE;
+}
+
 static void contexts(struct mbim *m, const uint8_t *i, uint32_t bytes)
 {
     const uint32_t count = field(i, bytes, 0);
@@ -196,8 +313,11 @@ static void answer(struct mbim *m, unsigned id, const uint8_t *i, uint32_t bytes
     } else if (id == REGISTER && bytes >= 16) {
         m->network_error = get32(i);
         m->registered = get32(i + 4);
+        m->register_mode = get32(i + 8);
         m->classes = get32(i + 12);
         if (m->registered == HOME) m->roaming_said = 0;
+        const uint32_t id = field(i, bytes, 20), id_bytes = field(i, bytes, 24);
+        if (!id_bytes || !inside(bytes, id, id_bytes) || !number(m->operator_now, i + id, id_bytes)) m->operator_now[0] = 0;
     } else if (id == PACKET && bytes >= 8) {
         m->packet = get32(i + 4);
         if (m->packet == 4 && m->active == ACTIVE) { m->active = 3; down(m); }
@@ -213,6 +333,7 @@ static void answer(struct mbim *m, unsigned id, const uint8_t *i, uint32_t bytes
             if (m->active == 3 || !m->active) down(m);
         }
     } else if (id == PROVISIONED && bytes >= 4) contexts(m, i, bytes);
+    else if (id == VISIBLE && bytes >= 4 && (m->scan == MBIM_SCAN_RUNS || m->scan == MBIM_SCAN_FAILED)) providers(m, i, bytes);     /* also when it came late */
     else if (id == ADDRESSES && asked) addresses(m, i, bytes);
 }
 
@@ -222,7 +343,7 @@ static void whole(struct mbim *m, uint32_t type, uint32_t transaction, const uin
     const uint32_t head = type == DONE ? 28 : 24;
     if (bytes < head || get32(p + head - 4) > bytes - head) return;
     const int ours = type == DONE && transaction == m->waiting;
-    if (ours) m->waiting = 0;
+    if (ours) answered(m, get32(p + 20) != 0, get32(p + 20));
     if (!same(p, basic, 16)) return;
     const uint32_t id = get32(p + 16), status = type == DONE ? get32(p + 20) : 0;
     if (status) {
@@ -239,7 +360,7 @@ void mbim_message(struct mbim *m, const uint8_t *d, uint32_t bytes, uint32_t now
     const uint32_t type = get32(d), transaction = get32(d + 8);
     bytes = get32(d + 4);
     if (type == OPENED && bytes >= 16) {
-        if (transaction == m->waiting) m->waiting = 0;
+        if (transaction == m->waiting) answered(m, 1, ~0u);
         m->open = !get32(d + 12);
         m->polled = now;
         m->say(m->ctx, "opened: status, try", get32(d + 12), m->tries, 0, 0);
@@ -248,7 +369,7 @@ void mbim_message(struct mbim *m, const uint8_t *d, uint32_t bytes, uint32_t now
     if (type == FAILED && bytes >= 16) {
         m->say(m->ctx, "protocol error", get32(d + 12), 0, 0, 0);
         if (get32(d + 12) == 5) { m->open = m->tries = m->asked = 0; down(m); }      /* not opened: from the beginning */
-        m->waiting = 0;
+        answered(m, 1, ~0u);
         return;
     }
     if ((type != DONE && type != TOLD) || bytes < 20) return;

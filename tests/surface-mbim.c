@@ -11,6 +11,9 @@ static struct mbim m;
 static uint32_t now, radio, ready, registered, attached, active, opened, mute, fragments, connects, sets, linkUp, deny, openFails, unsolicited;
 static struct mbim_addresses got;
 static char good[32], tried[8][64];
+/* The networks around: asked for only when the owner wants to look (lookWanted), chosen only when the owner chose (choiceWanted). */
+static uint32_t lookWanted, choiceWanted, scans, chooses, scanFails, scanSilent, scanTransaction, refuse, mode9 = 1, lastAction;
+static char where[8] = "00101", lastChosen[8];
 static uint8_t box[16][3000]; static uint32_t boxes, boxLength[16];
 static const uint8_t basic[16] = {0xa2, 0x89, 0xcc, 0x33, 0xbc, 0xbb, 0x8b, 0x4f, 0xb6, 0xb0, 0x13, 0x3e, 0xc2, 0xaa, 0xe6, 0xdf};
 static const uint8_t internet[16] = {0x7e, 0x5e, 0x2a, 0x7e, 0x4e, 0x6f, 0x72, 0x72, 0x73, 0x6b, 0x65, 0x6e, 0x7e, 0x5e, 0x2a, 0x7e};
@@ -46,7 +49,7 @@ static void status(uint32_t id, uint32_t transaction, uint32_t type)
     if (id == 3) { p32(i, 1); p32(i + 4, radio); n = 8; }
     if (id == 2) { p32(i, ready); n = text(i, 28, 4, "460001234567890"); n = text(i, n, 12, "8986001234567890123"); }
     if (id == 4) { p32(i, 2); p32(i + 4, ready == 6); p32(i + 8, 3); n = 12; }
-    if (id == 9) { p32(i + 4, registered); p32(i + 8, 1); p32(i + 12, 0x60); p32(i + 16, 1); n = text(i, 48, 20, "00101"); n = text(i, n, 28, "Test Net"); }
+    if (id == 9) { p32(i + 4, registered); p32(i + 8, mode9); p32(i + 12, 0x60); p32(i + 16, 1); n = text(i, 48, 20, where); n = text(i, n, 28, "Test Net"); }
     if (id == 10) { p32(i + 4, attached ? 2 : 4); p32(i + 8, 0x40); n = 28; }
     if (id == 11) { p32(i, 21); n = 20; }
     if (id == 12) { p32(i + 4, active); p32(i + 12, 3); memcpy(i + 16, internet, 16); p32(i + 32, active == 1 ? 0 : 33); n = 36; }
@@ -67,6 +70,36 @@ static void status(uint32_t id, uint32_t transaction, uint32_t type)
     assert(n);
     reply(type, transaction, id, 0, i, n);
 }
+/* One network of the list: its record at `at`, the reference in place `k`. Returns where the next record goes. */
+static uint32_t provider(uint8_t *i, uint32_t k, uint32_t at, const uint8_t *id, uint32_t idBytes, uint32_t state, const uint8_t *name, uint32_t nameBytes, uint32_t rssi)
+{
+    uint8_t *e = i + at;
+    p32(e, 32); p32(e + 4, idBytes); p32(e + 8, state); p32(e + 12, nameBytes ? 32 + ((idBytes + 3) & ~3u) : 0); p32(e + 16, nameBytes); p32(e + 20, 1); p32(e + 24, rssi);
+    memcpy(e + 32, id, idBytes);
+    if (nameBytes) memcpy(e + 32 + ((idBytes + 3) & ~3u), name, nameBytes);
+    const uint32_t size = 32 + ((idBytes + 3) & ~3u) + ((nameBytes + 3) & ~3u);
+    p32(i + 4 + 8 * k, at); p32(i + 8 + 8 * k, size);
+    return at + size;
+}
+static void wide(uint8_t *out, const char *s) { for (; *s; ++s) { *out++ = (uint8_t)*s; *out++ = 0; } }
+/* Six records, three of them good: the home network, one with a name in Chinese and a character outside the first plane that is
+ * forbidden, one with six digits and control characters in its name; then a number with a letter, one of four digits and a reference
+ * that points outside the answer. */
+static void around(uint32_t transaction, uint32_t type)
+{
+    uint8_t i[1200] = {0}, id[16], name[64];
+    uint32_t at = 4 + 8 * 6;
+    p32(i, 6);
+    wide(id, "00101"); wide(name, "Test Net"); at = provider(i, 0, at, id, 10, 1 | 8 | 16, name, 16, 20);
+    static const uint8_t chinese[] = {0x2d, 0x4e, 0xfd, 0x56, 0xfb, 0x79, 0xa8, 0x52, 0x3d, 0xd8, 0x00, 0xde};     /* four characters and a pair of surrogates */
+    wide(id, "46000"); at = provider(i, 1, at, id, 10, 8 | 2, chinese, sizeof(chinese), 99);
+    static const uint8_t odd[] = {'O', 0, 't', 0, 'h', 0, 'e', 0, 'r', 0, '\t', 0, 'N', 0, 'e', 0, 't', 0, '\n', 0};
+    wide(id, "310260"); at = provider(i, 2, at, id, 12, 8 | 4, odd, sizeof(odd), 5);
+    wide(id, "12a45"); at = provider(i, 3, at, id, 10, 8, name, 16, 9);
+    wide(id, "1234"); at = provider(i, 4, at, id, 8, 8, name, 16, 9);
+    p32(i + 4 + 8 * 5, 5000); p32(i + 8 + 8 * 5, 64);
+    reply(type, transaction, 8, 0, i, at);
+}
 static int send(void *c, const uint8_t *b, uint32_t n)
 {
     (void)c;
@@ -83,8 +116,31 @@ static int send(void *c, const uint8_t *b, uint32_t n)
     assert(g(b) == 3 && opened && g(b + 12) == 1 && !g(b + 16) && !memcmp(b + 20, basic, 16) && g(b + 44) == n - 48);
     const uint32_t id = g(b + 36), set = g(b + 40);
     const uint8_t *i = b + 48;
-    assert(id != 1 && id != 6 && id != 8);                          /* never the device's, the home network's or the neighbourhood's particulars */
+    assert(id != 1 && id != 6 && (id != 8 || lookWanted));          /* never the device's or the home network's particulars; the neighbourhood's only when the owner looks */
+    if (!set && id == 8) {
+        assert(n == 52 && !g(i));                                   /* a full scan */
+        ++scans;
+        scanTransaction = t;
+        if (scanSilent) return 0;
+        if (scanFails) reply(0x80000003, t, 8, 2, 0, 0); else around(t, 0x80000003);
+        return 0;
+    }
     if (!set) { assert(id == 15 ? n == 108 : n == 48); status(id, t, 0x80000003); return 0; }
+    if (id == 9) {                                                  /* registering: only the owner's choice, by hand with a number or automatic without */
+        assert(choiceWanted && !g(i + 12));
+        const uint32_t at = g(i), size = g(i + 4);
+        lastAction = g(i + 8);
+        assert(lastAction <= 1 && (lastAction ? at == 16 && (size == 10 || size == 12) && n == 48 + 16 + ((size + 3) & ~3u) : !at && !size && n == 48 + 16));
+        memset(lastChosen, 0, sizeof(lastChosen));
+        for (uint32_t k = 0; k < size; k += 2) { lastChosen[k / 2] = (char)i[at + k]; assert(!i[at + k + 1]); }
+        ++chooses;
+        if (refuse) { reply(0x80000003, t, 9, 15, 0, 0); return 0; }
+        mode9 = lastAction ? 2 : 1;
+        strcpy(where, lastAction ? lastChosen : "00101");
+        registered = strcmp(where, "00101") ? 4 : 3;
+        status(9, t, 0x80000003);
+        return 0;
+    }
     ++sets;
     assert((m.mode || (id == 12 && !g(i + 4) && m.ours)) && id != 4);  /* no setting in the mode that only looks, but letting go of its own connection when switched off; never a PIN */
     if (id == 3) { assert(g(i) == 1); radio = 1; status(3, t, 0x80000003); registered = 3; status(9, 0, 0x80000007); return 0; }
@@ -130,6 +186,8 @@ static void fresh(unsigned mode, const char *name, const char *works)
     memset(tried, 0, sizeof(tried));
     radio = ready = 1; registered = 3; active = 3;
     attached = opened = mute = fragments = connects = sets = linkUp = deny = openFails = unsolicited = boxes = 0;
+    lookWanted = choiceWanted = scans = chooses = scanFails = scanSilent = refuse = lastAction = 0;
+    mode9 = 1; strcpy(where, "00101");
     mbim_begin(&m);
 }
 static unsigned packets; static uint32_t packetBytes;
@@ -173,6 +231,48 @@ int main(void)
     fresh(MBIM_CONNECT, "", ""); run(20000);
     { uint8_t e[16]; p32(e, 0x80000004); p32(e + 4, 16); p32(e + 8, 0); p32(e + 12, 5); opened = 0; active = 3; mbim_message(&m, e, 16, now); assert(!linkUp); }   /* it forgot us */
     run(20000); assert(linkUp && opened);
+    /* The owner looks for networks and chooses one by hand, then lets the modem choose again. */
+    for (unsigned split = 0; split < 2; ++split) {
+        fresh(MBIM_CONNECT, "", ""); run(20000); assert(linkUp && !scans && !chooses && m.register_mode == 1 && !strcmp(m.operator_now, "00101"));
+        fragments = split;
+        assert(m.scan == MBIM_SCAN_NONE);
+        lookWanted = 1; mbim_scan(&m); mbim_scan(&m); run(3000);
+        assert(scans == 1 && m.scan == MBIM_SCAN_DONE && m.found == 3 && linkUp);
+        assert(!strcmp(m.operators[0].id, "00101") && !strcmp(m.operators[0].name, "Test Net") && m.operators[0].state == 25 && m.operators[0].signal == 20);
+        assert(!strcmp(m.operators[1].id, "46000") && m.operators[1].state == 10 && m.operators[1].signal == 99 &&
+               !memcmp(m.operators[1].name, "\xe4\xb8\xad\xe5\x9b\xbd\xe7\xa7\xbb\xe5\x8a\xa8\xf0\x9f\x98\x80", 17));
+        assert(!strcmp(m.operators[2].id, "310260") && !strcmp(m.operators[2].name, "Other Net ") && m.operators[2].state == 12 && m.operators[2].signal == 5);
+        lookWanted = 0;
+        assert(mbim_choose(&m, "1234") == -1 && mbim_choose(&m, "1234567") == -1 && mbim_choose(&m, "12a45") == -1 && m.choice == MBIM_CHOICE_NONE);
+        choiceWanted = 1;
+        assert(mbim_choose(&m, "46000") == 0 && mbim_choose(&m, "310260") == -1);       /* one at a time */
+        run(3000);
+        assert(chooses == 1 && lastAction == 1 && !strcmp(lastChosen, "46000") && m.choice == MBIM_CHOICE_TAKEN && m.register_mode == 2 && !strcmp(m.operator_now, "46000"));
+        assert(m.registered == 4 && !linkUp);                       /* another country's network: no data there unless the owner allows roaming */
+        refuse = 1;
+        assert(mbim_choose(&m, "310260") == 0); run(3000);
+        assert(chooses == 2 && m.choice == MBIM_CHOICE_REFUSED && m.choice_status == 15 && !strcmp(m.operator_now, "46000") && m.register_mode == 2);
+        refuse = 0;
+        assert(mbim_choose(&m, "") == 0); run(60000);
+        assert(chooses == 3 && lastAction == 0 && !*lastChosen && m.choice == MBIM_CHOICE_TAKEN && m.register_mode == 1 && !strcmp(m.operator_now, "00101") && linkUp);
+        choiceWanted = 0;
+    }
+    /* A scan the modem refuses, then one it never answers (four minutes, and the connection is looked after again), whose answer comes late. */
+    fresh(MBIM_CONNECT, "", ""); run(20000); lookWanted = 1; scanFails = 1;
+    mbim_scan(&m); run(3000); assert(scans == 1 && m.scan == MBIM_SCAN_FAILED && m.scan_status == 2 && linkUp);
+    scanFails = 0; scanSilent = 1;
+    mbim_scan(&m); run(200000); assert(scans == 2 && m.scan == MBIM_SCAN_RUNS);
+    run(60000); assert(m.scan == MBIM_SCAN_FAILED && m.scan_status == ~0u && linkUp);
+    { const uint32_t polls = m.polled; run(60000); assert(m.polled != polls); }
+    around(scanTransaction, 0x80000003); run(200); assert(m.scan == MBIM_SCAN_DONE && m.found == 3);
+    scanSilent = 0;
+    /* With mobile data switched off both still work; nothing else is set. */
+    fresh(MBIM_LOOK, "", ""); run(20000); lookWanted = choiceWanted = 1;
+    mbim_scan(&m); run(3000); assert(m.scan == MBIM_SCAN_DONE && mbim_choose(&m, "310260") == 0); run(3000);
+    assert(m.choice == MBIM_CHOICE_TAKEN && !strcmp(m.operator_now, "310260") && !sets && !connects && !linkUp);
+    /* A new start of the modem while a wish is under way: it is asked again. */
+    fresh(MBIM_CONNECT, "", ""); run(20000); lookWanted = 1; scanSilent = 1; mbim_scan(&m); run(2000); assert(m.scan == MBIM_SCAN_RUNS && scans == 1);
+    opened = 0; active = 3; linkUp = 0; mbim_begin(&m); scanSilent = 0; assert(m.scan == MBIM_SCAN_ASKED); run(20000); assert(scans == 2 && m.scan == MBIM_SCAN_DONE && linkUp);
     /* anything at all from the modem */
     srand(1);
     fresh(MBIM_CONNECT, "", ""); mute = 1; m.say = say;
@@ -182,12 +282,14 @@ int main(void)
         for (unsigned k = 0; k < 400; ++k) b[k] = (uint8_t)(rand() % 5 ? rand() % 100 : rand());
         static const uint32_t types[] = {0x80000001, 0x80000003, 0x80000004, 0x80000007};
         p32(b, types[rand() % 4]); p32(b + 4, rand() % 10 ? size : (uint32_t)rand()); p32(b + 12, rand() % 3); p32(b + 16, rand() % 3);
-        if (size > 48) { memcpy(b + 20, basic, 16); p32(b + 36, 1 + rand() % 16); p32(b + 40, rand() % 2 ? size - 44 : 0); p32(b + 44, size - 48); }
+        if (size > 48) { memcpy(b + 20, basic, 16); p32(b + 36, rand() % 3 ? 1 + rand() % 16 : 8 + rand() % 2); p32(b + 40, rand() % 2 ? size - 44 : 0); p32(b + 44, size - 48); }
         if (rand() % 8 == 0) for (unsigned k = 52; k + 4 < size; k += 4) p32(b + k, (uint32_t)rand() % 300);
         uint8_t *tight = realloc(b, size);
         m.link = 0; linkUp = 0; m.up = 0;
         m.link = up;
         m.waiting = rand() % 2 ? g(tight + 8) : 0;
+        m.scan = rand() % 2 ? MBIM_SCAN_RUNS : MBIM_SCAN_NONE;         /* half of them may be lists of networks */
+        m.waiting_for = (uint32_t)rand() % 3; m.choice = rand() % 4 ? MBIM_CHOICE_NONE : MBIM_CHOICE_SENT;
         mbim_message(&m, tight, size, now);
         if (m.up) linkUp = 1;
         free(tight);
@@ -209,6 +311,6 @@ int main(void)
         (void)ntb_packets(tight, size, packet, 0);
         free(tight); free(b);
     }
-    puts("PASS: modem control: looking only, connecting, access points, roaming, refusals, no SIM, PIN, lost session, fragments, 600000 broken messages");
+    puts("PASS: modem control: looking only, connecting, access points, roaming, refusals, no SIM, PIN, lost session, fragments, networks looked for and chosen, 600000 broken messages");
     return 0;
 }

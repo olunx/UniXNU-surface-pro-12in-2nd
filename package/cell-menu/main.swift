@@ -3,7 +3,8 @@
 // been used today and this month. It reads the kernel driver's sysctl values (package/yoga-usb/surface_cell_ctl.c). A switch is changed
 // with the administrator's password (the system's own dialog) and written down for the next start, where
 // /private/var/ngpu/etc/cell/apply.sh sets it again. Usage is kept in ~/Library/Application Support/Surface5G/usage.json:
-// bytes per day, nothing else. No network name, number or address is read, shown or stored.
+// bytes per day, nothing else. No number of the device or the SIM and no address is read, shown or stored. Since round 80 the networks
+// around can be looked for and one chosen by hand (operators.swift, when that file compiles): their names are shown in the menu only.
 // Since round 60 the menu also holds the screen's sharp sizes (sizes.swift), when that file compiles.
 // Built by tools/build-cell-menu.py with -swift-version 5; started for the logged-in user by a launchd agent.
 import AppKit
@@ -166,6 +167,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             roamItem.target = self
             roamItem.state = roaming != 0 ? .on : .off
             menu.addItem(roamItem)
+#if OPERATORS
+            addOperators()                                          // operators.swift: looking for networks, choosing one by hand
+#endif
         } else {
             menu.addItem(line("这次启动没有开启 5G"))
         }
