@@ -13,12 +13,12 @@ with tempfile.TemporaryDirectory() as work:
     said = subprocess.run([sys.executable, str(root / 'scripts/surface-wifi-net.py'), str(source), str(out)], check=True, capture_output=True, text=True).stdout
     assert '6 places changed' in said, said
     text, original = out.read_text(), source.read_text()
-    assert len(text.splitlines()) - len(original.splitlines()) == 5
+    assert len(text.splitlines()) - len(original.splitlines()) == 21
     held = re.search(r'if \(level > 6 \|\| (.*?)\) return;', (root / 'package/yoga-usb/SurfaceWifiStack.cpp').read_text()).group(1)
     words = re.findall(r'has\(line, "([^"]+)"\)', held)
     assert len(words) == 5, words
     new = [line for line in re.findall(r'log\(6, "(wifi-net: [^"]*)"', text) if line not in original]
-    assert len(new) == 5, new
+    assert len(new) == 6, new
     for line in new:
         assert not any(word in line for word in words), line
         assert '%s' not in line or line.startswith('wifi-net: request %u by %s'), line      # the one text is the asking process's name
@@ -27,4 +27,5 @@ with tempfile.TemporaryDirectory() as work:
     changed.write_text(original.replace('// after the last record', '// after the last one'))
     refused = subprocess.run([sys.executable, str(root / 'scripts/surface-wifi-net.py'), str(changed), str(Path(work) / 'none.cpp')], capture_output=True, text=True)
     assert refused.returncode and not (Path(work) / 'none.cpp').exists()
-print('PASS: Wi-Fi log lines: six places, five new lines that pass the filter, a changed source refused')
+assert 'post_event(55, record, sizeof record)' in text and 'record[2] = 1' in text and 'shown < 900' in text
+print('PASS: Wi-Fi log lines: six places, six new lines that pass the filter, the availability event, a changed source refused')

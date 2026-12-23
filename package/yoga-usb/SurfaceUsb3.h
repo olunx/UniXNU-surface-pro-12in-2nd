@@ -7,7 +7,7 @@ extern "C" {
 // Boot argument surface-usb3: bit 0 for the system disk's port, bit 1 for the other one.
 unsigned surface_usb3_wanted(void);
 // Boot argument surface-usb3plug=N: with bit 0, wait up to N seconds (at most 120) for the system disk's cable to be taken out and put
-// back, the lanes set one way round and kept so; 0 without it. Every trial before round 64 had a disk that was there before the lanes
+// back, half of them with the lanes set one way round and half the other; 0 without it. Every trial before round 64 had a disk that was there before the lanes
 // were, and such a disk may have given up on SuperSpeed until it loses power.
 unsigned surface_usb3_plug_seconds(void);
 // Log what the clocks, the lane PHY and the controller are set to. Reads only, and only what is powered and clocked.

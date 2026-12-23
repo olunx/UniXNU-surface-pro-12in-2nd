@@ -143,11 +143,13 @@ extern "C" uint64_t xhci_now_us(void)
     return (ticks / 96) * 5 + (ticks % 96) * 5 / 96;
 }
 
-// A line a second on the screen while the lanes wait for the disk's cable to be taken out and put back (surface-usb3plug).
+// A line a second on the screen while the lanes wait for the disk's cable to be taken out and put back (surface-usb3plug). Since
+// round 67 the wait has two halves, the lanes set one way round in each, so the plug goes back the same way both times.
+static unsigned gSurfacePlugHalf;
 static void surfacePlugLine(uint32_t left)
 {
-    if (left > 8) printf("Surface USB3: TAKE THE DISK'S CABLE OUT, COUNT TO TWO, PUT IT BACK. NOTHING AFTER 10 S: AGAIN, THE PLUG TURNED OVER. %u s\n", left);
-    else printf("Surface USB3: PUT THE CABLE IN NOW AND LEAVE IT. %u s\n", left);
+    if (left > 5) printf("Surface USB3: (%u OF 2) TAKE THE DISK'S CABLE OUT, COUNT TO TWO, PUT IT BACK THE SAME WAY ROUND. %u s\n", gSurfacePlugHalf, left);
+    else printf("Surface USB3: (%u OF 2) PUT THE CABLE IN NOW AND LEAVE IT. %u s\n", gSurfacePlugHalf, left);
 }
 
 bool yogaUsbStart(const char **reason)
@@ -255,10 +257,12 @@ bool yogaUsbStart(const char **reason)
     bool fast = false;
     if ((surface_usb3_wanted() & 1u) && diskController < kXhciCount) {
         const unsigned first = surface_usb3_orientation(diskController);
-        // surface-usb3plug: one way round only, and long enough for the cable to be taken out and put back; the other way round
-        // is the plug turned over.
+        // surface-usb3plug: each way round gets half of the seconds, long enough for the cable to be taken out and put back once.
+        // (Boot 43 of 2026-12-23 had one way round only and the plug was not turned over: the disk came back on USB 2 and the
+        // fast port never left RxDetect, which says nothing about the other way round.)
         const unsigned plug = surface_usb3_plug_seconds();
-        for (unsigned attempt = 0; attempt < (plug ? 1u : 2u) && !fast; ++attempt) {
+        for (unsigned attempt = 0; attempt < 2 && !fast; ++attempt) {
+            gSurfacePlugHalf = attempt + 1;
             const unsigned reversed = first ^ attempt;
             struct xhci quiet = {};
             quiet.base = registers->getVirtualAddress();
@@ -267,7 +271,7 @@ bool yogaUsbStart(const char **reason)
             const int step = surface_usb3_start(diskController, reversed);
             printf("Surface USB3: disk port, orientation %u: %s (%d)\n", reversed, step ? "PHY not ready" : "PHY ready", step);
             if (step) continue;
-            yoga_usb_msc_fast_ms = plug ? plug * 1000 : 2500;
+            yoga_usb_msc_fast_ms = plug ? plug * 500 : 2500;
             xhci_wait_second = plug ? surfacePlugLine : nullptr;
             fast = !yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
             yoga_usb_msc_fast_ms = 0;

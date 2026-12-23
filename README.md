@@ -4,7 +4,7 @@
 
 An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 12-inch 2nd Edition**, model 2150 (5G for Business), Snapdragon X2 Plus `X2P-42-100` (Kalambo), built on [UniXNU](https://github.com/UniXNU/UniXNU). The system runs on the machine itself: the stock Surface UEFI starts the UniXNU loader from an external USB disk, and the loader starts Apple's open-source XNU kernel. No virtual machine and no remote desktop are involved.
 
-**Where it stands (2026-12-23).** The machine boots to the macOS desktop in about 55 seconds with GPU acceleration, a sharp display at a choice of sizes, brightness control, the keyboard cover, the touchpad, the touchscreen, the battery gauge, 5G data, sleep and Bluetooth (a mouse, also after sleep). Wi‑Fi, sound and web pages in Safari do not work yet. **It is not usable for daily work, and it is not an installer.**
+**Where it stands (2026-12-23).** The machine boots to the macOS desktop in about 55 seconds with GPU acceleration, a sharp display at a choice of sizes, brightness control, the keyboard cover, the touchpad, the touchscreen, the battery gauge, 5G data, sleep and Bluetooth (a mouse, also after sleep). and web pages in Safari over 5G. Wi‑Fi and sound do not work yet. **It is not usable for daily work, and it is not an installer.**
 
 | | |
 | --- | --- |
@@ -55,7 +55,7 @@ Whether the hardware does its basic job under macOS at all.
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
 | Internal disk | 512 GB UFS | 🟡 | Read-only test passed (511 GB seen, about 1.97 GB/s). Not used for the system |
-| USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3 never linked with a device that was already plugged in; a trial with the cable re-plugged is written, not yet run 🧪 |
+| USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3 never linked: not with a device that was already plugged in, and not with the disk re-plugged while the lanes were up one way round (build `21f11f4`); the other way round is the newest code's trial 🧪 |
 | Keyboard cover | Surface keyboard through SAM | ✅ | Typing, boot menu keys |
 | Touchpad | Keyboard cover touchpad | ✅ | Pointer, tap, press, press-and-drag, two-finger scroll; the Trackpad pane appears in System Settings |
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
@@ -66,10 +66,10 @@ Whether the hardware does its basic job under macOS at all.
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
-| Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks (25 within a few seconds, build `adfba6d`); macOS asks for one scan at login, never reads its results and never asks again, and the switch in the menu goes off by itself. Which side lets the results go is not known: the newest code logs who asks and when a scan's end is told 🧪, and has the kernel fix for `locationd` (the OnePlus port records that the Wi‑Fi service waits for it) |
-| Bluetooth | FastConnect 7800 | 🟡 | Devices are found, a Bluetooth mouse connects and moves the pointer, and it still does after sleeping and waking twice (build `adfba6d`, the everyday entry with Bluetooth added). It uses a service built for this controller on the owner's Mac. Part of every entry in the newest code 🧪; menu entry 5 starts without it. Keyboards, audio and file transfer have not been tried |
+| Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks when asked (25 within a few seconds, build `adfba6d`). macOS's Wi‑Fi service does not ask: in build `21f11f4` `airportd` switched the radio off and on at login, asked for no scan, and switched it off again three minutes later; the menu shows no networks. The newest code tells `airportd` that the driver is available (event 55, after the OnePlus Pad 2 Pro port's analysis of this system) and copies what the service itself logs into the boot log 🧪 |
+| Bluetooth | FastConnect 7800 | 🟡 | Devices are found, a Bluetooth mouse connects and moves the pointer, and it still does after sleeping and waking twice (build `adfba6d`, the everyday entry with Bluetooth added). It uses a service built for this controller on the owner's Mac. Part of every entry since build `21f11f4`; menu entry 5 starts without it. Keyboards, audio and file transfer have not been tried |
 | Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock (build `988b144`). No sound yet. The newest code takes one look at the two speaker amplifiers on their bus (who answers) 🧪; the amplifier driver, the audio path in the processor and a device for macOS are still to do |
-| Safari | | ❌ | Starts; every page process ends in WebKit's first step, `Gigacage::ensureGigacage()`. The kernel's own record says why (build `adfba6d`): WebKit asks for 128 GiB of address space in one piece, and of the 512 GiB a process has in this port 384 GiB are kept free for Apple's graphics drivers (the "GPU carveout"), which this port does not use. The newest code leaves that reservation out 🧪 |
+| Safari | | ✅ | Opens pages over 5G (build `21f11f4`). Every page process used to end in WebKit's first step: it asks for 128 GiB of address space in one piece, and of the 512 GiB a process has in this port 384 GiB were kept free for Apple's graphics drivers (the "GPU carveout"), which this port does not use. That reservation is left out now (`surface-carveout=1` brings it back) |
 
 ### Layer 2: it works well
 
@@ -175,7 +175,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | 4 | Way back: screen at its own size, no brightness control |
 | 5 | Way back: no Bluetooth |
 | 6 | Way back: no sleep |
-| 7 | Under test: USB 3 for the system disk; its cable is taken out and put back when the screen says so (falls back to USB 2) |
+| 7 | Under test: USB 3 for the system disk; its cable is taken out and put back when the screen says so, once for each way round (falls back to USB 2) |
 | 8 | One size: as Windows at 175% (looks like 1254×836) |
 | 9 | One size: as Windows at 125% (looks like 1756×1171) |
 
@@ -185,14 +185,12 @@ The menu holds only what is in use. Every other switch is still in the code and 
 
 - Booting is slow, because the system disk runs at USB 2 speed.
 - The case gets warm and the battery drains fast: the cores never slow down or idle.
-- Safari cannot show a page.
-- The location service stops once at every boot.
 - A thin band of wrong pixels sometimes shows at the top edge of the screen.
 - 5G: macOS downloads in the background. Switch mobile data off, or shut down, when it is not needed.
 
 ## What is next
 
-Layer 1 first, in this order: waking fully without a press, web pages in Safari, sound, Wi‑Fi, Bluetooth, and sleep's remaining parts (waking by a touch, sleep with a radio on).
+Layer 1 first, in this order: Wi‑Fi, sound, and sleep's remaining parts (waking by a touch, sleep with a radio on).
 
 Then layer 2: the system on the internal disk for speed (this erases Windows and waits for the owner's backup and explicit go-ahead), CPU idle states, multi-touch, more memory, an external display, the cameras.
 

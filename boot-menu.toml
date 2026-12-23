@@ -74,13 +74,14 @@ add = ["surface-cpudone=0"]
 # frame. Any even width above 1098 and up to 2046 works: --update-loader --args "surface-looks=1280" sets it for every entry.
 # Round 64: SuperSpeed for the system disk, with the cable taken out and put back. Every trial so far (boots 10 and 35) had a device
 # that was there before the lanes were; the firmware's own settings found no SuperSpeed device either, and a disk that has come up on
-# USB 2 may not try the fast lanes again until it loses power. Here the lanes are set one way round (the firmware's) and wait 40
-# seconds, with a line a second on the screen; the other way round is the plug turned over. Without a link the disk starts on USB 2 as
+# USB 2 may not try the fast lanes again until it loses power. Here the lanes wait 25 seconds set one way round (the firmware's)
+# and 25 the other, with a line a second on the screen, and the cable is taken out and put back once in each (round 67; boot 43 had
+# one way round only: the disk came back on USB 2, the fast port stayed in RxDetect). Without a link the disk starts on USB 2 as
 # always. The 200 percent size, which had this key, is entry 4's size and one of the sizes offered while the system runs.
 [[variant]]
 id = "usb3plug"
-title = "7  Under test: USB 3 for the system disk (take its cable out and put it back when the screen says so)"
-add = ["surface-usb3=1", "surface-usb3plug=40"]
+title = "7  Under test: USB 3 for the system disk (take its cable out and put it back when the screen says so, twice)"
+add = ["surface-usb3=1", "surface-usb3plug=50"]
 
 [[variant]]
 id = "scale175"
