@@ -16,6 +16,7 @@
 #include "surface_wsa884x.h"
 #include "surface_wsa_macro.h"
 #include "SurfaceTone.h"
+#include "ArmSmmu4KProgram.h"    // UniXNU's kit (MIT); in the kernel with the GPU driver, which uses it for the GPU's unit
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -33,6 +34,7 @@ extern "C" {
 #include "ShengAudioReach.h"
 #include "ShengGpr.h"
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
+extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 }
 
 namespace {
@@ -493,8 +495,10 @@ bool passes()
 // that boot: on, with stream matching, no entry matching this stream, and a free place. The entry is read back.
 // Round 74: also for the streams the processor reads and writes sound buffers under (glymur.dtsi, the audio framework's "dais":
 // 0x1001 with bit 7 ignored, 0x1061 with bit 5 ignored); `ignore` is the entry's mask.
-bool letThrough(uint32_t stream = kStream, uint32_t ignored = 0)
+// Round 75: with `context` given the entry sends the stream to that translating context (translate()) instead of passing it through.
+bool letThrough(uint32_t stream = kStream, uint32_t ignored = 0, int context = -1)
 {
+    const uint32_t wanted = context < 0 ? 1u << 16 : static_cast<uint32_t>(context);
     Window unit;
     if (!unit.open(kSmmu, 0x10000)) return false;
     const uint32_t control = unit.look(0), id0 = unit.look(0x20), entries = id0 & 0xff;
@@ -509,16 +513,127 @@ bool letThrough(uint32_t stream = kStream, uint32_t ignored = 0)
     }
     uint32_t match = 0, action = 0;
     if (sane && place >= 0) {
-        unit.write(0xc00 + 4 * static_cast<uint32_t>(place), 1u << 16);                      // pass through
+        unit.write(0xc00 + 4 * static_cast<uint32_t>(place), wanted);                        // pass through, or translated by that context
         unit.write(0x800 + 4 * static_cast<uint32_t>(place), 1u << 31 | ignored << 16 | stream);   // valid, this stream
         match = unit.look(0x800 + 4 * static_cast<uint32_t>(place));
         action = unit.look(0xc00 + 4 * static_cast<uint32_t>(place));
     }
     unit.close();
-    const bool made = sane && place >= 0 && match == (1u << 31 | ignored << 16 | stream) && (action >> 16 & 3) == 1;
+    const bool made = sane && place >= 0 && match == (1u << 31 | ignored << 16 | stream) && (action & 0x300ff) == wanted;
     IOLog("Surface audio: I/O memory unit: entry for stream %x: place %d of %u, looks right %u, reads back %x %x: %s\n", stream, place, entries, unsigned(sane), match, action,
           made ? "made" : "not made");
     return made;
+}
+
+// The sound buffer, translated (round 75). The processor is given a 32-bit address for the buffer, with the stream's number above
+// it (Linux's q6apm-dai and UniXNU-sheng do the same), and this machine's kernel memory lies above 4 GiB (porting.toml, memory: the
+// window starts at 0x8C0000000; boot 52: no buffer below 4 GiB was to be had). So the buffer's streams do not pass through: they go
+// to a context of the unit that translates one address below 4 GiB to the buffer, as Linux's driver for the unit does for every
+// device. The tables and the context's registers are made by UniXNU's ArmSmmu4K kit, which the GPU driver uses on this machine's
+// other unit. The context is the highest one that no stream entry names and that is off; registers are read and written with the
+// fault caught, except the two 64-bit table addresses, which the kit writes after the same context's control word was read and
+// written that way. Tables, buffer and context stay for as long as the system runs: the processor may use them.
+struct Translated {
+    Window unit;
+    ArmSmmu4KIo io;
+    IOBufferMemoryDescriptor *tables;
+    ArmSmmu4KConfig config;
+    ArmSmmu4KRange range;
+    ArmSmmu4KResult built;
+    ArmSmmu4KContextConfig context;
+    uint64_t at, page;                                      // the context's registers in the unit; the size of the unit's pages
+    unsigned bank;
+};
+Translated *gTranslated;
+int unitRead32(void *c, size_t at, uint32_t *v) { uint64_t esr = 0; return !yoga_safe_mmio_rd32(reinterpret_cast<volatile uint32_t *>(static_cast<Translated *>(c)->unit.at + at), v, &esr); }
+int unitWrite32(void *c, size_t at, uint32_t v) { uint64_t esr = 0; return !yoga_safe_mmio_wr32(reinterpret_cast<volatile uint32_t *>(static_cast<Translated *>(c)->unit.at + at), v, &esr); }
+int unitRead64(void *c, size_t at, uint64_t *v) { *v = *reinterpret_cast<volatile uint64_t *>(static_cast<Translated *>(c)->unit.at + at); return 0; }
+int unitWrite64(void *c, size_t at, uint64_t v) { *reinterpret_cast<volatile uint64_t *>(static_cast<Translated *>(c)->unit.at + at) = v; return 0; }
+int unitBarrier(void *) { publish(); return 0; }
+
+// The context that now translates `address` to the `bytes` at `physical`, or -1 with the reason logged and nothing left switched on.
+int translate(uint64_t physical, uint32_t bytes, uint32_t address)
+{
+    constexpr uint32_t kTableBytes = 16384;                 // four tables of 4 KiB; three are used for one piece below 4 GiB
+    static const unsigned kWidths[6] = {32, 36, 40, 42, 44, 48};
+    if (gTranslated) return -1;                             // once a boot
+    Window first;
+    if (!first.open(kSmmu, 0x10000)) return -1;
+    const uint32_t control = first.look(0), id0 = first.look(0x20), id1 = first.look(0x24), id2 = first.look(0x28);
+    first.close();
+    const unsigned shift = id1 >> 31 ? 16 : 12, pages = 1u << ((id1 >> 28 & 7) + 1), banks = id1 & 0xff, second = id1 >> 16 & 0xff, entries = id0 & 0xff;
+    const unsigned out = (id2 >> 4 & 15) < 6 ? kWidths[id2 >> 4 & 15] : 0;
+    const uint64_t whole = 2ull * pages << shift;
+    // On, with stream matching and plain entries, first-stage translation with 4 KiB tables, and the buffer within what it puts out.
+    const bool sane = control != 0xffffffffu && id1 != 0xffffffffu && id2 != 0xffffffffu && !(control & 1) && !(control >> 3 & 1) && (id0 >> 27 & 1) && (id0 >> 30 & 1) &&
+                      (id2 >> 12 & 1) && entries && entries <= 224 && banks && banks <= pages && second < banks && whole <= 0x400000 && out && !((physical + bytes - 1) >> out) &&
+                      !(physical & 4095) && !(bytes & 4095) && !(address & 4095);
+    Translated *t = sane ? static_cast<Translated *>(IOMallocZero(sizeof(Translated))) : nullptr;
+    if (!t || !t->unit.open(kSmmu, whole)) {
+        IOLog("Surface audio: I/O memory unit: no translation: control=%x ids %x %x %x, looks right %u\n", control, id0, id1, id2, unsigned(sane));
+        if (t) IOFree(t, sizeof(Translated));
+        return -1;
+    }
+    uint32_t named[8] = {};                                  // the contexts that stream entries send their streams to
+    bool read = true;
+    for (uint32_t n = 0; n < entries; ++n) {
+        const uint32_t m = t->unit.look(0x800 + 4 * n), a = t->unit.look(0xc00 + 4 * n);
+        if (m == 0xffffffffu || a == 0xffffffffu) { read = false; break; }
+        if ((m >> 31) && !(a >> 16 & 3)) named[(a & 0xff) >> 5] |= 1u << (a & 31);
+    }
+    int bank = -1;
+    for (unsigned b = banks; read && b-- > second;) {
+        if (named[b >> 5] >> (b & 31) & 1) continue;
+        const uint32_t on = t->unit.look(static_cast<uint64_t>(pages + b) << shift);
+        if (on == 0xffffffffu || (on & 1)) continue;         // not this side's to read, or in use
+        bank = static_cast<int>(b);
+        break;
+    }
+    IOByteCount run = 0;
+    uint64_t tablesAt = 0;
+    if (bank >= 0) {
+        t->tables = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+            static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), kTableBytes, kTableBytes);
+        tablesAt = t->tables && t->tables->prepare() == kIOReturnSuccess ? t->tables->getPhysicalSegment(0, &run, kIOMemoryMapperNone) : 0;
+    }
+    int built = -1, programmed = -1;
+    ArmSmmu4KProgramResult result = {};
+    if (tablesAt && run >= kTableBytes && !(tablesAt & 4095) && !((tablesAt + kTableBytes - 1) >> out)) {
+        uint64_t *tables = static_cast<uint64_t *>(t->tables->getBytesNoCopy());
+        bzero(tables, kTableBytes);
+        t->config = {32, out, tablesAt, bytes / 4096};
+        t->range = {address, physical, bytes, ArmSmmu4KRead | ArmSmmu4KWrite, 0, 2};
+        built = static_cast<int>(ArmSmmu4KBuild(&t->config, &t->range, 1, tables, kTableBytes / 4096, &t->built));
+        publish();
+        if (!built) {
+            t->io = {t, static_cast<size_t>(whole), unitRead32, unitRead64, unitWrite32, unitWrite64, unitBarrier};
+            t->context = {};
+            t->context.lower = &t->config;
+            t->context.lower_tables = &t->built;
+            t->context.asid = static_cast<unsigned>(bank);
+            t->context.coherent_walk = 1;                   // the unit's node is dma-coherent in glymur.dtsi
+            t->context.continue_after_fault = 1;            // a fault is recorded and the access ends; nothing waits for a handler
+            programmed = static_cast<int>(ArmSmmu4KProgramDisabledContext(&t->io, static_cast<unsigned>(bank), &t->context, 1000, &result));
+        }
+    }
+    IOLog("Surface audio: I/O memory unit: translation: context %d of %u (entries read %u), tables %d (%u pages, %u leaves), context %d (phase %u, %u writes, on %u, fault %x)\n",
+          bank, banks, unsigned(read), built, static_cast<unsigned>(t->built.table_pages), static_cast<unsigned>(t->built.leaf_pages), programmed, result.phase, result.writes,
+          result.enabled, result.fault_status);
+    t->bank = bank < 0 ? 0 : static_cast<unsigned>(bank);
+    t->at = result.context_offset;
+    t->page = 1ull << shift;
+    gTranslated = t;                                        // kept whatever happened: what was written may be in use
+    return !programmed && result.enabled ? bank : -1;
+}
+
+// What the translating context recorded: its fault status, the address asked for, the kind of access, and the stream.
+void translated(const char *when)
+{
+    const Translated *t = gTranslated;
+    if (!t || !t->at) return;
+    IOLog("Surface audio: I/O memory unit %s: context %u: on %x, fault status %x, address %x%08x, access %x, stream %x\n", when, t->bank, t->unit.look(t->at) & 1,
+          t->unit.look(t->at + 0x58), t->unit.look(t->at + 0x64), t->unit.look(t->at + 0x60), t->unit.look(t->at + 0x68),
+          t->unit.look(t->page + 0x400 + 4 * t->bank));
 }
 
 // The unit's global fault registers, read only: status, and the syndrome of the fault it holds (the second word has the stream).
@@ -674,22 +789,26 @@ int start(unsigned level)
 // surface-audio=6 (round 74): a test tone, with the path above on and the amplifiers' output stages switched on: one second of a
 // quiet 1 kHz from both speakers. The audio processor gets a playback stream and a device that is the speaker block's interface
 // (SurfaceTone.h), reads the sound from a buffer of this driver's, and is stopped and closed again. Each step's answer is logged; the
-// first that fails ends it, and what was opened is closed. The buffer lies below 4 GiB (the processor is given a 32-bit address, with
-// the stream's low four bits above it, as Linux and UniXNU-sheng do) and is reached by the processor under streams of its own, which
-// get entries in the I/O memory unit like the processor's own stream.
+// first that fails ends it, and what was opened is closed. The processor is given a 32-bit address for the buffer, with the stream's
+// low four bits above it, as Linux and UniXNU-sheng do, and reaches the buffer under streams of its own. Round 74 asked for a buffer
+// below 4 GiB and let those streams pass through; this machine has none (boot 52), so since round 75 the streams are translated
+// (translate() above) and the buffer lies wherever the kernel has room.
 void tone(ArAnswer *a, uint32_t *token)
 {
     constexpr uint32_t kBytes = 64 * 1024, kPort = 0x2001;
     static uint8_t packet[GPR_MAX_PACKET];
     const ArFormat format = {48000, 16, 2};
-    const bool first = letThrough(0x1001, 0x80), second = letThrough(0x1061, 0x20);
-    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
-        static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMapWriteCombineCache), kBytes, 0xfffff000ull);
+    constexpr uint32_t kAddress = 0x10000000;               // what the processor is told; the unit turns it into the buffer's place
+    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+        static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), kBytes, 16384);
     IOByteCount run = 0;
-    const uint64_t at = memory && memory->prepare() == kIOReturnSuccess ? memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone) : 0;
-    IOLog("Surface audio: tone: stream entries %u %u, buffer %s (%u bytes in one piece)\n", unsigned(first), unsigned(second),
-          !at ? "not there" : at >> 32 ? "above 4 GiB" : "below 4 GiB", static_cast<unsigned>(run));
-    if (!at || at >> 32 || run < kBytes) return;            // the buffer stays: the processor may have been told of it
+    const uint64_t real = memory && memory->prepare() == kIOReturnSuccess ? memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone) : 0;
+    const int context = real && run >= kBytes ? translate(real, kBytes, kAddress) : -1;
+    const bool first = context >= 0 && letThrough(0x1001, 0x80, context), second = first && letThrough(0x1061, 0x20, context);
+    IOLog("Surface audio: tone: buffer %s (%u bytes in one piece, %s 4 GiB), context %d, stream entries %u %u\n", real ? "there" : "not there", static_cast<unsigned>(run),
+          real >> 32 ? "above" : "below", context, unsigned(first), unsigned(second));
+    if (!first || !second) return;                          // the buffer stays: the unit may have been told of it
+    const uint64_t at = kAddress;
     int16_t *samples = static_cast<int16_t *>(memory->getBytesNoCopy());
     uint32_t phase = 0, handle = 0;
     auto step = [&](const char *what, uint32_t length, uint32_t expected) {
@@ -722,6 +841,7 @@ void tone(ArAnswer *a, uint32_t *token)
         IOSleep(400);                                       // the last buffer plays out
     } while (false);
     faults("after the tone");
+    translated("after the tone");
     if (started) {
         (void)step("stream stopped", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_PLAY), GPR_OP_BASIC_RESULT);
         (void)step("device stopped", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT);

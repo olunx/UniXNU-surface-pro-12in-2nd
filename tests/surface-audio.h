@@ -22,6 +22,7 @@ void *IOMallocZero(size_t);
 void *IOMallocData(size_t);
 void IOFree(void *, size_t);
 void IOFreeData(void *, size_t);
+void bzero(void *, size_t);
 bool PE_parse_boot_argn(const char *, void *, int);
 bool PE_parse_boot_arg_str(const char *, char *, int);
 uint64_t mach_absolute_time(void);
@@ -43,7 +44,6 @@ struct IOBufferMemoryDescriptor {
     uint8_t *bytes;
     uint64_t at;
     static IOBufferMemoryDescriptor *inTaskWithOptions(void *, IOOptionBits, uint64_t, uint64_t);
-    static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(void *task, IOOptionBits options, uint64_t bytes, uint64_t mask);
     int prepare() { return 0; }
     void *getBytesNoCopy() { return bytes; }
     uint64_t getPhysicalSegment(uint64_t, IOByteCount *, IOOptionBits);

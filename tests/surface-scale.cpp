@@ -95,5 +95,18 @@ int main() {
            !pictureOn(full, none, W, H, 2560, 1706, 4000, 4000, &f));
     assert(pictureOn(full, full, W, H, W, H, W, H, &f) && f.whole(W, H) && pictureOn(full, full, W, H, 0, 0, W, H, &f) && f.whole(W, H) &&
            pictureOn(more, full, W, H, W, H, 2944, 1952, &f) && is(2928, 1952, 0, W));
-    puts("PASS: scaled frames");
+    {
+        // Round 75, boot 53: the first of five sizes (3512 x 2342) was named again at the wake while macOS drew at the panel's own.
+        uint32_t offered[6][2];
+        const unsigned count = surfaceScale::sizes(W, H, 3512, 2342, offered, 6);
+        assert(count == 5 && offered[0][0] == 3512 && offered[1][0] == W && offered[1][1] == H);
+        const uint32_t own[4] = {0, 0, W, H}, large[4] = {0, 0, 3512, 2342}, part[4] = {10, 10, 200, 100}, empty[4] = {};
+        assert(surfaceScale::drawnAs(own, own, W, H, offered, count, 0) == 1 && surfaceScale::drawnAs(empty, own, W, H, offered, count, 0) == 1 && surfaceScale::drawnAs(own, empty, W, H, offered, count, 0) == 1);
+        assert(surfaceScale::drawnAs(large, large, 3512, 2342, offered, count, 1) == 0 && surfaceScale::drawnAs(large, large, 2928, 1952, offered, count, 0) == -1);   // back; rectangles of another size
+        assert(surfaceScale::drawnAs(large, large, 3512, 2342, offered, count, 0) == -1 && surfaceScale::drawnAs(own, own, W, H, offered, count, 1) == -1);              // the size named last: nothing to do
+        assert(surfaceScale::drawnAs(part, part, W, H, offered, count, 0) == -1 && surfaceScale::drawnAs(empty, empty, W, H, offered, count, 0) == -1);                   // not the whole of that size
+        assert(surfaceScale::drawnAs(own, own, 1920, 1080, offered, count, 0) == -1 && surfaceScale::drawnAs(own, own, 0, 0, offered, count, 0) == -1);                   // not a size on offer
+        assert(surfaceScale::drawnAs(own, own, W, H, offered, 1, 0) == -1 && surfaceScale::drawnAs(own, own, W, H, offered, count, 9) == -1);                             // one size; a number out of range
+    }
+    puts("PASS: scaled frames; the size a swap was drawn for");
 }

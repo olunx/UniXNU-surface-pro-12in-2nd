@@ -384,14 +384,43 @@ body = once(body, """        if(colorID!=kDisplayColorID || timingID!=kDisplayTi
 """, """        const unsigned surfaceMode=timingID>=kDisplayTimingID?(unsigned)(timingID-kDisplayTimingID):~0u;
         if(colorID!=kDisplayColorID || (surfaceMode && surfaceMode>=gSurfaceModeCount))return kIOReturnBadArgument;
         if(gSurfaceModeCount>1 && surfaceMode!=gSurfaceModeNow) {
-            gSurfaceModeNow=surfaceMode;
-            gSurfaceTold[0]=gSurfaceModes[surfaceMode][0];gSurfaceTold[1]=gSurfaceModes[surfaceMode][1];
-            gSurfaceLooks=gSurfaceTold[0]!=gSurfacePanel[0] || gSurfaceTold[1]!=gSurfacePanel[1];
-            installBootDimensions(gSurfaceTold[0],gSurfaceTold[1]);
+            surfaceChoose(surfaceMode);
             IOLog("Yoga FB: macOS chose size %u of %u: it draws at %ux%u for the panel's %ux%u\\n",surfaceMode+1,gSurfaceModeCount,gSurfaceTold[0],gSurfaceTold[1],
                   gSurfacePanel[0],gSurfacePanel[1]);
         }
         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+""")
+# Surface, round 75: the size macOS draws at is followed. After a sleep the display family names the first size again (boot 53 of
+# 2026-12-23: 'request_power_change ... powerstate 1', then 'macOS chose size 1 of 5' in the same moment) while macOS goes on drawing
+# at the size the owner had chosen: its picture, taken for a part of the larger size, filled the panel's upper left five eighths
+# (his photograph). A swap says the size it was drawn for (its dimensions and a rectangle of exactly that size); when that is another
+# size on offer than the one named last, that size is taken before the swap is looked at (SurfaceScale.h drawnAs()).
+body = once(body, '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n',
+            """    void surfaceChoose(unsigned mode) {
+        gSurfaceModeNow=mode;
+        gSurfaceTold[0]=gSurfaceModes[mode][0];gSurfaceTold[1]=gSurfaceModes[mode][1];
+        gSurfaceLooks=gSurfaceTold[0]!=gSurfacePanel[0] || gSurfaceTold[1]!=gSurfacePanel[1];
+        installBootDimensions(gSurfaceTold[0],gSurfaceTold[1]);
+    }
+    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {
+""")
+body = once(body, """surface=surfaces[0];
+            uint32_t width=0,height=0;panelDimensions(&width,&height);
+""", """surface=surfaces[0];
+            if(surface) {
+                uint32_t drawnFirst[4]={},drawnSecond[4]={};
+                memcpy(drawnFirst,bytes+kRequestRect0,sizeof(drawnFirst));memcpy(drawnSecond,bytes+kRequestRect1,sizeof(drawnSecond));
+                const int drawn=surfaceScale::drawnAs(drawnFirst,drawnSecond,word(kRequestDims),word(kRequestDims+4),gSurfaceModes,gSurfaceModeCount,gSurfaceModeNow);
+                if(drawn>=0) {
+                    const unsigned named=gSurfaceModeNow+1;
+                    surfaceChoose((unsigned)drawn);
+                    setProperty("DisplayWidth",gSurfaceTold[0],32);setProperty("DisplayHeight",gSurfaceTold[1],32);setProperty("DPTimingModeId",(uint32_t)(kDisplayTimingID+drawn),32);
+                    static uint32_t followed;++followed;
+                    if((followed&(followed-1))==0)IOLog("Yoga FB: macOS draws at %ux%u (size %u of %u) though size %u was named last: following what it draws (%u)\\n",
+                                                        gSurfaceTold[0],gSurfaceTold[1],(unsigned)drawn+1,gSurfaceModeCount,named,followed);
+                }
+            }
+            uint32_t width=0,height=0;panelDimensions(&width,&height);
 """)
 # Surface, round 61: a swap that changes nothing. With the brightness service published, WindowServer sends one beside its request to
 # go dark when the display sleeps: no surface, no layer named as updated or disabled. The pinned check takes a swap without a surface

@@ -309,6 +309,8 @@ def main():
     adapted = tree / 'build/yoga-usb-sources'
     reference = Path(os.environ['YOGA_STORAGE_REFERENCE']) / 'package'
     includes += ['-I', str(adapted), '-I', str(yoga), '-I', str(ROOT / 'drivers/RamBlock')]
+    # SurfaceAudio.cpp makes its translating context with the ArmSmmu4K kit; the kit's code is in the kernel through libAdreno740.a.
+    includes += ['-I', str(ROOT / 'kits/ArmSmmu4K')]
     # The audio processor's protocols: files of the pinned UniXNU-sheng checkout (tools/build-local.sh), not of this repository.
     sheng = Path(os.environ['SURFACE_WIFI_REFERENCE']).resolve() / 'package'
     includes += ['-idirafter', str(sheng)]
