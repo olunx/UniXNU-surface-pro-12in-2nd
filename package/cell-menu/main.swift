@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The 5G connection in the menu bar: where the modem is registered, the two switches (mobile data, data when roaming) and how much has
 // been used today and this month. It reads the kernel driver's sysctl values (package/yoga-usb/surface_cell_ctl.c). A switch is changed
-// with the administrator's password (the system's own dialog) and written down for the next start, where
-// /private/var/ngpu/etc/cell/apply.sh sets it again. Usage is kept in ~/Library/Application Support/Surface5G/usage.json:
+// at once, without a password since round 81 (the owner's decision), and written down in this user's own preferences (org.surface.cell)
+// for the next start, where /private/var/ngpu/etc/cell/apply.sh sets it again at login. Usage is kept in ~/Library/Application Support/Surface5G/usage.json:
 // bytes per day, nothing else. No number of the device or the SIM and no address is read, shown or stored. Since round 80 the networks
 // around can be looked for and one chosen by hand (operators.swift, when that file compiles): their names are shown in the menu only.
 // Since round 60 the menu also holds the screen's sharp sizes (sizes.swift), when that file compiles.
@@ -196,33 +196,30 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quit)
     }
 
-    // The kernel's value now and the note for the next start, both as root: the system asks for the administrator's password.
-    func change(_ name: String, to value: Int, prompt: String) {
-        let command = "/usr/sbin/sysctl kern.surface_cell_\(name)=\(value) && /usr/bin/defaults write /Library/Preferences/org.surface.cell \(name) -int \(value)"
-        let source = "do shell script \"\(command)\" with prompt \"\(prompt)\" with administrator privileges"
-        var failure: NSDictionary?
-        _ = NSAppleScript(source: source)?.executeAndReturnError(&failure)
-        if let failure = failure {
-            let number = (failure[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
-            if number != -128 {                                       // -128: cancelled
-                let alert = NSAlert()
-                alert.messageText = "没有切换成功"
-                alert.informativeText = (failure[NSAppleScript.errorMessage] as? String) ?? "错误 \(number)"
-                NSApp.activate(ignoringOtherApps: true)
-                alert.runModal()
-            }
+    // The kernel's value now, and the note for the next start in this user's own preferences. Until round 81 both were root's and the
+    // system asked for the administrator's password.
+    func change(_ name: String, to value: Int) {
+        var wanted = Int32(value)
+        if sysctlbyname("kern.surface_cell_\(name)", nil, nil, &wanted, MemoryLayout<Int32>.size) == 0 {
+            UserDefaults(suiteName: "org.surface.cell")?.set(value, forKey: name)
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "没有切换成功"
+            alert.informativeText = "这次启动没有开启 5G，或者 5G 还没准备好。"
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
         }
         look()
     }
 
     @objc func switchData(_ sender: NSMenuItem) {
         let on = sender.state != .on
-        change("data", to: on ? 1 : 0, prompt: on ? "打开 5G 移动数据。" : "关闭 5G 移动数据。")
+        change("data", to: on ? 1 : 0)
     }
 
     @objc func switchRoaming(_ sender: NSMenuItem) {
         let on = sender.state != .on
-        change("roaming", to: on ? 1 : 0, prompt: on ? "打开漫游数据。在外地上网可能产生高额费用，下次开机仍然保持打开。" : "关闭漫游数据。")
+        change("roaming", to: on ? 1 : 0)
     }
 
     @objc func chooseDay(_ sender: NSMenuItem) {

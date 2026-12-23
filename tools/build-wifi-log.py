@@ -77,7 +77,7 @@ SOUND = ("; case \"$(/usr/sbin/sysctl -n kern.bootargs)\" in *audio:8*|*surface-
          "/usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/tail -n 40; } | " + MASK +
          " | /usr/bin/sed 's/^/Surface sound log: /' > /dev/console ;; esac")
 SCRIPT = (
-    '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist; '
+    '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist /Library/LaunchDaemons/org.surface.cell.apply.plist; '
     'case "$(/usr/sbin/sysctl -n kern.bootargs)" in *wifi:*|*surface-wifi=*) ;; *) exit 0 ;; esac; '
     '/bin/sleep 45; ' + P2P + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND)
 

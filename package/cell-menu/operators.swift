@@ -4,10 +4,10 @@
 //   kern.surface_cell_scan        1 starts a look around (any user); read: 0 never, 1 asked, 2 looking, 3 done, 4 failed, -1 no 5G here
 //   kern.surface_cell_operators   the list of the last look, a network a line: number, state, signal, name, tabs between
 //   kern.surface_cell_operator    "auto 52501 0 0": mode, the network's number, the last choice's state (2 sent, 3 taken, 4 refused)
-// A choice is made with the administrator's password, like the two switches, and a choice by hand is written down for the next start
-// (/Library/Preferences/org.surface.cell, operator: the network's number); choosing "自动选择" removes that note.
+// A choice is made at once, without a password since round 81 like the two switches, and written down for the next start in this user's
+// own preferences (org.surface.cell, operator: the network's number, or auto).
 // The names of the networks are shown in this menu while it is open and nowhere else: not stored, not logged. Only a network's number,
-// checked to be 5 or 6 digits, is ever put into the command that runs as root.
+// checked to be 5 or 6 digits, or the word auto is ever given to the driver or written down.
 // Compiled together with main.swift when it compiles (tools/build-cell-menu.py tries with it, then without).
 import AppKit
 import Darwin
@@ -127,20 +127,16 @@ extension Controller {
         RunLoop.main.add(watch, forMode: .common)
     }
 
-    // value: "auto" or a network's number, checked here. The kernel's value now and the note for the next start, both as root.
-    func setNetwork(_ value: String, prompt: String) {
+    // value: "auto" or a network's number, checked here. The kernel's value now and the note for the next start.
+    func setNetwork(_ value: String) {
         guard value == "auto" || isNetworkNumber(value) else { return }
-        let note = "/Library/Preferences/org.surface.cell operator"
-        let keep = value == "auto" ? "(/usr/bin/defaults delete \(note) 2>/dev/null || true)" : "/usr/bin/defaults write \(note) -string \(value)"
-        let command = "/usr/sbin/sysctl kern.surface_cell_operator=\(value) && \(keep)"
-        let source = "do shell script \"\(command)\" with prompt \"\(prompt)\" with administrator privileges"
-        var failure: NSDictionary?
-        _ = NSAppleScript(source: source)?.executeAndReturnError(&failure)
-        if let failure = failure {
-            let code = (failure[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
-            if code != -128 { tell("没有切换成功", "5G 还没准备好，或者上一次切换还没结束。过一会儿再试。") }       // -128: cancelled
+        var text = Array(value.utf8CString)                         // with its closing zero, which is not sent
+        let length = text.count - 1
+        if sysctlbyname("kern.surface_cell_operator", nil, nil, &text, length) != 0 {
+            tell("没有切换成功", "5G 还没准备好，或者上一次切换还没结束。过一会儿再试。")
             return
         }
+        UserDefaults(suiteName: "org.surface.cell")?.set(value, forKey: "operator")
         let until = Date().addingTimeInterval(150)                  // the modem has two minutes for it
         let watch = Timer(timeInterval: 5, repeats: true) { [weak self] timer in
             let (_, _, choice) = networkNow()
@@ -157,12 +153,11 @@ extension Controller {
     }
 
     @objc func chooseAutomatic(_ sender: NSMenuItem) {
-        setNetwork("auto", prompt: "改回自动选择运营商。")
+        setNetwork("auto")
     }
 
     @objc func chooseNetwork(_ sender: NSMenuItem) {
         guard sender.tag >= 0, sender.tag < gNetworksFound.count else { return }
-        let number = gNetworksFound[sender.tag].id
-        setNetwork(number, prompt: "手动选择运营商 \(number)。下次开机仍然保持，直到改回自动选择。")
+        setNetwork(gNetworksFound[sender.tag].id)
     }
 }

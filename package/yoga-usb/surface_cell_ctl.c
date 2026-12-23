@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* The owner's switches for the 5G data connection while the system runs, and its counters, as sysctl values (SurfaceModem.cpp does the
- * work). Reading is open to all, changing needs root:
+ * work). Reading is open to all. Changing was root's until round 81; since then any user of this machine may (the owner, 2026-12-23: the
+ * password at every switch is to go unless the system demands it, and it does not: who may write these values is this file's choice):
  *     sysctl kern.surface_cell_data kern.surface_cell_roaming kern.surface_cell_state kern.surface_cell_rx_bytes kern.surface_cell_tx_bytes
- *     sudo sysctl kern.surface_cell_roaming=1
+ *     sysctl kern.surface_cell_roaming=1
  * state: registered (0 no, 1 home, 2 roaming) + 16 if connected + 256 times the signal (0 to 31, 99 unknown). The switches exist only in a
  * boot whose entry starts the data connection; elsewhere a change is refused (ENXIO). Built with the BSD side's flags, as UniXNU-sheng's
  * package/BootDiagExport.c is, which declares its sysctl values the same way.
@@ -12,7 +13,7 @@
  *     sysctl kern.surface_cell_scan=1           look for networks now (any user: it changes nothing but takes a minute or three)
  *     sysctl kern.surface_cell_operators        the list of the last look, a network a line: number, state, signal, name (tabs between)
  *     sysctl kern.surface_cell_operator         "auto 52501 0 0": mode, the network's number, the last choice's state and status
- *     sudo sysctl kern.surface_cell_operator=52501     register with that network by hand; =auto lets the modem choose again */
+ *     sysctl kern.surface_cell_operator=52501          register with that network by hand; =auto lets the modem choose again */
 #include <sys/param.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
@@ -89,9 +90,9 @@ surface_cell_operator SYSCTL_HANDLER_ARGS
 
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_scan, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_cell_scan, "I", "5G: look for networks (1), and how that went");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_operators, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_cell_operators, "A", "5G: the networks of the last look");
-SYSCTL_PROC(_kern, OID_AUTO, surface_cell_operator, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_cell_operator, "A", "5G: the network it is registered with; auto or a number to choose");
-SYSCTL_PROC(_kern, OID_AUTO, surface_cell_data, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_cell_switch, "I", "5G mobile data: 1 on, 0 off");
-SYSCTL_PROC(_kern, OID_AUTO, surface_cell_roaming, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 1, surface_cell_switch, "I", "5G data when roaming: 1 yes, 0 no");
+SYSCTL_PROC(_kern, OID_AUTO, surface_cell_operator, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_cell_operator, "A", "5G: the network it is registered with; auto or a number to choose");
+SYSCTL_PROC(_kern, OID_AUTO, surface_cell_data, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_cell_switch, "I", "5G mobile data: 1 on, 0 off");
+SYSCTL_PROC(_kern, OID_AUTO, surface_cell_roaming, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 1, surface_cell_switch, "I", "5G data when roaming: 1 yes, 0 no");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_state, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_cell_state, "I", "5G: registered, connected, signal");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_rx_bytes, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 5, surface_cell_bytes, "Q", "5G bytes received since the start");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_tx_bytes, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 6, surface_cell_bytes, "Q", "5G bytes sent since the start");

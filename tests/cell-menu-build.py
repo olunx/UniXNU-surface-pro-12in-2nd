@@ -43,23 +43,26 @@ assert done.returncode == 0 and 'the screen sizes in the menu bar tool did NOT c
 assert 'bin/surface-cell-menu' in files and len(calls) == 3 and calls[2].count('.swift') == 1
 done, files, calls, _ = build(['swiftc'])
 assert done.returncode == 0 and 'the 5G menu bar tool was NOT built' in done.stdout and len(calls) == 3
-assert files == ['Library/LaunchDaemons/org.surface.cell.apply.plist', 'etc/cell/apply.sh'], files
+assert files == ['Library/LaunchAgents/org.surface.cell.apply.plist', 'etc/cell/apply.sh'], files
 
 
-def start(script, notes, refusals=0, connection=True):
-    """Runs the job. notes: what `defaults read` has. refusals: how many times the driver refuses a network before it takes one."""
+def start(script, notes, refusals=0, connection=True, old=None, user=501):
+    """Runs the job. notes: what `defaults read` has for the user; old: what root's notes from before round 81 have. refusals: how many
+    times the driver refuses a network before it takes one."""
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / 'left').write_text(str(refusals))
-        cases = ' '.join(f'{name}) echo "{value}";;' for name, value in notes.items())
-        (work / 'defaults').write_text('#!/bin/sh\n[ "$1" = read ] || exit 9\ncase "$3" in %s *) exit 1;; esac\n' % cases)
+        cases = ' '.join([f'org.surface.cell:{name}) echo "{value}";;' for name, value in notes.items()] +
+                         [f'/Library/Preferences/org.surface.cell:{name}) echo "{value}";;' for name, value in (old or {}).items()])
+        (work / 'defaults').write_text('#!/bin/sh\n[ "$1" = read ] || exit 9\ncase "$2:$3" in %s *) exit 1;; esac\n' % cases)
+        (work / 'id').write_text('#!/bin/sh\necho %d\n' % user)
         (work / 'sysctl').write_text('#!/bin/sh\n[ "$1" = -n ] && { %s; }\necho "$1" >> "%s"\n'
                                      'case "$1" in *operator=*) left=$(cat "%s"); [ "$left" -gt 0 ] && { echo $((left - 1)) > "%s"; exit 1; };; esac\nexit 0\n' % (
                                          'exit 0' if connection else 'exit 1', work / 'set', work / 'left', work / 'left'))
         (work / 'sleep').write_text('#!/bin/sh\necho s >> "%s"\n' % (work / 'slept'))
-        for name in ('defaults', 'sysctl', 'sleep'):
+        for name in ('defaults', 'sysctl', 'sleep', 'id'):
             (work / name).chmod(stat.S_IRWXU)
-        here = script.replace('/usr/bin/defaults', str(work / 'defaults')).replace('/usr/sbin/sysctl', str(work / 'sysctl')).replace('    sleep 5', f'    "{work}/sleep" 5')
+        here = script.replace('/usr/bin/defaults', str(work / 'defaults')).replace('/usr/bin/id', str(work / 'id')).replace('/usr/sbin/sysctl', str(work / 'sysctl')).replace('    sleep 5', f'    "{work}/sleep" 5')
         done = subprocess.run(['sh', '-c', here], capture_output=True, text=True)
         said = (work / 'set').read_text().split() if (work / 'set').exists() else []
         slept = len((work / 'slept').read_text().split()) if (work / 'slept').exists() else 0
@@ -75,4 +78,11 @@ assert start(apply, {'operator': '310260'})[1] == ['kern.surface_cell_operator=3
 for bad in ('auto', '1234', '1234567', '46000; reboot', '4600a', ''):
     assert start(apply, {'operator': bad})[1] == [], bad
 assert start(apply, {'data': '1', 'operator': '46000'}, connection=False) == (0, [], 0)    # a start without 5G
-print('PASS: menu bar tool build: three steps down to the tool by itself, each with its warning; the start-up job: switches, a network chosen by hand once, nothing that is not a number')
+# Round 81: the user's own notes; root's from before only where the user has none; as root (a job left over) nothing at all.
+assert start(apply, {}, old={'roaming': '1', 'data': '1'})[1] == ['kern.surface_cell_data=1', 'kern.surface_cell_roaming=1']
+assert start(apply, {'roaming': '0'}, old={'roaming': '1', 'operator': '46000'})[1] == ['kern.surface_cell_roaming=0', 'kern.surface_cell_operator=46000']
+assert start(apply, {'operator': 'auto'}, old={'operator': '46000'})[1] == []              # automatic chosen since: the old note is not used
+assert start(apply, {'data': '1', 'roaming': '1', 'operator': '46000'}, old={'data': '0'}, user=0) == (0, [], 0)
+assert "'UserName'" not in (root / 'tools/build-cell-menu.py').read_text() and 'with administrator privileges' not in ''.join(
+    (root / 'package/cell-menu' / name).read_text() for name in ('main.swift', 'operators.swift', 'sizes.swift'))
+print('PASS: menu bar tool build: three steps down to the tool by itself, each with its warning; the start-up job: the user\'s switches without a password, root\'s old notes where there is none, a network chosen by hand once, nothing that is not a number, nothing as root')
