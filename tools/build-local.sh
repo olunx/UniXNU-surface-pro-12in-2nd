@@ -309,6 +309,9 @@ say "Write the display's list of sharp sizes for System Settings"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-display-sizes.py "$RUNNER_TEMP/display-sizes"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-log.py "$RUNNER_TEMP/wifi-log"
 
+say "Build the stand-in for system services that cannot run on this board (Wi-Fi waits for one of them)"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-absent-service.py "$UNIXNU_OUT_DIR/tree" "$RUNNER_TEMP/absent-service"
+
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --tree "$UNIXNU_OUT_DIR/tree" \
@@ -319,6 +322,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --extra "$RUNNER_TEMP/bluetooth-service" \
     --extra "$RUNNER_TEMP/display-sizes" \
     --extra "$RUNNER_TEMP/wifi-log" \
+    --extra "$RUNNER_TEMP/absent-service" \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"

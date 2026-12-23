@@ -39,7 +39,7 @@ int main()
         most = abs(samples[2 * i]) > most ? abs(samples[2 * i]) : most;
         if (i && samples[2 * i - 2] < 0 && samples[2 * i] >= 0) ++crossings;
     }
-    assert(most == 1000 && crossings == 2 && phase == 100 % 48 && surfaceTone::kWave[12] == 1000 && surfaceTone::kWave[36] == -1000);
-    puts("PASS: test tone: the device's request with the speaker block's module, its four settings, a quiet 1 kHz without a jump");
+    assert(most == 3277 && crossings == 2 && phase == 100 % 48 && surfaceTone::kWave[12] == 3277 && surfaceTone::kWave[36] == -3277);   // a tenth of full scale
+    puts("PASS: test tone: the device's request with the speaker block's module, its four settings, 1 kHz at a tenth of full scale without a jump");
     return 0;
 }

@@ -862,7 +862,10 @@ bool usable(const Window &memory, uint32_t bytes)
     }
     return true;
 }
-void tone(ArAnswer *a, uint32_t *token, unsigned level)
+// Round 77, after boot 57 (every step answered with status 0 and the three buffers were each taken after 341 or 342 ms, which is
+// their length: the processor plays at the right rate; the owner had not listened for it): four seconds instead of one, at
+// -20 dBFS instead of -30 (SurfaceTone.h), and `during` is called in the middle of it, for the amplifiers' state while sound runs.
+void tone(ArAnswer *a, uint32_t *token, unsigned level, void (*during)(void *), void *context)
 {
     constexpr uint64_t kLow = 0x92900000ull + 0xc00000ull - 0x10000ull;
     static Window low;                                      // stays open: the processor may have been told of it
@@ -924,12 +927,16 @@ void tone(ArAnswer *a, uint32_t *token, unsigned level)
         started = true;
         if (!step("device started", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_START, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) break;
         if (!step("stream started", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_START, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) break;
-        for (unsigned n = 0; n < 3; ++n) {                  // three buffers of 16384 frames: a second
+        for (unsigned n = 0; n < 12; ++n) {                 // twelve buffers of 16384 frames: four seconds
             surfaceTone::fill(samples, kBytes / 4, &phase);
             publish();
             const uint64_t began = milliseconds();
-            if (!step("buffer played", ar_write(packet, sizeof packet, kPort, ++*token, at | 1ull << 32, handle, kBytes), AR_OP_WRITE_DONE)) break;
-            IOLog("Surface audio: tone: buffer %u taken after %llu ms\n", n + 1, milliseconds() - began);
+            if (!request(packet, ar_write(packet, sizeof packet, kPort, ++*token, at | 1ull << 32, handle, kBytes), AR_OP_WRITE_DONE, a) || a->opcode != AR_OP_WRITE_DONE || a->status) {
+                IOLog("Surface audio: tone: buffer %u not played: answer %x, status %d\n", n + 1, a->opcode, static_cast<int32_t>(a->status));
+                break;
+            }
+            if (n < 3 || n == 11) IOLog("Surface audio: tone: buffer %u taken after %llu ms\n", n + 1, milliseconds() - began);
+            if (n == 5 && during) during(context);
         }
         IOSleep(400);                                       // the last buffer plays out
     } while (false);
@@ -1066,7 +1073,16 @@ void speakerBus(unsigned level, ArAnswer *answer, uint32_t *token)
         }
         if (level >= 6 && amplifiers && on == 0) {
             onDisk();
-            tone(answer, token, level);
+            struct Running { surface_swr_io *link; uint8_t *counters; const surface_swr_port *streams; unsigned amplifiers; } running = {&here, counters, streams, amplifiers};
+            tone(answer, token, level, [](void *c) {
+                const Running *r = static_cast<const Running *>(c);
+                for (unsigned i = 0; i < r->amplifiers; ++i) {
+                    surface_wsa_stage out = {};
+                    const int stage = surface_wsa_output(r->link, r->counters, r->streams[i].device, 1, 0, &out);
+                    IOLog("Surface audio: amplifier %u while the tone plays: %d, switch %02x state %02x status %02x errors %02x interrupts %02x %02x watchdog %02x\n",
+                          r->streams[i].device, stage, out.switch_word, out.state, out.status, out.errors, out.interrupts[0], out.interrupts[1], out.watchdog);
+                }
+            }, &running);
             for (unsigned i = 0; i < amplifiers; ++i) {     // what the amplifiers say after a second of sound
                 surface_wsa_stage out = {};
                 const int stage = surface_wsa_output(&here, counters, streams[i].device, 1, 0, &out);

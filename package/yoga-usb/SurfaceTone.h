@@ -48,8 +48,9 @@ inline uint32_t configDevice(uint8_t *out, uint32_t capacity, uint32_t port, uin
     return ar_set_cfg(out, capacity, port, token, AR_APM_IID, params, 4);
 }
 
-// One period of 1 kHz at 48 kHz, a thirtieth of full scale (about -30 dB): quiet on purpose, the amplifiers' gain is not known yet.
-constexpr int16_t kWave[48] = {0, 131, 259, 383, 500, 609, 707, 793, 866, 924, 966, 991, 1000, 991, 966, 924, 866, 793, 707, 609, 500, 383, 259, 131, 0, -131, -259, -383, -500, -609, -707, -793, -866, -924, -966, -991, -1000, -991, -966, -924, -866, -793, -707, -609, -500, -383, -259, -131};
+// One period of 1 kHz at 48 kHz, a tenth of full scale (-20 dB). Round 74 began at a thirtieth (-30 dB) because the amplifiers' gain is
+// not known; that tone played (boot 57) and the owner did not notice it, so it is three times the amplitude now, still far from full.
+constexpr int16_t kWave[48] = {0, 428, 848, 1254, 1638, 1995, 2317, 2600, 2838, 3028, 3165, 3249, 3277, 3249, 3165, 3028, 2838, 2600, 2317, 1995, 1638, 1254, 848, 428, 0, -428, -848, -1254, -1638, -1995, -2317, -2600, -2838, -3028, -3165, -3249, -3277, -3249, -3165, -3028, -2838, -2600, -2317, -1995, -1639, -1254, -848, -428};
 // `frames` stereo frames of it, going on where *phase says.
 inline void fill(int16_t *samples, uint32_t frames, uint32_t *phase)
 {

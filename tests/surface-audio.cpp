@@ -315,9 +315,16 @@ int main()
     assert(run(6) == 1);
     assert(said("I/O memory unit: entries: 3:1000/80>10000") && said("1 entries in use of 128: 0 sent to a context, 1 let through, 0 refused"));
     assert(said("tone: buffer in the video firmware's unused memory at 934f0000: opened 1, every page reads and writes 1; stream entries 1 1"));
-    assert(said("buffer 3 taken after") && said("tone: buffer forgotten: answer 2001005, status 0") && !said("translation") && !said("next:"));
+    assert(said("buffer 3 taken after") && said("buffer 12 taken after") && !said("buffer 7 taken") && said("tone: buffer forgotten: answer 2001005, status 0") && !said("translation") && !said("next:"));
+    assert(said("amplifier 1 while the tone plays: -1") && said("amplifier 2 while the tone plays"));                      // read in the middle; the model's devices answer no read
+    refuseAt = 13;                                          // the third buffer is refused: the tone ends there, and everything is stopped and closed
+    assert(run(6) == 1 && said("buffer 2 taken after") && said("tone: buffer 3 not played: answer 2001005, status 2") && !said("while the tone plays") && said("buffer forgotten"));
+    assert(dsp.graph.size() == 18 && dsp.graph[13] == AR_OP_GRAPH_STOP && dsp.graph[17] == AR_OP_MEM_UNMAP);
+    refuseAt = 0;
+    assert(run(6) == 1);
     const std::vector<uint32_t> whole = {AR_OP_GRAPH_OPEN, AR_OP_SET_CFG, AR_OP_GRAPH_OPEN, AR_OP_SET_CFG, AR_OP_SET_CFG, AR_OP_MEM_MAP, AR_OP_GRAPH_PREPARE, AR_OP_GRAPH_PREPARE,
-        AR_OP_GRAPH_START, AR_OP_GRAPH_START, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_GRAPH_STOP, AR_OP_GRAPH_STOP, AR_OP_GRAPH_CLOSE, AR_OP_GRAPH_CLOSE, AR_OP_MEM_UNMAP};
+        AR_OP_GRAPH_START, AR_OP_GRAPH_START, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE,
+        AR_OP_WRITE, AR_OP_WRITE, AR_OP_GRAPH_STOP, AR_OP_GRAPH_STOP, AR_OP_GRAPH_CLOSE, AR_OP_GRAPH_CLOSE, AR_OP_MEM_UNMAP};
     assert(dsp.graph == whole && dsp.mapped == (1ull << 32 | kLowBuffer) && said("after the tone") && said("streams off: 0"));
     {
         const uint32_t *u = words(kSmmu);

@@ -345,7 +345,7 @@ body = once(body, 'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*width:w
 # is the one size, as in round 58.
 body = once(body, 'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;',
             'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;\n'
-            'static uint32_t gSurfaceModes[6][2];static unsigned gSurfaceModeCount,gSurfaceModeNow,gSurfaceWatch;')
+            'static uint32_t gSurfaceModes[6][2];static unsigned gSurfaceModeCount,gSurfaceModeNow,gSurfaceWatch;static uint64_t gSurfaceBlankAt;')
 body = once(body, '            installBootDimensions(toldWidth,toldHeight);\n',
             """            {
                 unsigned named=0;
@@ -385,20 +385,31 @@ body = once(body, """        if(colorID!=kDisplayColorID || timingID!=kDisplayTi
         if(colorID!=kDisplayColorID || (surfaceMode && surfaceMode>=gSurfaceModeCount))return kIOReturnBadArgument;
         if(gSurfaceModeCount>1)gSurfaceWatch=3;
         if(gSurfaceModeCount>1 && surfaceMode!=gSurfaceModeNow) {
-            surfaceChoose(surfaceMode);
-            IOLog("Yoga FB: macOS chose size %u of %u: it draws at %ux%u for the panel's %ux%u\\n",surfaceMode+1,gSurfaceModeCount,gSurfaceTold[0],gSurfaceTold[1],
-                  gSurfacePanel[0],gSurfacePanel[1]);
+            uint64_t surfaceDarkFor=0;
+            if(gSurfaceBlankAt)absolutetime_to_nanoseconds(mach_absolute_time()-gSurfaceBlankAt,&surfaceDarkFor);
+            if(surfaceScale::namedInTheDark(surfaceMode,gSurfaceModeNow,gSurfaceBlankAt!=0,surfaceDarkFor)) {
+                IOLog("Yoga FB: size %u of %u was named as the display came back on (dark for %llu ms); macOS still draws size %u, %ux%u: not followed\\n",surfaceMode+1,
+                      gSurfaceModeCount,(unsigned long long)(surfaceDarkFor/1000000),gSurfaceModeNow+1,gSurfaceTold[0],gSurfaceTold[1]);
+                timingID=(uint32_t)(kDisplayTimingID+gSurfaceModeNow);
+            } else {
+                surfaceChoose(surfaceMode);
+                IOLog("Yoga FB: macOS chose size %u of %u: it draws at %ux%u for the panel's %ux%u\\n",surfaceMode+1,gSurfaceModeCount,gSurfaceTold[0],gSurfaceTold[1],
+                      gSurfacePanel[0],gSurfacePanel[1]);
+            }
         }
         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
 """)
-# Surface, round 75: the size macOS draws at is followed. After a sleep the display family names the first size again (boot 53 of
-# 2026-12-23: 'request_power_change ... powerstate 1', then 'macOS chose size 1 of 5' in the same moment) while macOS goes on drawing
-# at the size the owner had chosen: its picture, taken for a part of the larger size, filled the panel's upper left five eighths
-# (his photograph). A swap says the size it was drawn for (its dimensions and a rectangle of exactly that size); when that is another
-# size on offer than the one named last, that size is taken before the swap is looked at (SurfaceScale.h drawnAs()).
-# Round 76: boot 56 showed the same picture and no 'macOS draws at' line: the swap's dimensions field is what the driver was last told,
-# so it never differed. The size is now read from the swap's two rectangles and its surface. The first three swaps after a size is
-# named are logged with their rectangles, dimensions and surface, so the next log shows what macOS sends whatever comes of it.
+# Surface, rounds 75 to 77: the size after a sleep. When the display comes back on, the display family names the first size again
+# (boots 53, 56 and 58 of 2026-12-23: 'request_power_change ... powerstate 1', then 'macOS chose size 1 of 5' 0.1 ms later) while
+# macOS goes on drawing at the size the owner had chosen, into the upper left of the same large surface. The driver followed the
+# naming, so the picture, taken for a part of the larger size, filled the panel's upper left five eighths (his photographs).
+# Rounds 75 and 76 tried to read the drawn size from the swap and could not: boot 58 logged the swaps, and after the naming their
+# rectangles, their dimensions and their surface are all those of the size named (3512x2342), with the picture in a part of it;
+# those fields come from what this driver reports, not from what macOS draws.
+# Round 77: the naming itself is not followed when it comes while the display is dark: the last swap had no surface (macOS sends
+# such a swap as it puts the display to sleep, boots 36, 53, 56 and 58) and that was more than a second ago, which no choice made
+# by a person at the screen can be (SurfaceScale.h namedInTheDark()). The size, the dimensions macOS reads and the properties stay
+# those of the size in use. The first three swaps after every naming are still logged.
 body = once(body, '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n',
             """    void surfaceChoose(unsigned mode) {
         gSurfaceModeNow=mode;
@@ -411,25 +422,14 @@ body = once(body, '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timi
 body = once(body, """surface=surfaces[0];
             uint32_t width=0,height=0;panelDimensions(&width,&height);
 """, """surface=surfaces[0];
-            if(surface && surface->metaCast("IOSurface")) {
-                uint32_t drawnFirst[4]={},drawnSecond[4]={};
-                memcpy(drawnFirst,bytes+kRequestRect0,sizeof(drawnFirst));memcpy(drawnSecond,bytes+kRequestRect1,sizeof(drawnSecond));
-                const uint64_t drawnWide=native_legacy_surface_width(surface),drawnHigh=native_legacy_surface_height(surface);
-                if(gSurfaceWatch) {
-                    --gSurfaceWatch;
-                    IOLog("Yoga FB: a swap after size %u was named: rectangles %u,%u,%u,%u and %u,%u,%u,%u, dimensions %ux%u, surface %llux%llu\\n",gSurfaceModeNow+1,
-                          drawnFirst[0],drawnFirst[1],drawnFirst[2],drawnFirst[3],drawnSecond[0],drawnSecond[1],drawnSecond[2],drawnSecond[3],
-                          word(kRequestDims),word(kRequestDims+4),(unsigned long long)drawnWide,(unsigned long long)drawnHigh);
-                }
-                const int drawn=surfaceScale::drawnAs(drawnFirst,drawnSecond,drawnWide,drawnHigh,gSurfaceModes,gSurfaceModeCount,gSurfaceModeNow);
-                if(drawn>=0) {
-                    const unsigned named=gSurfaceModeNow+1;
-                    surfaceChoose((unsigned)drawn);
-                    setProperty("DisplayWidth",gSurfaceTold[0],32);setProperty("DisplayHeight",gSurfaceTold[1],32);setProperty("DPTimingModeId",(uint32_t)(kDisplayTimingID+drawn),32);
-                    static uint32_t followed;++followed;
-                    if((followed&(followed-1))==0)IOLog("Yoga FB: macOS draws at %ux%u (size %u of %u) though size %u was named last: following what it draws (%u)\\n",
-                                                        gSurfaceTold[0],gSurfaceTold[1],(unsigned)drawn+1,gSurfaceModeCount,named,followed);
-                }
+            gSurfaceBlankAt=surface?0:mach_absolute_time();      // when the display last got a swap without a surface; 0 once it has one again
+            if(gSurfaceWatch && surface && surface->metaCast("IOSurface")) {
+                uint32_t watchFirst[4]={},watchSecond[4]={};
+                memcpy(watchFirst,bytes+kRequestRect0,sizeof(watchFirst));memcpy(watchSecond,bytes+kRequestRect1,sizeof(watchSecond));
+                --gSurfaceWatch;
+                IOLog("Yoga FB: a swap after size %u was named: rectangles %u,%u,%u,%u and %u,%u,%u,%u, dimensions %ux%u, surface %llux%llu\\\\n",gSurfaceModeNow+1,
+                      watchFirst[0],watchFirst[1],watchFirst[2],watchFirst[3],watchSecond[0],watchSecond[1],watchSecond[2],watchSecond[3],
+                      word(kRequestDims),word(kRequestDims+4),(unsigned long long)native_legacy_surface_width(surface),(unsigned long long)native_legacy_surface_height(surface));
             }
             uint32_t width=0,height=0;panelDimensions(&width,&height);
 """)

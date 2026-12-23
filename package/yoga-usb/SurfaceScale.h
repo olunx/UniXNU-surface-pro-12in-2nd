@@ -145,22 +145,16 @@ inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstW
     return count;
 }
 
-// Which of the sizes on offer a swap was drawn for, when that is not the one named last (`now`); -1 otherwise. Both of the swap's
-// rectangles (the part of the surface and the place on the screen) are the whole of that size, and the surface holds it. After a
-// sleep the display family names the first size again while macOS goes on drawing at the one the owner chose, and the picture then
-// covers a part of the panel only (boots 53 and 56 of 2026-12-23, the owner's photograph). Round 75 looked at the swap's dimensions
-// instead and found nothing to follow in boot 56: that field is the size the driver itself was last told, not what macOS draws.
-// At the size named last a whole-screen swap has rectangles of that size, so none of the others fits it.
-inline int drawnAs(const uint32_t first[4], const uint32_t second[4], uint64_t surfaceWidth, uint64_t surfaceHeight, const uint32_t sizes[][2], unsigned count, unsigned now)
+// Whether the naming of a size is the display family's own as the display comes back on, and so not to be followed (round 77).
+// After a sleep the family names the first size again while macOS goes on drawing at the size the owner chose (boots 53, 56 and 58
+// of 2026-12-23); following it left the picture in a part of the panel. It is told from a choice made at the screen by the display
+// having been dark: the last swap had no surface (macOS sends one as it puts the display to sleep) and that was more than a second
+// ago. A person can only choose a size while pictures are shown; and if macOS should blank the display for a moment while it
+// changes the size itself, that moment is far shorter. What the swap itself says cannot tell the two apart (boot 58: after the
+// naming its rectangles, dimensions and surface are all the named size's, with the picture drawn into a part of it).
+inline bool namedInTheDark(unsigned named, unsigned now, bool lastSwapBlank, uint64_t nanosecondsSince)
 {
-    if (count < 2 || now >= count) return -1;
-    for (unsigned i = 0; i < count; ++i) {
-        const uint32_t w = sizes[i][0], h = sizes[i][1];
-        if (i == now || !w || !h || (w == sizes[now][0] && h == sizes[now][1])) continue;
-        auto whole = [&](const uint32_t r[4]) { return !r[0] && !r[1] && r[2] == w && r[3] == h; };
-        if (whole(first) && whole(second) && surfaceWidth >= w && surfaceHeight >= h) return static_cast<int>(i);
-    }
-    return -1;
+    return named != now && lastSwapBlank && nanosecondsSince > 1000000000ull;
 }
 
 // A rectangle of the size macOS was told, as the part of the panel it covers (edges outwards). False if it does not lie in that size.

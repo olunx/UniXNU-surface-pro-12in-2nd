@@ -35,16 +35,15 @@ timeout = 8
 # left out for the line's length (1023 characters).
 # surface-sbin=1 (round 56): this board's build of the Bluetooth daemon, BlueTool and their library are shown over /usr/sbin and /usr/lib
 # (tools/build-bluetooth-service.py; the owner's exception of 2026-12-22 to the rule about Apple's programs). Without it the system's own run.
-# vmm-hide=wifip2pd (round 72): this port tells the system it is a virtual machine (board.toml vmm-present), and macOS's Wi-Fi
-# peer-to-peer daemon answers no client on one. airportd asks it a question at its start and waits for the answer for ever, on the
-# queue every scan and join goes through (boot 46: the system's sample of airportd). The kernel patch the framework already carries
-# (macos-vmm-present-proc-filter) lets the named programs read "not a virtual machine"; UniXNU-sheng names this daemon for the same
-# reason. Only this entry has it until Wi-Fi works.
+# vmm-hide=wifip2pd (rounds 72 to 76) is gone: the Wi-Fi peer-to-peer daemon it was for never ran. The pinned framework's kernel
+# refuses that program (deny-exec in macos-droidvm-k27-parity.patch, boot 57: 'posix_spawn(/usr/libexec/wifip2pd), error 0x1'), and
+# airportd waited for it for ever because this port's bundle lacked the framework's stand-in for refused services, which answers
+# "not there" at once. Round 77 adds the stand-in (tools/build-absent-service.py); no boot argument is needed for it.
 [[variant]]
 id = "all"
 title = "2  Under test: Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound"
 remove = ["exec-log", "metal-rows", "platform-sleep"]
-add = ["surface-on=wifi:4,bt:2,5g:3,audio:6", "surface-sbin=1", "vmm-hide=wifip2pd"]
+add = ["surface-on=wifi:4,bt:2,5g:3,audio:6", "surface-sbin=1"]
 
 # A data connection as an Ethernet interface, for use. It uses the SIM's data plan, in the home network only; the menu bar tool "5G" switches
 # data and roaming while the system runs (administrator password).

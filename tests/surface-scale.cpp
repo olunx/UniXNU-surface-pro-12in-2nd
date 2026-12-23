@@ -96,19 +96,12 @@ int main() {
     assert(pictureOn(full, full, W, H, W, H, W, H, &f) && f.whole(W, H) && pictureOn(full, full, W, H, 0, 0, W, H, &f) && f.whole(W, H) &&
            pictureOn(more, full, W, H, W, H, 2944, 1952, &f) && is(2928, 1952, 0, W));
     {
-        // Boots 53 and 56: the first of five sizes (3512 x 2342) was named again at the wake while macOS drew at the panel's own.
-        uint32_t offered[6][2];
-        const unsigned count = surfaceScale::sizes(W, H, 3512, 2342, offered, 6);
-        assert(count == 5 && offered[0][0] == 3512 && offered[1][0] == W && offered[1][1] == H && offered[4][0] == 2928);
-        const uint32_t own[4] = {0, 0, W, H}, large[4] = {0, 0, 3512, 2342}, usual[4] = {0, 0, 2928, 1952}, part[4] = {10, 10, 200, 100}, empty[4] = {};
-        using surfaceScale::drawnAs;
-        assert(drawnAs(own, own, W, H, offered, count, 0) == 1 && drawnAs(own, own, 2208, 1472, offered, count, 0) == 1);          // also in a surface with padding
-        assert(drawnAs(usual, usual, 2928, 1952, offered, count, 0) == 4 && drawnAs(large, large, 3512, 2342, offered, count, 1) == 0 && drawnAs(usual, usual, 2944, 1952, offered, count, 1) == 4);
-        assert(drawnAs(large, large, 3512, 2342, offered, count, 0) == -1 && drawnAs(own, own, W, H, offered, count, 1) == -1);     // the size named last: nothing to do
-        assert(drawnAs(own, large, 3512, 2342, offered, count, 0) == -1 && drawnAs(large, own, 3512, 2342, offered, count, 0) == -1); // a part of the larger picture is not another size
-        assert(drawnAs(empty, own, W, H, offered, count, 0) == -1 && drawnAs(own, empty, W, H, offered, count, 0) == -1 && drawnAs(part, part, W, H, offered, count, 0) == -1);
-        assert(drawnAs(own, own, W - 1, H, offered, count, 0) == -1 && drawnAs(usual, usual, W, H, offered, count, 0) == -1);       // the surface does not hold it
-        assert(drawnAs(own, own, W, H, offered, 1, 0) == -1 && drawnAs(own, own, W, H, offered, count, 9) == -1);                   // one size; a number out of range
+        // Boots 53, 56 and 58: the first size was named again as the display came back on, 6.5 s after the swap without a surface.
+        using surfaceScale::namedInTheDark;
+        assert(namedInTheDark(0, 1, true, 6500000000ull) && namedInTheDark(0, 4, true, 913000000000ull) && namedInTheDark(2, 1, true, 1000000001ull));
+        assert(!namedInTheDark(0, 1, false, 0) && !namedInTheDark(1, 0, false, 6500000000ull));   // pictures are shown: a choice made at the screen
+        assert(!namedInTheDark(0, 1, true, 30000000) && !namedInTheDark(0, 1, true, 1000000000ull)); // a blank moment while macOS changes the size itself
+        assert(!namedInTheDark(1, 1, true, 6500000000ull));                                       // the size in use: nothing to refuse
     }
-    puts("PASS: scaled frames; the size a swap was drawn for");
+    puts("PASS: scaled frames; a size named in the dark");
 }
