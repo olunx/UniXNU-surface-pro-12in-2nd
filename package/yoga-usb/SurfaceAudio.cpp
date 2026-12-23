@@ -525,6 +525,31 @@ bool letThrough(uint32_t stream = kStream, uint32_t ignored = 0, int context = -
     return made;
 }
 
+// The unit's stream entries as they stand, read only (round 76): which streams the firmware routed, and whether it lets them pass or
+// sends them to a context. These are the words letThrough() has read since round 47; no other register is touched.
+void entries()
+{
+    Window unit;
+    if (!unit.open(kSmmu, 0x10000)) return;
+    const uint32_t count = unit.look(0x20) & 0xff;
+    unsigned valid = 0, passing = 0, sent = 0, refused = 0, shown = 0;
+    char line[200];
+    size_t used = 0;
+    for (uint32_t n = 0; n < count && n < 224; ++n) {
+        const uint32_t m = unit.look(0x800 + 4 * n), a = unit.look(0xc00 + 4 * n);
+        if (m == 0xffffffffu || !(m >> 31)) continue;
+        ++valid;
+        const unsigned kind = a >> 16 & 3;
+        if (kind == 0) ++sent; else if (kind == 1) ++passing; else ++refused;
+        if (shown >= 96) continue;                          // twelve lines at most
+        used += static_cast<size_t>(snprintf(line + used, sizeof line - used, " %u:%x/%x>%x", n, m & 0x7fff, m >> 16 & 0x7fff, a & 0x300ff));
+        if (++shown % 8 == 0) { IOLog("Surface audio: I/O memory unit: entries:%s\n", line); used = 0; }
+    }
+    if (used) IOLog("Surface audio: I/O memory unit: entries:%s\n", line);
+    IOLog("Surface audio: I/O memory unit: %u entries in use of %u: %u sent to a context, %u let through, %u refused\n", valid, count, sent, passing, refused);
+    unit.close();
+}
+
 // The sound buffer, translated (round 75). The processor is given a 32-bit address for the buffer, with the stream's number above
 // it (Linux's q6apm-dai and UniXNU-sheng do the same), and this machine's kernel memory lies above 4 GiB (porting.toml, memory: the
 // window starts at 0x8C0000000; boot 52: no buffer below 4 GiB was to be had). So the buffer's streams do not pass through: they go
@@ -545,10 +570,30 @@ struct Translated {
     unsigned bank;
 };
 Translated *gTranslated;
+// Round 76: both boots with the translated way ended within a tenth of a second of its start and nothing of it reached the log (boots
+// 54 and 55). It now writes a line before every step and waits until the line is on the disk, so a next trial names the step.
+unsigned gUnitWrites;
+void before(const char *what, uint64_t a = 0, uint64_t b = 0)
+{
+    IOLog("Surface audio: I/O memory unit: next: %s (%llx %llx)\n", what, a, b);
+    onDisk();
+}
 int unitRead32(void *c, size_t at, uint32_t *v) { uint64_t esr = 0; return !yoga_safe_mmio_rd32(reinterpret_cast<volatile uint32_t *>(static_cast<Translated *>(c)->unit.at + at), v, &esr); }
-int unitWrite32(void *c, size_t at, uint32_t v) { uint64_t esr = 0; return !yoga_safe_mmio_wr32(reinterpret_cast<volatile uint32_t *>(static_cast<Translated *>(c)->unit.at + at), v, &esr); }
+int unitWrite32(void *c, size_t at, uint32_t v)
+{
+    uint64_t esr = 0;
+    ++gUnitWrites;
+    before("a word written at, the word", at, v);
+    return !yoga_safe_mmio_wr32(reinterpret_cast<volatile uint32_t *>(static_cast<Translated *>(c)->unit.at + at), v, &esr);
+}
 int unitRead64(void *c, size_t at, uint64_t *v) { *v = *reinterpret_cast<volatile uint64_t *>(static_cast<Translated *>(c)->unit.at + at); return 0; }
-int unitWrite64(void *c, size_t at, uint64_t v) { *reinterpret_cast<volatile uint64_t *>(static_cast<Translated *>(c)->unit.at + at) = v; return 0; }
+int unitWrite64(void *c, size_t at, uint64_t v)
+{
+    ++gUnitWrites;
+    before("a double word written at, the word", at, v);
+    *reinterpret_cast<volatile uint64_t *>(static_cast<Translated *>(c)->unit.at + at) = v;
+    return 0;
+}
 int unitBarrier(void *) { publish(); return 0; }
 
 // The context that now translates `address` to the `bytes` at `physical`, or -1 with the reason logged and nothing left switched on.
@@ -568,6 +613,7 @@ int translate(uint64_t physical, uint32_t bytes, uint32_t address)
     const bool sane = control != 0xffffffffu && id1 != 0xffffffffu && id2 != 0xffffffffu && !(control & 1) && !(control >> 3 & 1) && (id0 >> 27 & 1) && (id0 >> 30 & 1) &&
                       (id2 >> 12 & 1) && entries && entries <= 224 && banks && banks <= pages && second < banks && whole <= 0x400000 && out && !((physical + bytes - 1) >> out) &&
                       !(physical & 4095) && !(bytes & 4095) && !(address & 4095);
+    before("the whole unit opened; its identification, its size", static_cast<uint64_t>(id1) << 32 | id2, whole);
     Translated *t = sane ? static_cast<Translated *>(IOMallocZero(sizeof(Translated))) : nullptr;
     if (!t || !t->unit.open(kSmmu, whole)) {
         IOLog("Surface audio: I/O memory unit: no translation: control=%x ids %x %x %x, looks right %u\n", control, id0, id1, id2, unsigned(sane));
@@ -581,14 +627,18 @@ int translate(uint64_t physical, uint32_t bytes, uint32_t address)
         if (m == 0xffffffffu || a == 0xffffffffu) { read = false; break; }
         if ((m >> 31) && !(a >> 16 & 3)) named[(a & 0xff) >> 5] |= 1u << (a & 31);
     }
+    before("the contexts looked at from the highest; those named by entries, low and high half", static_cast<uint64_t>(named[1]) << 32 | named[0],
+           static_cast<uint64_t>(named[3]) << 32 | named[2]);
     int bank = -1;
     for (unsigned b = banks; read && b-- > second;) {
         if (named[b >> 5] >> (b & 31) & 1) continue;
+        before("a context's control word read; the context, its place", b, static_cast<uint64_t>(pages + b) << shift);
         const uint32_t on = t->unit.look(static_cast<uint64_t>(pages + b) << shift);
         if (on == 0xffffffffu || (on & 1)) continue;         // not this side's to read, or in use
         bank = static_cast<int>(b);
         break;
     }
+    before("tables made for the context", static_cast<uint64_t>(bank));
     IOByteCount run = 0;
     uint64_t tablesAt = 0;
     if (bank >= 0) {
@@ -623,6 +673,7 @@ int translate(uint64_t physical, uint32_t bytes, uint32_t address)
     t->at = result.context_offset;
     t->page = 1ull << shift;
     gTranslated = t;                                        // kept whatever happened: what was written may be in use
+    onDisk();
     return !programmed && result.enabled ? bank : -1;
 }
 
@@ -790,26 +841,66 @@ int start(unsigned level)
 // quiet 1 kHz from both speakers. The audio processor gets a playback stream and a device that is the speaker block's interface
 // (SurfaceTone.h), reads the sound from a buffer of this driver's, and is stopped and closed again. Each step's answer is logged; the
 // first that fails ends it, and what was opened is closed. The processor is given a 32-bit address for the buffer, with the stream's
-// low four bits above it, as Linux and UniXNU-sheng do, and reaches the buffer under streams of its own. Round 74 asked for a buffer
-// below 4 GiB and let those streams pass through; this machine has none (boot 52), so since round 75 the streams are translated
-// (translate() above) and the buffer lies wherever the kernel has room.
-void tone(ArAnswer *a, uint32_t *token)
+// low four bits above it, as Linux and UniXNU-sheng do, and reaches the buffer under streams of its own. Round 74 asked the kernel
+// for a buffer below 4 GiB and let those streams pass through; the kernel's memory on this machine lies above 4 GiB and it had none
+// (boot 52). Round 75 translated the streams instead (translate() above): both boots with it ended a tenth of a second after its
+// start, the machine restarted and nothing of it was logged (boots 54 and 55).
+// Round 76: the buffer is memory below 4 GiB that is not the kernel's: the last 64 KiB of the region the SoC's memory map keeps for
+// the video codec's firmware (glymur.dtsi video_mem, 0x92900000 + 0xc00000), which this port never loads and the firmware does not
+// start; the audio processor's own image lies in the same block of regions and is written by this driver the same way. Each of its
+// pages is read and written with the fault caught and read back before it is used, and the streams pass through as in boot 52,
+// which is the way UniXNU-sheng's devices work. The translated way stays for surface-audio=7 and names each of its steps.
+// Since round 76 every step up to the start is on the disk before the next one is taken.
+bool usable(const Window &memory, uint32_t bytes)
 {
+    for (uint32_t at = 0; at < bytes; at += 4096) {
+        volatile uint32_t *word = reinterpret_cast<volatile uint32_t *>(memory.at + at);
+        uint32_t was = 0, now = 0;
+        uint64_t esr = 0;
+        if (!yoga_safe_mmio_rd32(word, &was, &esr) || !yoga_safe_mmio_wr32(word, ~was, &esr) || !yoga_safe_mmio_rd32(word, &now, &esr) || now != ~was) return false;
+        if (!yoga_safe_mmio_wr32(word, was, &esr)) return false;
+    }
+    return true;
+}
+void tone(ArAnswer *a, uint32_t *token, unsigned level)
+{
+    constexpr uint64_t kLow = 0x92900000ull + 0xc00000ull - 0x10000ull;
+    static Window low;                                      // stays open: the processor may have been told of it
     constexpr uint32_t kBytes = 64 * 1024, kPort = 0x2001;
     static uint8_t packet[GPR_MAX_PACKET];
     const ArFormat format = {48000, 16, 2};
-    constexpr uint32_t kAddress = 0x10000000;               // what the processor is told; the unit turns it into the buffer's place
-    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
-        static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), kBytes, 16384);
-    IOByteCount run = 0;
-    const uint64_t real = memory && memory->prepare() == kIOReturnSuccess ? memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone) : 0;
-    const int context = real && run >= kBytes ? translate(real, kBytes, kAddress) : -1;
-    const bool first = context >= 0 && letThrough(0x1001, 0x80, context), second = first && letThrough(0x1061, 0x20, context);
-    IOLog("Surface audio: tone: buffer %s (%u bytes in one piece, %s 4 GiB), context %d, stream entries %u %u\n", real ? "there" : "not there", static_cast<unsigned>(run),
-          real >> 32 ? "above" : "below", context, unsigned(first), unsigned(second));
-    if (!first || !second) return;                          // the buffer stays: the unit may have been told of it
-    const uint64_t at = kAddress;
-    int16_t *samples = static_cast<int16_t *>(memory->getBytesNoCopy());
+    constexpr uint32_t kAddress = 0x10000000;               // the translated way: what the processor is told; the unit turns it into the buffer's place
+    uint64_t at = 0;
+    int16_t *samples = nullptr;
+    entries();
+    onDisk();
+    if (level == 7) {
+        IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+            static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), kBytes, 16384);
+        IOByteCount run = 0;
+        const uint64_t real = memory && memory->prepare() == kIOReturnSuccess ? memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone) : 0;
+        const int context = real && run >= kBytes ? translate(real, kBytes, kAddress) : -1;
+        if (context >= 0) before("the first stream sent to the context", static_cast<uint64_t>(context));
+        const bool first = context >= 0 && letThrough(0x1001, 0x80, context);
+        if (first) before("the second stream sent to the context", static_cast<uint64_t>(context));
+        const bool second = first && letThrough(0x1061, 0x20, context);
+        IOLog("Surface audio: tone: buffer %s (%u bytes in one piece, %s 4 GiB), context %d, stream entries %u %u\n", real ? "there" : "not there", static_cast<unsigned>(run),
+              real >> 32 ? "above" : "below", context, unsigned(first), unsigned(second));
+        onDisk();
+        if (!first || !second) return;                      // the buffer stays: the unit may have been told of it
+        at = kAddress;
+        samples = static_cast<int16_t *>(memory->getBytesNoCopy());
+    } else {
+        const bool there = low.open(kLow, kBytes, kIOMapWriteCombineCache), fit = there && usable(low, kBytes);
+        const bool first = fit && letThrough(0x1001, 0x80), second = first && letThrough(0x1061, 0x20);
+        IOLog("Surface audio: tone: buffer in the video firmware's unused memory at %llx: opened %u, every page reads and writes %u; stream entries %u %u\n", kLow, unsigned(there),
+              unsigned(fit), unsigned(first), unsigned(second));
+        onDisk();
+        if (!first || !second) return;
+        at = kLow;
+        samples = const_cast<int16_t *>(reinterpret_cast<volatile int16_t *>(low.at));
+        bzero(samples, kBytes);
+    }
     uint32_t phase = 0, handle = 0;
     auto step = [&](const char *what, uint32_t length, uint32_t expected) {
         if (!length) { IOLog("Surface audio: tone: %s: no request made\n", what); return false; }
@@ -817,17 +908,19 @@ void tone(ArAnswer *a, uint32_t *token)
         IOLog("Surface audio: tone: %s: answer %x, status %d\n", what, a->opcode, static_cast<int32_t>(a->status));
         return a->opcode == expected && !a->status;
     };
+    // The same, with its line on the disk before the next step: for the steps where time does not matter.
+    auto slowly = [&](const char *what, uint32_t length, uint32_t expected) { const bool done = step(what, length, expected); onDisk(); return done; };
     bool device = false, stream = false, mapped = false, started = false;
     do {
-        if (!(device = step("device opened", surfaceTone::openDevice(packet, sizeof packet, kPort, ++*token), GPR_OP_BASIC_RESULT))) break;
-        if (!step("device set", surfaceTone::configDevice(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
-        if (!(stream = step("stream opened", ar_open_playback_stream(packet, sizeof packet, kPort, ++*token), GPR_OP_BASIC_RESULT))) break;
-        if (!step("stream set", ar_config_playback_stream(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
-        if (!step("stream's input set", ar_config_playback_shmem(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
-        if (!(mapped = step("buffer made known", ar_map(packet, sizeof packet, kPort, ++*token, at | 1ull << 32, kBytes), AR_OP_MEM_MAP_DONE))) break;
+        if (!(device = slowly("device opened", surfaceTone::openDevice(packet, sizeof packet, kPort, ++*token), GPR_OP_BASIC_RESULT))) break;
+        if (!slowly("device set", surfaceTone::configDevice(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
+        if (!(stream = slowly("stream opened", ar_open_playback_stream(packet, sizeof packet, kPort, ++*token), GPR_OP_BASIC_RESULT))) break;
+        if (!slowly("stream set", ar_config_playback_stream(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
+        if (!slowly("stream's input set", ar_config_playback_shmem(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
+        if (!(mapped = slowly("buffer made known", ar_map(packet, sizeof packet, kPort, ++*token, at | 1ull << 32, kBytes), AR_OP_MEM_MAP_DONE))) break;
         handle = a->handle;
-        if (!step("device prepared", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) break;
-        if (!step("stream prepared", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) break;
+        if (!slowly("device prepared", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) break;
+        if (!slowly("stream prepared", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) break;
         started = true;
         if (!step("device started", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_START, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) break;
         if (!step("stream started", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_START, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) break;
@@ -840,6 +933,7 @@ void tone(ArAnswer *a, uint32_t *token)
         }
         IOSleep(400);                                       // the last buffer plays out
     } while (false);
+    onDisk();
     faults("after the tone");
     translated("after the tone");
     if (started) {
@@ -972,7 +1066,7 @@ void speakerBus(unsigned level, ArAnswer *answer, uint32_t *token)
         }
         if (level >= 6 && amplifiers && on == 0) {
             onDisk();
-            tone(answer, token);
+            tone(answer, token, level);
             for (unsigned i = 0; i < amplifiers; ++i) {     // what the amplifiers say after a second of sound
                 surface_wsa_stage out = {};
                 const int stage = surface_wsa_output(&here, counters, streams[i].device, 1, 0, &out);

@@ -345,7 +345,7 @@ body = once(body, 'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*width:w
 # is the one size, as in round 58.
 body = once(body, 'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;',
             'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;\n'
-            'static uint32_t gSurfaceModes[6][2];static unsigned gSurfaceModeCount,gSurfaceModeNow;')
+            'static uint32_t gSurfaceModes[6][2];static unsigned gSurfaceModeCount,gSurfaceModeNow,gSurfaceWatch;')
 body = once(body, '            installBootDimensions(toldWidth,toldHeight);\n',
             """            {
                 unsigned named=0;
@@ -383,6 +383,7 @@ body = once(body, """        if(colorID!=kDisplayColorID || timingID!=kDisplayTi
         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
 """, """        const unsigned surfaceMode=timingID>=kDisplayTimingID?(unsigned)(timingID-kDisplayTimingID):~0u;
         if(colorID!=kDisplayColorID || (surfaceMode && surfaceMode>=gSurfaceModeCount))return kIOReturnBadArgument;
+        if(gSurfaceModeCount>1)gSurfaceWatch=3;
         if(gSurfaceModeCount>1 && surfaceMode!=gSurfaceModeNow) {
             surfaceChoose(surfaceMode);
             IOLog("Yoga FB: macOS chose size %u of %u: it draws at %ux%u for the panel's %ux%u\\n",surfaceMode+1,gSurfaceModeCount,gSurfaceTold[0],gSurfaceTold[1],
@@ -395,6 +396,9 @@ body = once(body, """        if(colorID!=kDisplayColorID || timingID!=kDisplayTi
 # at the size the owner had chosen: its picture, taken for a part of the larger size, filled the panel's upper left five eighths
 # (his photograph). A swap says the size it was drawn for (its dimensions and a rectangle of exactly that size); when that is another
 # size on offer than the one named last, that size is taken before the swap is looked at (SurfaceScale.h drawnAs()).
+# Round 76: boot 56 showed the same picture and no 'macOS draws at' line: the swap's dimensions field is what the driver was last told,
+# so it never differed. The size is now read from the swap's two rectangles and its surface. The first three swaps after a size is
+# named are logged with their rectangles, dimensions and surface, so the next log shows what macOS sends whatever comes of it.
 body = once(body, '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n',
             """    void surfaceChoose(unsigned mode) {
         gSurfaceModeNow=mode;
@@ -407,10 +411,17 @@ body = once(body, '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timi
 body = once(body, """surface=surfaces[0];
             uint32_t width=0,height=0;panelDimensions(&width,&height);
 """, """surface=surfaces[0];
-            if(surface) {
+            if(surface && surface->metaCast("IOSurface")) {
                 uint32_t drawnFirst[4]={},drawnSecond[4]={};
                 memcpy(drawnFirst,bytes+kRequestRect0,sizeof(drawnFirst));memcpy(drawnSecond,bytes+kRequestRect1,sizeof(drawnSecond));
-                const int drawn=surfaceScale::drawnAs(drawnFirst,drawnSecond,word(kRequestDims),word(kRequestDims+4),gSurfaceModes,gSurfaceModeCount,gSurfaceModeNow);
+                const uint64_t drawnWide=native_legacy_surface_width(surface),drawnHigh=native_legacy_surface_height(surface);
+                if(gSurfaceWatch) {
+                    --gSurfaceWatch;
+                    IOLog("Yoga FB: a swap after size %u was named: rectangles %u,%u,%u,%u and %u,%u,%u,%u, dimensions %ux%u, surface %llux%llu\\n",gSurfaceModeNow+1,
+                          drawnFirst[0],drawnFirst[1],drawnFirst[2],drawnFirst[3],drawnSecond[0],drawnSecond[1],drawnSecond[2],drawnSecond[3],
+                          word(kRequestDims),word(kRequestDims+4),(unsigned long long)drawnWide,(unsigned long long)drawnHigh);
+                }
+                const int drawn=surfaceScale::drawnAs(drawnFirst,drawnSecond,drawnWide,drawnHigh,gSurfaceModes,gSurfaceModeCount,gSurfaceModeNow);
                 if(drawn>=0) {
                     const unsigned named=gSurfaceModeNow+1;
                     surfaceChoose((unsigned)drawn);

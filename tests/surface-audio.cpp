@@ -20,6 +20,8 @@ static std::vector<std::string> calls;
 static std::string log_;
 static uint64_t now, nextHandle = 100, headerAt[2], headerSize[2];
 static std::map<uint64_t, IOBufferMemoryDescriptor *> made;  // every buffer by its address
+constexpr uint64_t kLowBuffer = 0x934f0000ull;               // the end of the video firmware's region
+static bool stuck;                                           // that memory takes no write
 static bool started, wantBridges, refuse, blocked, crash, noFirmware, silent, lite, plain;
 static unsigned level;
 static std::vector<uint8_t> file[2];
@@ -46,7 +48,9 @@ bool yoga_safe_mmio_wr32(volatile uint32_t *a, uint32_t v, uint64_t *)
 {
     const uint8_t *unit = chip.count(kSmmu) ? chip[kSmmu].data() : nullptr;
     const uint8_t *p = reinterpret_cast<const uint8_t *>(const_cast<uint32_t *>(a));
-    if (unit && p >= unit + 0x10000 && p < unit + chip[kSmmu].size() && ((p - unit) & 0xfff) == 0x58) *a = *a & ~v; else *a = v;
+    if (unit && p >= unit + 0x10000 && p < unit + chip[kSmmu].size() && ((p - unit) & 0xfff) == 0x58) *a = *a & ~v;
+    else if (stuck && chip.count(kLowBuffer) && p >= chip[kLowBuffer].data() && p < chip[kLowBuffer].data() + chip[kLowBuffer].size()) {}   // memory that takes no write
+    else *a = v;
     return true;
 }
 }
@@ -235,7 +239,7 @@ extern "C" int surface_rail_on(const char *name, unsigned millivolt) { calls.pus
 static void reset()
 {
     chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0; gTranslated = nullptr;
-    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {0x07660000ull, 0x1000}})
+    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {0x07660000ull, 0x1000}, {kLowBuffer, 0x10000}})
         chip[r.first].assign(r.second, r.first == kCode || r.first == kTree ? 0xee : 0);
     uint32_t *m = words(kSmem); const uint32_t toc = (kSmemBytes - 0x1000) / 4;
     m[toc] = 0x434f5424; m[toc + 1] = 1; m[toc + 2] = 2;
@@ -306,24 +310,23 @@ int main()
     assert(said("speaker link: 2 streams on: 0, bank 0 to 0, master 1ff0207 1ff0107") && said("amplifier 1 output on: -1") && said("streams off: 0") && !said("tone:"));
     assert(dsp.graph.empty());
     // Level 6, the tone: the device and the stream opened and set, the buffer made known with the stream's number above its address,
-    // prepared and started device first, three buffers, stopped and closed stream first, the buffer forgotten.
+    // prepared and started device first, three buffers, stopped and closed stream first, the buffer forgotten. The buffer is the end
+    // of the video firmware's region below 4 GiB, tried page by page, and its two streams pass through the unit; no context is touched.
     assert(run(6) == 1);
-    // The buffer lies above 4 GiB, as all of this machine's kernel memory does: the unit's highest free context translates the address
-    // the processor is told to it, page by page, and both of the buffer's streams are sent to that context.
-    assert(said("translation: context 7 of 8 (entries read 1), tables 0 (3 pages, 16 leaves), context 0 (phase 5, ") && said("on 1, fault 0)"));
-    assert(said("tone: buffer there (65536 bytes in one piece, above 4 GiB), context 7, stream entries 1 1") && said("buffer 3 taken after") && said("tone: buffer forgotten: answer 2001005, status 0"));
-    {
-        const uint32_t *u = words(kSmmu);
-        assert(u[0x200 + 127] == (1u << 31 | 0x80u << 16 | 0x1001) && u[0x300 + 127] == 7 && u[0x200 + 126] == (1u << 31 | 0x20u << 16 | 0x1061) && u[0x300 + 126] == 7);
-        assert((u[0x17000 / 4] & 1) && u[0x1000 / 4 + 7] == 0x1f300 && u[0x1800 / 4 + 7] == 1 && !u[(0x17000 + 0x58) / 4]);
-        const uint64_t buffer = walked(7, 0x10000000);
-        assert(buffer >> 32 && !(buffer & 0xfff) && made.count(buffer) && made[buffer]->size == 65536);
-        for (uint32_t page = 0; page < 16; ++page) assert(walked(7, 0x10000000 + 4096 * page) == buffer + 4096 * page);
-        assert(!walked(7, 0x10000000 - 4096) && !walked(7, 0x10010000) && !walked(7, 0) && said("I/O memory unit after the tone: context 7: on 1, fault status 0"));
-    }
+    assert(said("I/O memory unit: entries: 3:1000/80>10000") && said("1 entries in use of 128: 0 sent to a context, 1 let through, 0 refused"));
+    assert(said("tone: buffer in the video firmware's unused memory at 934f0000: opened 1, every page reads and writes 1; stream entries 1 1"));
+    assert(said("buffer 3 taken after") && said("tone: buffer forgotten: answer 2001005, status 0") && !said("translation") && !said("next:"));
     const std::vector<uint32_t> whole = {AR_OP_GRAPH_OPEN, AR_OP_SET_CFG, AR_OP_GRAPH_OPEN, AR_OP_SET_CFG, AR_OP_SET_CFG, AR_OP_MEM_MAP, AR_OP_GRAPH_PREPARE, AR_OP_GRAPH_PREPARE,
         AR_OP_GRAPH_START, AR_OP_GRAPH_START, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_GRAPH_STOP, AR_OP_GRAPH_STOP, AR_OP_GRAPH_CLOSE, AR_OP_GRAPH_CLOSE, AR_OP_MEM_UNMAP};
-    assert(dsp.graph == whole && dsp.mapped == (1ull << 32 | 0x10000000) && said("after the tone") && said("streams off: 0"));
+    assert(dsp.graph == whole && dsp.mapped == (1ull << 32 | kLowBuffer) && said("after the tone") && said("streams off: 0"));
+    {
+        const uint32_t *u = words(kSmmu);
+        assert(u[0x200 + 127] == (1u << 31 | 0x80u << 16 | 0x1001) && u[0x300 + 127] == 1u << 16 && u[0x200 + 126] == (1u << 31 | 0x20u << 16 | 0x1061) && u[0x300 + 126] == 1u << 16);
+        for (unsigned b = 0; b < 8; ++b) assert(!u[(0x10000 + 0x1000 * b) / 4] && !u[0x1000 / 4 + b]);                  // no context written
+        const int16_t *sound = reinterpret_cast<const int16_t *>(chip[kLowBuffer].data());
+        bool loud = false; for (unsigned i = 0; i < 32768; ++i) loud |= sound[i] != 0;
+        assert(loud);                                                                                                 // the tone was written into that memory
+    }
     assert(said("frame signal: clock 0, was 0 0 0, now 1 1 2") && !words(0x07660000ull)[0] && !words(0x07660000ull)[1] && !words(0x07660000ull)[0x20]);   // on for the tone, put back
     for (unsigned i = 3; i < 0x400; ++i) assert(!words(kSpeakerBlock)[i]);
     // The stream is refused (the third request): the device, which was opened, is closed; nothing else is asked.
@@ -334,16 +337,38 @@ int main()
     assert(run(6) == 1 && said("buffer made known: answer 2001005, status 2") && !said("prepared") && !said("buffer forgotten"));
     assert(dsp.graph.size() == 8 && dsp.graph[6] == AR_OP_GRAPH_CLOSE && dsp.graph[7] == AR_OP_GRAPH_CLOSE);
     refuseAt = 0;
+    stuck = true;                                           // that memory takes no write: no entry is made, the processor is asked nothing
+    assert(run(6) == 1 && said("opened 1, every page reads and writes 0; stream entries 0 0") && !said("device opened") && dsp.graph.empty() && said("streams off: 0"));
+    assert(!words(kSmmu)[0x200 + 127] && !words(kSmmu)[0x300 + 127]);
+    stuck = false;
+    // Level 7, the translated way (not in the menu since boots 54 and 55): the buffer lies above 4 GiB, as all of this machine's
+    // kernel memory does; the unit's highest free context translates the address the processor is told to it, page by page, and
+    // both of the buffer's streams are sent to that context. Every step is named before it is taken.
+    assert(run(7) == 1);
+    assert(said("translation: context 7 of 8 (entries read 1), tables 0 (3 pages, 16 leaves), context 0 (phase 5, ") && said("on 1, fault 0)"));
+    assert(said("tone: buffer there (65536 bytes in one piece, above 4 GiB), context 7, stream entries 1 1") && said("buffer 3 taken after") && said("tone: buffer forgotten: answer 2001005, status 0"));
+    assert(said("next: the whole unit opened") && said("next: a context's control word read; the context, its place (7 17000)") && said("next: a word written at, the word (17000 0)") &&
+           said("next: a double word written at, the word (17020 ") && said("next: the first stream sent to the context (7 0)") && said("next: the second stream sent to the context (7 0)"));
+    {
+        const uint32_t *u = words(kSmmu);
+        assert(u[0x200 + 127] == (1u << 31 | 0x80u << 16 | 0x1001) && u[0x300 + 127] == 7 && u[0x200 + 126] == (1u << 31 | 0x20u << 16 | 0x1061) && u[0x300 + 126] == 7);
+        assert((u[0x17000 / 4] & 1) && u[0x1000 / 4 + 7] == 0x1f300 && u[0x1800 / 4 + 7] == 1 && !u[(0x17000 + 0x58) / 4]);
+        const uint64_t buffer = walked(7, 0x10000000);
+        assert(buffer >> 32 && !(buffer & 0xfff) && made.count(buffer) && made[buffer]->size == 65536);
+        for (uint32_t page = 0; page < 16; ++page) assert(walked(7, 0x10000000 + 4096 * page) == buffer + 4096 * page);
+        assert(!walked(7, 0x10000000 - 4096) && !walked(7, 0x10010000) && !walked(7, 0) && said("I/O memory unit after the tone: context 7: on 1, fault status 0"));
+    }
+    assert(dsp.graph == whole && dsp.mapped == (1ull << 32 | 0x10000000) && said("streams off: 0"));
     named = true;                                           // the highest context is somebody's (a stream entry names it): the next one is taken
-    assert(run(6) == 1 && said("translation: context 6 of 8") && said("context 6, stream entries 1 1") && words(kSmmu)[0x300 + 127] == 6 && words(kSmmu)[0x300 + 5] == 7);
-    assert(!(words(kSmmu)[0x17000 / 4] & 1) && (words(kSmmu)[0x16000 / 4] & 1) && walked(6, 0x10000000) && dsp.graph == whole);
+    assert(run(7) == 1 && said("translation: context 6 of 8") && said("context 6, stream entries 1 1") && words(kSmmu)[0x300 + 127] == 6 && words(kSmmu)[0x300 + 5] == 7);
+    assert(!(words(kSmmu)[0x17000 / 4] & 1) && (words(kSmmu)[0x16000 / 4] & 1) && walked(6, 0x10000000) && dsp.graph == whole && said("2 entries in use of 128: 1 sent to a context, 1 let through"));
     named = false;
     busy = true;                                            // every context is on already: nothing is written, the processor is asked nothing
-    assert(run(6) == 1 && said("translation: context -1 of 8") && said("context -1, stream entries 0 0") && !said("device opened") && dsp.graph.empty() && said("streams off: 0"));
+    assert(run(7) == 1 && said("translation: context -1 of 8") && said("context -1, stream entries 0 0") && !said("device opened") && dsp.graph.empty() && said("streams off: 0"));
     assert(!words(kSmmu)[0x200 + 127] && !words(kSmmu)[0x300 + 127] && !words(kSmmu)[0x1000 / 4 + 7]);
     busy = false;
     noStage = true;                                         // a unit without first-stage translation: the same
-    assert(run(6) == 1 && said("no translation: control=") && said("looks right 0") && !said("device opened") && dsp.graph.empty() && !words(kSmmu)[0x200 + 127]);
+    assert(run(7) == 1 && said("no translation: control=") && said("looks right 0") && !said("device opened") && dsp.graph.empty() && !words(kSmmu)[0x200 + 127]);
     noStage = false;
     twoThere = false;
     linkVersion = 0;

@@ -145,17 +145,21 @@ inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstW
     return count;
 }
 
-// Which of the sizes on offer a swap was drawn for, when that is not the one named last (`now`); -1 otherwise. The swap's dimensions
-// are those of a size on offer, and one of its rectangles is the whole of that size. Round 75: after a sleep the display family
-// names the first size again while macOS goes on drawing at the one the owner chose, and the picture then covers a part of the panel
-// only (boot 53 of 2026-12-23, the owner's photograph). The same disagreement is the likely cause of what round 60 saw in the other
-// direction (see sizes() above); what is drawn is what is shown.
-inline int drawnAs(const uint32_t first[4], const uint32_t second[4], uint32_t drawnWidth, uint32_t drawnHeight, const uint32_t sizes[][2], unsigned count, unsigned now)
+// Which of the sizes on offer a swap was drawn for, when that is not the one named last (`now`); -1 otherwise. Both of the swap's
+// rectangles (the part of the surface and the place on the screen) are the whole of that size, and the surface holds it. After a
+// sleep the display family names the first size again while macOS goes on drawing at the one the owner chose, and the picture then
+// covers a part of the panel only (boots 53 and 56 of 2026-12-23, the owner's photograph). Round 75 looked at the swap's dimensions
+// instead and found nothing to follow in boot 56: that field is the size the driver itself was last told, not what macOS draws.
+// At the size named last a whole-screen swap has rectangles of that size, so none of the others fits it.
+inline int drawnAs(const uint32_t first[4], const uint32_t second[4], uint64_t surfaceWidth, uint64_t surfaceHeight, const uint32_t sizes[][2], unsigned count, unsigned now)
 {
-    if (count < 2 || now >= count || !drawnWidth || !drawnHeight || (sizes[now][0] == drawnWidth && sizes[now][1] == drawnHeight)) return -1;
-    auto whole = [&](const uint32_t r[4]) { return !r[0] && !r[1] && r[2] == drawnWidth && r[3] == drawnHeight; };
-    if (!whole(first) && !whole(second)) return -1;
-    for (unsigned i = 0; i < count; ++i) if (sizes[i][0] == drawnWidth && sizes[i][1] == drawnHeight) return static_cast<int>(i);
+    if (count < 2 || now >= count) return -1;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t w = sizes[i][0], h = sizes[i][1];
+        if (i == now || !w || !h || (w == sizes[now][0] && h == sizes[now][1])) continue;
+        auto whole = [&](const uint32_t r[4]) { return !r[0] && !r[1] && r[2] == w && r[3] == h; };
+        if (whole(first) && whole(second) && surfaceWidth >= w && surfaceHeight >= h) return static_cast<int>(i);
+    }
     return -1;
 }
 
