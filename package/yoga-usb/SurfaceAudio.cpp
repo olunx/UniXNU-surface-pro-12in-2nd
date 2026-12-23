@@ -652,24 +652,39 @@ int start(unsigned level)
 }
 
 // surface-audio=4: one look at the two speaker amplifiers (WSA8845 on the SoundWire link, the Surface's device tree: speaker@0,0 and
-// @0,1, supplies L15B and L18B, one reset line on pin 204). Their supplies are asked for, the reset line is let go, the speaker block's
-// own clock and the link's are turned on as Linux does (lpass-wsa-macro.c wsa_swrm_clock: master clock, frame counter, link clock with a
-// reset pulse), and the link is asked who answers (surface_swr.c). Then everything is put back as it was found: the amplifiers end in
-// reset again. Nothing is played. What comes back decides the amplifier driver: their identities, or nobody.
+// @0,1, supplies L15B and L18B). Their supplies are asked for, their control lines are let go, the link's two pins are given to the
+// link, the speaker block's own clock and the link's are turned on as Linux does (lpass-wsa-macro.c wsa_swrm_clock: master clock, frame
+// counter, link clock with a reset pulse), and the link is asked who answers (surface_swr.c); from each amplifier that does, six
+// registers that say what it is are read. Then everything is put back as it was found. Nothing is played and no amplifier is written to.
+// Round 68, after boot 40 of 2026-12-23 (the master ran, nobody answered), three things that look was missing:
+//  - the link's clock and data leave the chip on the audio block's own pins 10 and 11 (0x07760000, a page a pin), and those have to be
+//    given to the link: function 2, 2 mA, slew 1 in bits 12:11 of the same word, a keeper on data. Linux does it through the link's
+//    pinctrl state (glymur.dtsi wsa_swr_active; pinctrl-sm8650-lpass-lpi.c, pinctrl-lpass-lpi.c), and yzddmr6/onepluspad-2pro-macos
+//    does the same on its device (CaptureHardware.cpp pin()). Without it the master makes frames that never leave the chip.
+//  - this machine's ACPI gives the audio codec node (AUCD) two output pins, 204 and 205; only 204 was let go. Both are now.
+//  - whether frames run was read at the place of version 1 of the master (surface_swr.h).
 extern "C" int surface_rail_on(const char *name, unsigned millivolt);
 void speakerBus()
 {
-    constexpr uint64_t kPin204 = 0x0f100000ull + 204ull * 0x1000ull;
-    Window pin, block, link;
+    constexpr uint64_t kPin204 = 0x0f100000ull + 204ull * 0x1000ull, kBusPins = 0x07760000ull + 10ull * 0x1000ull;
+    constexpr uint32_t kSecond = 0x1000, kBusPinBits = 3u << 11 | 0x3ffu, kChip = 0x3401, kVariant = 0x3880;
+    Window pin, block, link, bus;
     const int high = surface_rail_on("L15B_E0", 1800), io = surface_rail_on("L18B_E0", 1200);
-    if (!pin.open(kPin204, 0x1000) || !block.open(kSpeakerBlock, 0x1000) || !link.open(kSpeakerLink, 0x6000)) {
+    if (!pin.open(kPin204, 0x2000) || !block.open(kSpeakerBlock, 0x1000) || !link.open(kSpeakerLink, 0x6000) || !bus.open(kBusPins, 0x2000)) {
         IOLog("Surface audio: speaker bus: supplies %d/%d, a register window did not open\n", high, io);
-        pin.close(); block.close(); link.close();
+        pin.close(); block.close(); link.close(); bus.close();
         return;
     }
-    const uint32_t pinWas = pin.read(0), levelWas = pin.read(4), clockWas = block.read(0), countWas = block.read(4), linkWas = block.read(8);
+    const uint32_t pinWas = pin.read(0), levelWas = pin.read(4), secondWas = pin.read(kSecond), secondLevelWas = pin.read(kSecond + 4);
+    const uint32_t clockWas = block.read(0), countWas = block.read(4), linkWas = block.read(8), clockPinWas = bus.read(0), dataPinWas = bus.read(kSecond);
+    bus.write(0, (clockPinWas & ~kBusPinBits) | 1u << 11 | 2u << 2);            // the link's clock: no pull
+    bus.write(kSecond, (dataPinWas & ~kBusPinBits) | 1u << 11 | 2u << 2 | 2u);  // the link's data: a keeper
     pin.write(0, (pinWas & ~0x23fu) | 0x200u);              // a plain output, no pull
     pin.write(4, 2);                                        // high: out of reset
+    pin.write(kSecond, (secondWas & ~0x23fu) | 0x200u);
+    pin.write(kSecond + 4, 2);
+    IOLog("Surface audio: speaker bus: its pins %x %x now %x %x, control lines %x/%x %x/%x\n", clockPinWas, dataPinWas, bus.read(0), bus.read(kSecond), pinWas, levelWas,
+          secondWas, secondLevelWas);
     onDisk();
     IOSleep(20);
     block.write(0, clockWas | 1u);
@@ -679,9 +694,9 @@ void speakerBus()
     IODelay(100);
     block.write(8, 1u);
     IOSleep(5);
-    static const surface_swr_io bus = {nullptr, [](void *w, uint32_t at) { return static_cast<Window *>(w)->read(at); },
-                                       [](void *w, uint32_t at, uint32_t v) { static_cast<Window *>(w)->write(at, v); }, [](void *, uint32_t ms) { IOSleep(ms); }};
-    surface_swr_io here = bus;
+    static const surface_swr_io wires = {nullptr, [](void *w, uint32_t at) { return static_cast<Window *>(w)->read(at); },
+                                         [](void *w, uint32_t at, uint32_t v) { static_cast<Window *>(w)->write(at, v); }, [](void *, uint32_t ms) { IOSleep(ms); }};
+    surface_swr_io here = wires;
     here.ctx = &link;
     surface_swr_found found = {};
     onDisk();
@@ -689,15 +704,29 @@ void speakerBus()
     IOLog("Surface audio: speaker bus: supplies %d/%d, reset pin %x/%x, block clocks %x %x %x now %x %x %x; link %d: version=%x frames=%u devices=%x (%u attached after %u ms)\n",
           high, io, pinWas, levelWas, clockWas, countWas, linkWas, block.read(0), block.read(4), block.read(8), r, found.version, found.frames, found.status,
           found.attached, found.waited_ms);
-    IOLog("Surface audio: speaker bus: who answers: %08x:%08x %08x:%08x %08x:%08x %08x:%08x\n", found.id1[0], found.id2[0], found.id1[1], found.id2[1], found.id1[2],
-          found.id2[2], found.id1[3], found.id2[3]);
+    IOLog("Surface audio: speaker bus: who answers: %08x:%08x %08x:%08x %08x:%08x %08x:%08x (the old place said %x)\n", found.id1[0], found.id2[0], found.id1[1], found.id2[1],
+          found.id1[2], found.id2[2], found.id1[3], found.id2[3], found.old_state);
+    uint8_t command = 0;
+    for (unsigned n = 1; r == SURFACE_SWR_OK && n < 12; ++n) {
+        const uint32_t state = found.status >> (2 * n) & 3u;
+        if (state != 1 && state != 2) continue;
+        uint8_t got[6] = {};
+        int failed = 0;
+        for (unsigned i = 0; i < 6; ++i) failed += surface_swr_read(&here, &command, n, i < 5 ? kChip + i : kVariant, &got[i]) != 0;
+        IOLog("Surface audio: speaker bus: amplifier %u (state %u): chip %02x %02x %02x %02x, bus %02x, kind %02x; %d of 6 not read\n", n, state, got[0], got[1], got[2], got[3],
+              got[4], got[5], failed);
+    }
     if (r != SURFACE_SWR_OLD) surface_swr_stop(&here);
     block.write(8, linkWas);
     block.write(4, countWas);
     block.write(0, clockWas);
+    pin.write(kSecond + 4, secondLevelWas);
+    pin.write(kSecond, secondWas);
     pin.write(4, levelWas);
     pin.write(0, pinWas);
-    pin.close(); block.close(); link.close();
+    bus.write(kSecond, dataPinWas);
+    bus.write(0, clockPinWas);
+    pin.close(); block.close(); link.close(); bus.close();
 }
 
 // With the framework there: which of the parts a speaker path needs it has, and the speaker block's clocks and identity. No sound.

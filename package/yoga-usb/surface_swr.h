@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #pragma once
 /* The speaker amplifiers' bus: Qualcomm's SoundWire master, version 2 and later (the Surface's is 3.1.0 at 0x06c80000). One look:
- * the master is started the way Linux's drivers/soundwire/qcom.c starts it (qcom_swrm_init: frame shape, automatic enumeration, the
- * clock, the component), then asked which devices answered and who they are, and stopped again. Nothing is played and no device is
- * written to. Register places and the order are from that file; the code is this port's.
+ * the master is reset and started the way Linux's drivers/soundwire/qcom.c starts it (qcom_swrm_init: frame shape, automatic
+ * enumeration, the clock, the component), then asked which devices answered and who they are, and stopped again. A device's registers
+ * can be read (surface_swr_read, that file's qcom_swrm_cmd_fifo_rd_cmd). Nothing is played and no device is written to. Register
+ * places and the order are from that file; the code is this port's.
+ * Round 68: whether frames run is read where masters from version 2 on say it (0x5064); until then it was read at 0x014, the place of
+ * version 1, so the 'frames=1' of boot 40 said nothing. A device that answers with an alert (2) counts as there, as one attached (1).
  * cc -Ipackage/yoga-usb tests/surface-swr.c package/yoga-usb/surface_swr.c */
 #include <stdint.h>
 #ifdef __cplusplus
@@ -18,6 +21,7 @@ struct surface_swr_io {
 struct surface_swr_found {
     uint32_t version, parameters;
     uint32_t frames;                    /* the frame generator runs */
+    uint32_t old_state;                 /* the word at 0x014, for the record */
     uint32_t status, waited_ms;         /* two bits a device number, 1: attached; how long until two were */
     uint32_t attached;                  /* how many device numbers from 1 up are attached */
     uint32_t id1[4], id2[4];            /* the enumerator's two words for device numbers 1 to 4 */
@@ -25,6 +29,8 @@ struct surface_swr_found {
 enum { SURFACE_SWR_OK = 0, SURFACE_SWR_OLD = -1, SURFACE_SWR_NO_FRAMES = -2 };
 int surface_swr_look(const struct surface_swr_io *io, struct surface_swr_found *found);
 void surface_swr_stop(const struct surface_swr_io *io);
+/* One register of the device with this number; *id is the caller's counter of commands, 0 at first. 0, or -1: no answer in three tries. */
+int surface_swr_read(const struct surface_swr_io *io, uint8_t *id, unsigned device, unsigned reg, uint8_t *value);
 #ifdef __cplusplus
 }
 #endif
