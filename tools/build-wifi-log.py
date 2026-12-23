@@ -6,11 +6,12 @@
 The driver's side of Wi-Fi is in the boot log; the system's side (airportd, WiFiAgent, wifid) is only in the system's log store on the
 running machine, and the two have to be read together. In a boot whose arguments switch Wi-Fi on, this job writes to the console, which
 the boot log records (patches/xnu/surface-log-after-console-off.patch):
- 1. about a minute after the start, airportd's own first lines ('Surface wifi start:', 220 at most, its repeated lines left out);
- 2. then where airportd's threads stand, from the system's /usr/bin/sample over two seconds ('Surface wifi sample:', the call graph
-    only, 150 lines at most: names of functions, no data of the process);
- 3. a minute later, what the three programs said about scans, power, joining, the driver or a failure in the last three minutes
-    ('Surface wifi log:', 150 at most).
+ 1. about a minute after the start, where airportd's threads stand, from the system's /usr/bin/sample over two seconds ('Surface wifi
+    sample:', the call graph only, 150 lines at most: names of functions, no data of the process);
+ 2. a minute later, airportd's own first lines ('Surface wifi start:', 220 at most, its repeated lines left out). Not earlier: in
+    boot 46 the log store answered 'cannot use --last when archive metadata is missing' 74 s after the start;
+ 3. then what airportd, WiFiAgent, wifid and wifip2pd said about scans, power, joining, the driver, a virtual machine or a failure
+    in the last three minutes ('Surface wifi log:', 150 at most).
 Addresses are replaced by <mac> and <ip>, what follows the word ssid and the value of anything called a name or a network by <name>;
 the system's log already hides private values.
 
@@ -19,6 +20,11 @@ checked in ('gRunLoop Health check NOT alive ... count[0]'), from its start to t
 work, a scan asked for by the settings pane is 'passed to the daemon' and comes back empty half a minute later without the driver
 ever being asked. So its main thread stands somewhere from the start, and that place is what the sample names. Round 67's first
 dump kept the last 200 lines of three minutes and so had lost the start.
+
+What the sample said (boot 46, build 9e014ea): the main thread is idle in its run loop after all; the queue of the interface
+(xpc-intf-ctx.en0) stands in -[WiFiP2PAWDLStateMonitor copyActiveServiceUniqueIdentifiers], a synchronous question to the Wi-Fi
+peer-to-peer daemon that is never answered, and auto-join and every client's request wait for that queue. See boot-menu.toml,
+vmm-hide.
 
 It also removes the launchd agent of round 62 (GIGACAGE_ENABLED), which stays on the Data volume once written. No program of Apple's
 is changed or taken apart: the sample is the system's own tool's list of which functions the threads are in.
@@ -29,12 +35,12 @@ import plistlib
 import sys
 from pathlib import Path
 
-PROGRAMS = 'process == "airportd" OR process == "WiFiAgent" OR process == "wifid"'
-WORDS = 'scan|power|join|driver|avail|fail|error|denied|unable|time[d ]*out|location|country|locale|interface|disab|enabl|not '
+PROGRAMS = 'process == "airportd" OR process == "WiFiAgent" OR process == "wifid" OR process == "wifip2pd"'
+WORDS = 'scan|power|join|driver|avail|fail|error|denied|unable|time[d ]*out|location|country|locale|interface|disab|enabl|not |virtual|reject|p2p'
 NOISE = 'BEGIN REQ|END REQ|Update skipped|Received state update|os_boot_mode_query'
 MASK = ("/usr/bin/sed -E -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/<mac>/g' -e 's/([Ss][Ss][Ii][Dd])[^,;)]*/\\1 <name>/g' "
         "-e 's/(([Nn]etwork|[Nn]ame)[A-Za-z]*[=:] ?)[^,;) ]*/\\1<name>/g' -e 's/([0-9]{1,3}[.]){3}[0-9]{1,3}/<ip>/g' | /usr/bin/cut -c1-240")
-START = ("/usr/bin/log show --last 2m --info --style compact --predicate 'process == \"airportd\"' 2>&1 | "
+START = ("/usr/bin/log show --last 4m --info --style compact --predicate 'process == \"airportd\"' 2>&1 | "
          "/usr/bin/grep -v -E '" + NOISE + "' | /usr/bin/awk '!/_healthCheckTimerHandler/ || !seen++' | /usr/bin/head -n 220 | " + MASK +
          " | /usr/bin/sed 's/^/Surface wifi start: /' > /dev/console; ")
 SAMPLE = ("if [ -x /usr/bin/sample ]; then /usr/bin/sample airportd 2 -mayDie -file /private/tmp/surface-airportd.txt "
@@ -49,7 +55,7 @@ LATER = ("/usr/bin/log show --last 3m --info --style compact --predicate '" + PR
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist; '
     'case "$(/usr/sbin/sysctl -n kern.bootargs)" in *wifi:*|*surface-wifi=*) ;; *) exit 0 ;; esac; '
-    '/bin/sleep 45; ' + START + SAMPLE + '/bin/sleep 60; ' + LATER)
+    '/bin/sleep 45; ' + SAMPLE + '/bin/sleep 60; ' + START + LATER)
 
 
 def main():

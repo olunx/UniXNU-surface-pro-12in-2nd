@@ -6,6 +6,11 @@
 #
 # remove names arguments of board.toml payload.kernel_args to leave out; add appends arguments.
 #
+# Round 72 (2026-12-23), at the owner's wish again: what is not needed is gone and the keys follow the order of testing: 2 and 3 are
+# the entries under test, 4 is 5G for use, 5 the way back. Gone: the ways back without Bluetooth (in every entry since round 65,
+# surface-bt=0 surface-sbin=0) and without sleep (surface-cpudone=0 with platform-sleep left out), the USB 3 trial (the system disk
+# runs at 10 Gb/s on the plain start since the cable was changed, boot 46; surface-usb3=1 surface-usb3plug=50 is the trial) and the
+# two fixed sizes (surface-looks=1254 or 1756).
 # Round 55 (2026-12-22), at the owner's wish: only the entries in use. The main entry (no key) is what runs every day: desktop,
 # keyboard cover, touchpad, touchscreen, battery, saved data, sleep, and since round 58 the brightness control and a sharp size
 # (1464 points across since round 60). The others are 5G for use, the drivers under test with the audio processor alone, Bluetooth with sleep, two ways back, the USB 3 trial and two
@@ -23,73 +28,44 @@
 
 timeout = 8
 
-# A data connection as an Ethernet interface, for use. It uses the SIM's data plan, in the home network only; the menu bar tool "5G" switches
-# data and roaming while the system runs (administrator password).
-[[variant]]
-id = "modem"
-title = "2  5G data connection (uses your data plan, not when roaming)"
-remove = ["platform-sleep"]
-add = ["surface-on=5g:3"]
-
 # The drivers under test, in one boot: Wi-Fi's whole driver, a 5G data connection (home network only), Bluetooth given to macOS, the audio
 # processor with its entry in the I/O memory unit. None of them touches another's hardware. Two arguments that only add to the log are
 # left out for the line's length (1023 characters).
 # surface-sbin=1 (round 56): this board's build of the Bluetooth daemon, BlueTool and their library are shown over /usr/sbin and /usr/lib
 # (tools/build-bluetooth-service.py; the owner's exception of 2026-12-22 to the rule about Apple's programs). Without it the system's own run.
+# vmm-hide=wifip2pd (round 72): this port tells the system it is a virtual machine (board.toml vmm-present), and macOS's Wi-Fi
+# peer-to-peer daemon answers no client on one. airportd asks it a question at its start and waits for the answer for ever, on the
+# queue every scan and join goes through (boot 46: the system's sample of airportd). The kernel patch the framework already carries
+# (macos-vmm-present-proc-filter) lets the named programs read "not a virtual machine"; UniXNU-sheng names this daemon for the same
+# reason. Only this entry has it until Wi-Fi works.
 [[variant]]
 id = "all"
-title = "3  Under test: Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound"
+title = "2  Under test: Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound"
 remove = ["exec-log", "metal-rows", "platform-sleep"]
-add = ["surface-on=wifi:4,bt:2,5g:3,audio:5", "surface-sbin=1"]
+add = ["surface-on=wifi:4,bt:2,5g:3,audio:5", "surface-sbin=1", "vmm-hide=wifip2pd"]
+
+# Round 72: every size on offer while the system runs, also Windows's 125 percent (1756 x 1171 points). macOS goes on drawing at
+# most at the size it was told at the start (boot 36: a larger one chosen later lost part of the picture), so here it is told the
+# largest, 3512 x 2342, and the others stay on offer below it (surface-most, scripts/build-yoga-display.py). Which size it then
+# starts with, the largest or the one the owner saved, is what this entry shows; if the smaller ones still switch well from here,
+# this becomes the main entry's way. Windows's 100 percent (2196 x 1464 points, one pixel a point) is in the menu bar tool's list in
+# every entry since this round.
+[[variant]]
+id = "sizes"
+title = "3  Under test: all screen sizes on offer, also as Windows at 125%"
+add = ["surface-most=1756"]
+
+# A data connection as an Ethernet interface, for use. It uses the SIM's data plan, in the home network only; the menu bar tool "5G" switches
+# data and roaming while the system runs (administrator password).
+[[variant]]
+id = "modem"
+title = "4  5G data connection (uses your data plan, not when roaming)"
+remove = ["platform-sleep"]
+add = ["surface-on=5g:3"]
 
 # A way back for the two defaults of round 58: the screen at the panel's own size (1098 x 732 points at two pixels a point, no reducing
 # copy) and no brightness driver.
 [[variant]]
 id = "plain"
-title = "4  Way back: screen at its own size, no brightness control (as before round 58)"
+title = "5  Way back: screen at its own size, no brightness control (as before round 58)"
 add = ["surface-looks=0", "surface-backlight=0"]
-
-# Round 61: Bluetooth with sleep. Bluetooth worked in entry 3 (boot 37 of 2026-12-23: devices found, a mouse connected and usable),
-# where sleep is left out. This is the main entry with Bluetooth added, to see whether sleeping and waking leave it working, before
-# it becomes part of the main entry. The audio processor alone, which had this key, is gone: it runs in entry 3 without trouble.
-# Round 65: it does (boot 39 of 2026-12-23: a mouse in use before and after two sleeps), and Bluetooth with this board's build of its
-# daemon is part of every entry now, by default and not by argument (the line's length). This key is the way back.
-[[variant]]
-id = "nobt"
-title = "5  Way back: no Bluetooth (as before round 65)"
-add = ["surface-bt=0", "surface-sbin=0"]
-
-# A way back for sleep. Sleep and the scheduler being told of all six cores (ArmCpu, surface-cpudone) are defaults since round 53.
-[[variant]]
-id = "nosleep"
-title = "6  Way back: no sleep (as before round 53)"
-remove = ["platform-sleep"]
-add = ["surface-cpudone=0"]
-
-# One size each, fixed for that start (round 60). Without surface-looks macOS is offered all of these at once and the choice is made
-# while it runs, in the menu bar tool or System Settings; these entries are for when that does not work. The sizes are Windows's scale
-# steps for this panel: the main entry's 1464 points are its 150 percent, which Windows recommends. macOS is told a panel of twice the
-# points and the copy reduces each frame to the real 2196 x 1464 (SurfaceScale.h, scripts/build-yoga-display.py); at 200 percent the
-# panel's own size is used and nothing is reduced. The more points, the more the copy has to reduce: 125 percent is 3512 x 2342 a
-# frame. Any even width above 1098 and up to 2046 works: --update-loader --args "surface-looks=1280" sets it for every entry.
-# Round 64: SuperSpeed for the system disk, with the cable taken out and put back. Every trial so far (boots 10 and 35) had a device
-# that was there before the lanes were; the firmware's own settings found no SuperSpeed device either, and a disk that has come up on
-# USB 2 may not try the fast lanes again until it loses power. (Round 71: the cable of all those boots carried USB 2 only; with
-# surface-usb3plug each way round is now tried first for four seconds with the cable left alone.) Here the lanes wait 25 seconds set one way round (the firmware's)
-# and 25 the other, with a line a second on the screen, and the cable is taken out and put back once in each (round 67; boot 43 had
-# one way round only: the disk came back on USB 2, the fast port stayed in RxDetect). Without a link the disk starts on USB 2 as
-# always. The 200 percent size, which had this key, is entry 4's size and one of the sizes offered while the system runs.
-[[variant]]
-id = "usb3plug"
-title = "7  Under test: USB 3 for the system disk (needs a 10 Gb/s cable; do what the screen says)"
-add = ["surface-usb3=1", "surface-usb3plug=50"]
-
-[[variant]]
-id = "scale175"
-title = "8  Size as Windows at 175% (looks like 1254 x 836)"
-add = ["surface-looks=1254"]
-
-[[variant]]
-id = "scale125"
-title = "9  Size as Windows at 125% (looks like 1756 x 1171)"
-add = ["surface-looks=1756"]

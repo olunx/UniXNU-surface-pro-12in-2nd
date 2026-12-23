@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // "显示大小" in the menu bar tool: the sharp sizes of the built-in panel, all in one place (the owner, 2026-12-23). The display driver
 // offers macOS several sizes to draw at (scripts/build-yoga-display.py, round 60); here they are listed and switched with the system's
-// own display calls, so macOS itself remembers the choice. Sharp means two pixels a point, so only those modes are shown. A new size is
+// own display calls, so macOS itself remembers the choice. Sharp means two pixels a point, or the panel's own size at one pixel a point
+// (Windows's 100 percent: everything at its smallest), so only those modes are shown. A new size is
 // tried first and kept only when confirmed within fifteen seconds: a size that shows nothing undoes itself.
 // Compiled together with main.swift when it compiles (tools/build-cell-menu.py tries with it, then without).
 import AppKit
@@ -19,8 +20,10 @@ func screenSizes() -> [ScreenSize] {
     let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
     guard let all = CGDisplayCopyAllDisplayModes(CGMainDisplayID(), options) as? [CGDisplayMode] else { return [] }
     var found: [Int: ScreenSize] = [:]
-    for mode in all where mode.pixelWidth == 2 * mode.width && mode.isUsableForDesktopGUI() {
-        if found[mode.width] == nil { found[mode.width] = ScreenSize(mode: mode, width: mode.width, height: mode.height) }
+    for mode in all where mode.isUsableForDesktopGUI() {
+        // Sharp: two pixels a point, or the panel's own 2196 pixels at one pixel a point (Windows's 100 percent; round 72).
+        let sharp = mode.pixelWidth == 2 * mode.width || (mode.width == 2196 && mode.pixelWidth == 2196)
+        if sharp && found[mode.width] == nil { found[mode.width] = ScreenSize(mode: mode, width: mode.width, height: mode.height) }
     }
     return found.values.sorted { $0.width < $1.width }
 }
@@ -49,7 +52,7 @@ extension Controller {
             let entry = NSMenuItem(title: title, action: #selector(chooseSize(_:)), keyEquivalent: "")
             entry.target = self
             entry.tag = index
-            if let current = current, current.width == size.width, current.pixelWidth == 2 * current.width { entry.state = .on }
+            if let current = current, current.width == size.width, current.pixelWidth == size.mode.pixelWidth { entry.state = .on }
             list.addItem(entry)
         }
         if gScreenSizes.count < 2 { list.addItem(line("这次启动只有一种清晰大小")) }

@@ -133,7 +133,8 @@ inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstW
     offer(panelWidth, panelHeight);
     // Not 1756 (Windows's 125 percent, 3512 x 2342): chosen while running it lost part of the picture (the owner, 2026-12-23, boot 36:
     // 'macOS chose size 5 of 5: it draws at 3512x2342', then 'scaling 2928x1952 to 1831x1221'). macOS went on drawing at the size it
-    // started with, so a size above that one cannot be switched to. It still works as the one size of a start (surface-looks=1756).
+    // started with, so a size above that one cannot be switched to. It is on offer when it is the size of the start: as the one size
+    // (surface-looks=1756), or with the others below it (surface-most=1756, round 72: `first` is then 3512 x 2342).
     static const uint32_t points[] = {1254, 1280, 1464};
     for (uint32_t p : points) { uint32_t w = 0, h = 0; if (looks(panelWidth, panelHeight, p, &w, &h)) offer(w, h); }
     return count;

@@ -55,7 +55,7 @@ Whether the hardware does its basic job under macOS at all.
 | GPU | Adreno X2-45 | ✅ | Metal acceleration for the desktop; a hung GPU is restarted within 3 seconds |
 | System disk | External USB disk (Samsung T7) | ✅ | System and Data volume on the disk; settings and files survive a restart. USB 2 speed only |
 | Internal disk | 512 GB UFS | 🟡 | Read-only test passed (511 GB seen, about 1.97 GB/s). Not used for the system |
-| USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3 never linked in any trial up to build `65d089c`, and every one of them was made with a cable that carries USB 2 only (found on a Mac: the same disk with it runs at 480 Mb/s), so they say nothing. The trial with a 10 Gb/s cable is still to be made 🧪 |
+| USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3: the system disk runs at 10 Gb/s on the port it boots from, on the firmware's settings (build `9e014ea`); this port's own bring-up of the lanes links too (`surface-usb3=1`). Until then every trial had been made with a cable that carries USB 2 only. Hot-plugging a USB 3 device and the lanes after sleep are not tried |
 | Keyboard cover | Surface keyboard through SAM | ✅ | Typing, boot menu keys |
 | Touchpad | Keyboard cover touchpad | ✅ | Pointer, tap, press, press-and-drag, two-finger scroll; the Trackpad pane appears in System Settings |
 | Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
@@ -66,9 +66,9 @@ Whether the hardware does its basic job under macOS at all.
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
-| Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks when asked (25 within a few seconds, build `adfba6d`). macOS's Wi‑Fi service does not ask. Its own log (build `65d089c`) says why the menu stays empty: `airportd`'s main run loop never runs, from its start to the shut-down, so a scan asked for in the settings comes back empty without reaching the driver. Telling it that the driver is available (event 55) changed nothing. The newest code records where its main thread stands (the system's `sample`) and its first lines 🧪 |
-| Bluetooth | FastConnect 7800 | 🟡 | Devices are found, a Bluetooth mouse connects and moves the pointer, and it still does after sleeping and waking twice (build `adfba6d`, the everyday entry with Bluetooth added). It uses a service built for this controller on the owner's Mac. Part of every entry since build `21f11f4`; menu entry 5 starts without it. Keyboards, audio and file transfer have not been tried |
-| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock. Both speaker amplifiers (WSA8845) answer on their bus and their registers can be read (build `65d089c`), once the bus had been given its two pins and both control lines were let go. No sound yet. The newest code sets each amplifier up as after its reset and reads every setting back 🧪; the speaker block's path, the bus's data ports, the audio path in the processor and a device for macOS are still to do |
+| Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks when asked (25 within a few seconds, build `adfba6d`). macOS's Wi‑Fi service does not ask. Where it stands (the system's `sample`, build `9e014ea`): `airportd` asks the Wi‑Fi peer-to-peer daemon a question at its start and waits for ever, on the queue every scan and join goes through; that daemon answers no client on what it takes for a virtual machine, which is what this port tells the system it is. The newest code lets that one daemon read "not a virtual machine" (`vmm-hide=wifip2pd`, a kernel patch the framework already carries; UniXNU-sheng does the same) 🧪 |
+| Bluetooth | FastConnect 7800 | 🟡 | Devices are found, a Bluetooth mouse connects and moves the pointer, and it still does after sleeping and waking twice (build `adfba6d`, the everyday entry with Bluetooth added). It uses a service built for this controller on the owner's Mac. Part of every entry since build `21f11f4`; `surface-bt=0 surface-sbin=0` starts without it. Keyboards, audio and file transfer have not been tried |
+| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock. Both speaker amplifiers (WSA8845) answer on their bus and take their set-up after reset: 53 of 54 settings read back as written, the other is a factory word (build `9e014ea`). No sound yet: the speaker block's path, the bus's data ports, the audio path in the processor and a device for macOS are still to do |
 | Safari | | ✅ | Opens pages over 5G (build `21f11f4`). Every page process used to end in WebKit's first step: it asks for 128 GiB of address space in one piece, and of the 512 GiB a process has in this port 384 GiB were kept free for Apple's graphics drivers (the "GPU carveout"), which this port does not use. That reservation is left out now (`surface-carveout=1` brings it back) |
 
 ### Layer 2: it works well
@@ -86,7 +86,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. No scaling |
 | CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain |
 | Memory above 6 GiB | ❌ | A 14 GiB window was tried and is unreliable |
-| System disk speed | ❌ | About 18 MB/s on USB 2, which is why booting is slow. USB 3 under test (menu entry 7); moving the system to the internal disk is the plan either way |
+| System disk speed | ✅ | USB 3 at 10 Gb/s with a cable that carries the fast lanes (build `9e014ea`): the plain start finds the disk on the fast port, on the firmware's settings. With a USB 2 cable it runs at about 18 MB/s and booting is slow; every trial before that build was made with such a cable. Moving the system to the internal disk is still the plan |
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
 | Touchscreen multi-touch | ⬜ | |
 | Sleep power | ⬜ | After sleep works at all |
@@ -170,20 +170,15 @@ A number key starts an entry at once. With no key, the first entry starts.
 | Key | Entry |
 | :-: | --- |
 | none | Main: everything that has been shown to work, with sleep, brightness and a sharp size (1464×976, others from the menu bar) |
-| 2 | Main with a 5G data connection (**uses the SIM's data plan**) |
-| 3 | Wi‑Fi, 5G, Bluetooth and sound together, no sleep (**uses the SIM's data plan**) |
-| 4 | Way back: screen at its own size, no brightness control |
-| 5 | Way back: no Bluetooth |
-| 6 | Way back: no sleep |
-| 7 | Under test: USB 3 for the system disk, with a 10 Gb/s cable: first with the cable left alone, then taken out and put back when the screen says so (falls back to USB 2) |
-| 8 | One size: as Windows at 175% (looks like 1254×836) |
-| 9 | One size: as Windows at 125% (looks like 1756×1171) |
+| 2 | Under test: Wi‑Fi, 5G, Bluetooth and sound together, no sleep (**uses the SIM's data plan**) |
+| 3 | Under test: every screen size on offer while the system runs, also as Windows at 125% |
+| 4 | Main with a 5G data connection (**uses the SIM's data plan**) |
+| 5 | Way back: screen at its own size, no brightness control |
 
 The menu holds only what is in use. Every other switch is still in the code and can be tried without a rebuild: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds arguments to every entry; [boot-menu.toml](boot-menu.toml) lists them. Each driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`.
 
 ## Known problems
 
-- Booting is slow, because the system disk runs at USB 2 speed.
 - The case gets warm and the battery drains fast: the cores never slow down or idle.
 - A thin band of wrong pixels sometimes shows at the top edge of the screen.
 - 5G: macOS downloads in the background. Switch mobile data off, or shut down, when it is not needed.

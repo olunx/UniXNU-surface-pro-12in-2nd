@@ -68,6 +68,7 @@ start = [l for l in out.splitlines() if l.startswith('Surface wifi start: ')]
 sample = [l for l in out.splitlines() if l.startswith('Surface wifi sample: ')]
 later = [l for l in out.splitlines() if l.startswith('Surface wifi log: ')]
 assert slept == ['45', '60'] and len(start) + len(sample) + len(later) == len(out.splitlines())
+assert out.index('Surface wifi sample: ') < out.index('Surface wifi start: ') < out.index('Surface wifi log: ')
 assert len(start) == 6 and sum('healthCheck' in l for l in start) == 1 and not any('BEGIN REQ' in l for l in start), start
 assert len(sample) == 6 and 'Call graph:' in sample[0] and 'com.apple.main-thread' in sample[1] and 'mach_msg2_trap' in sample[3], sample
 assert not any(word in out for word in ('Binary Images', 'Total number', 'Path:', 'AAAAAAAA'))
