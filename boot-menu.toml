@@ -40,7 +40,7 @@ add = ["surface-on=5g:3"]
 id = "all"
 title = "3  Under test: Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound"
 remove = ["exec-log", "metal-rows", "platform-sleep"]
-add = ["surface-on=wifi:4,bt:2,5g:3,audio:4", "surface-sbin=1"]
+add = ["surface-on=wifi:4,bt:2,5g:3,audio:5", "surface-sbin=1"]
 
 # A way back for the two defaults of round 58: the screen at the panel's own size (1098 x 732 points at two pixels a point, no reducing
 # copy) and no brightness driver.

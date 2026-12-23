@@ -247,6 +247,8 @@ int main()
     assert(run(4) == 1);
     assert(said("link 0: version=3010000 frames=1 devices=24 (2 attached after 0 ms)") && said("amplifier 1 (state 1): chip 00 00 00 00, bus 00, kind 00; 6 of 6 not read"));
     assert(said("amplifier 2 (state 2)") && !said("amplifier 3") && words(kBusPins)[0] == 0x1c5 && words(kResetPin)[0x401] == 1);
+    // Level 5: each amplifier is also set up. The model's link answers no read, so the set-up stops before its first write.
+    assert(run(5) == 1 && said("amplifier 1 (state 1)") && !said("set up"));
     twoThere = false;
     linkVersion = 0;
     assert(run(3) == 1 && !said("speaker bus"));                                             // not below level 4

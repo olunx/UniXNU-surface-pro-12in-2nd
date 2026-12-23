@@ -4,7 +4,7 @@
 enum {
     kVersion = 0x000, kComponent = 0x004, kReset = 0x008, kOldState = 0x014, kOwner = 0x018, kParameters = 0x100, kFlush = 0x308,
     kCommands = 0x314, kEnumerate = 0x500, kIdentity = 0x530, kFrame = 0x101c, kMaster = 0x1048, kDevices = 0x1090, kInterruptsClear = 0x5008,
-    kReadCommand = 0x5024, kReadData = 0x5040, kFifo = 0x5050, kClock = 0x5060, kLink = 0x5064,
+    kWriteCommand = 0x5020, kReadCommand = 0x5024, kReadData = 0x5040, kFifo = 0x5050, kClock = 0x5060, kLink = 0x5064,
     kEnable = 1u << 0, kPulse = 1u << 1,
     kRows50Columns16 = 1u << 3 | 7u,                        /* row index 1 (50 rows), column index 7 (16 columns): the default shape */
     kNoPings = 0x1fu << 17, kRetries = 7u, kGoOnWhenIgnored = 1u << 31,
@@ -72,4 +72,18 @@ int surface_swr_read(const struct surface_swr_io *io, uint8_t *id, unsigned devi
         return 0;
     }
     return -1;
+}
+
+int surface_swr_write(const struct surface_swr_io *io, uint8_t *id, unsigned device, unsigned reg, uint8_t value)
+{
+    const uint32_t parameters = io->read(io->ctx, kParameters), version = io->read(io->ctx, kVersion);
+    const uint32_t depth = version >= 0x03010000u ? parameters >> 10 & 0xffu : parameters >> 10 & 0x1fu;
+    unsigned waited = 0;
+    while ((io->read(io->ctx, kFifo) >> 8 & 0x1fu) >= depth && depth) {
+        if (++waited > 16) return -1;
+        io->sleep(io->ctx, 1);
+    }
+    *id = *id < 14 ? *id + 1 : 0;
+    io->write(io->ctx, kWriteCommand, (reg & 0xffffu) | (uint32_t)*id << 16 | (device & 0xfu) << 20 | (uint32_t)value << 24);
+    return 0;
 }

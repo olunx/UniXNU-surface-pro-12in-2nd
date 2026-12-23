@@ -13,6 +13,7 @@
 #include "SurfaceFirmware.h"
 #include "SurfaceSwitch.h"
 #include "surface_swr.h"
+#include "surface_wsa884x.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -663,8 +664,11 @@ int start(unsigned level)
 //    does the same on its device (CaptureHardware.cpp pin()). Without it the master makes frames that never leave the chip.
 //  - this machine's ACPI gives the audio codec node (AUCD) two output pins, 204 and 205; only 204 was let go. Both are now.
 //  - whether frames run was read at the place of version 1 of the master (surface_swr.h).
+// surface-audio=5 (round 70, after both amplifiers answered in boot 44): each amplifier is also set up as after its reset
+// (surface_wsa884x.c: Linux's list of settings and the words after it, each read back). Its output stage stays off; the settings
+// stay in the amplifier when the link is stopped again, and do nothing there.
 extern "C" int surface_rail_on(const char *name, unsigned millivolt);
-void speakerBus()
+void speakerBus(unsigned level)
 {
     constexpr uint64_t kPin204 = 0x0f100000ull + 204ull * 0x1000ull, kBusPins = 0x07760000ull + 10ull * 0x1000ull;
     constexpr uint32_t kSecond = 0x1000, kBusPinBits = 3u << 11 | 0x3ffu, kChip = 0x3401, kVariant = 0x3880;
@@ -706,7 +710,7 @@ void speakerBus()
           found.attached, found.waited_ms);
     IOLog("Surface audio: speaker bus: who answers: %08x:%08x %08x:%08x %08x:%08x %08x:%08x (the old place said %x)\n", found.id1[0], found.id2[0], found.id1[1], found.id2[1],
           found.id1[2], found.id2[2], found.id1[3], found.id2[3], found.old_state);
-    uint8_t command = 0;
+    uint8_t command = 0, written = 0;
     for (unsigned n = 1; r == SURFACE_SWR_OK && n < 12; ++n) {
         const uint32_t state = found.status >> (2 * n) & 3u;
         if (state != 1 && state != 2) continue;
@@ -715,6 +719,14 @@ void speakerBus()
         for (unsigned i = 0; i < 6; ++i) failed += surface_swr_read(&here, &command, n, i < 5 ? kChip + i : kVariant, &got[i]) != 0;
         IOLog("Surface audio: speaker bus: amplifier %u (state %u): chip %02x %02x %02x %02x, bus %02x, kind %02x; %d of 6 not read\n", n, state, got[0], got[1], got[2], got[3],
               got[4], got[5], failed);
+        if (level < 5 || failed) continue;
+        surface_wsa_report told = {};
+        uint8_t counters[2] = {command, written};
+        const int set = surface_wsa_setup(&here, counters, n, &told);
+        command = counters[0];
+        written = counters[1];
+        IOLog("Surface audio: amplifier %u set up: %d, kind %x, %u settings, %u read back otherwise (first %x: %02x for %02x), %u not read; output switch %02x, state %02x\n", n, set,
+              told.kind, told.settings, told.differ, told.first_differ, told.first_value, told.first_wanted, told.unread, told.output, told.state);
     }
     if (r != SURFACE_SWR_OLD) surface_swr_stop(&here);
     block.write(8, linkWas);
@@ -765,7 +777,7 @@ void ask(unsigned level)
             IOLog("Surface audio: speaker link: version=%x parameters=%x status=%x\n", link.look(0), link.look(0x100), link.look(4));
         block.close();
         link.close();
-        if (level >= 4) speakerBus();
+        if (level >= 4) speakerBus(level);
     }
     IOFree(a, sizeof(ArAnswer));
 }
