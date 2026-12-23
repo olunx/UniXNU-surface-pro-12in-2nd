@@ -1071,7 +1071,9 @@ Sound *soundSetup()
     c->lead_frames = leadMs * (SHENG_AUDIO_RATE / 1000); c->in_lead_frames = 2 * surfaceSound::kPeriod;
     c->zero_period_frames = c->lead_frames > 4096 ? SHENG_AUDIO_RING_FRAMES : 8192;       // as UniXNU-sheng chooses it on macOS
     c->ticks_per_frame_q32 = surfaceSound::ticksPerFrameQ32(base.numer, base.denom);
-    c->out_anchor_host = c->in_anchor_host = mach_absolute_time();
+    const uint64_t anchored = mach_absolute_time();
+    c->out_anchor_host = anchored;
+    c->in_anchor_host = anchored;
     c->volume_gain_q24 = 1u << 24;
     c->version = SHENG_AUDIO_VERSION;
     c->magic = SHENG_AUDIO_MAGIC;                           // last: the page is complete
@@ -1140,7 +1142,7 @@ void soundStop(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
 {
     const bool say = s->starts <= 3;
     s->running = false;
-    __atomic_and_fetch(&s->c->state, ~(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
+    __atomic_and_fetch(&s->c->state, ~static_cast<uint32_t>(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
     gGraphQuiet = !say;
     graphDown(&s->graph, "sound", a, token);
     gGraphQuiet = false;
@@ -1249,7 +1251,7 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
         IOSleep(s->running ? 2 : 20);
     }
     s->running = false;
-    __atomic_and_fetch(&s->c->state, ~(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
+    __atomic_and_fetch(&s->c->state, ~static_cast<uint32_t>(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
 }
 
 extern "C" int surface_rail_on(const char *name, unsigned millivolt);
@@ -1505,7 +1507,7 @@ extern "C" int sheng_audio_request(uint32_t selector)
     if (!s) return -1;
     s->requests = s->requests + 1;
     if (selector == ShengAudioStartOutput) __atomic_or_fetch(&s->want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
-    else if (selector == ShengAudioStopOutput) __atomic_and_fetch(&s->want, ~ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
+    else if (selector == ShengAudioStopOutput) __atomic_and_fetch(&s->want, ~static_cast<uint32_t>(ShengAudioOutputRunning), __ATOMIC_ACQ_REL);
     else if (selector != ShengAudioStartInput && selector != ShengAudioStopInput) return -1;   // the microphone: accepted, nothing to do yet
     return 0;
 }
