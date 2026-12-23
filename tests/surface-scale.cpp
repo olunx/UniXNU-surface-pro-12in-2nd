@@ -102,6 +102,8 @@ int main() {
         assert(!namedInTheDark(0, 1, false, 0) && !namedInTheDark(1, 0, false, 6500000000ull));   // pictures are shown: a choice made at the screen
         assert(!namedInTheDark(0, 1, true, 30000000) && !namedInTheDark(0, 1, true, 1000000000ull)); // a blank moment while macOS changes the size itself
         assert(!namedInTheDark(1, 1, true, 6500000000ull));                                       // the size in use: nothing to refuse
+        assert(namedInTheDark(0, 1, false, 0, true) && namedInTheDark(0, 1, true, 30000000, true)); // just back from a sleep: whatever the swaps say
+        assert(!namedInTheDark(1, 1, false, 0, true) && !namedInTheDark(0, 1, false, 0, false));
     }
-    puts("PASS: scaled frames; a size named in the dark");
+    puts("PASS: scaled frames; a size named in the dark or just after a sleep");
 }

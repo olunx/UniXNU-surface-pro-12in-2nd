@@ -7,6 +7,10 @@
 //   ends it after N seconds in any case.
 // - Asleep is asked for from the Apple menu, by a short press of the power key, or by closing the cover.
 // The USB controllers, memory and the GPU stay powered, so nothing has to be started again; the disk driver's clock leaves the sleep out.
+// - Since round 79 the drivers with something to do about a sleep are told when it is announced and when the system is fully awake
+//   again (or the sleep is called off): the sound device stops playing (SurfaceAudio.cpp), Wi-Fi's radio goes off and comes back
+//   (SurfaceWifiStack.cpp, the reference project's own way), the 5G modem rests (SurfaceModem.cpp). Each does nothing where its driver
+//   does not run. The battery's reading before and after is logged, for what a sleep costs.
 // Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
 // tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
 #include <IOKit/IODeviceMemory.h>
@@ -47,6 +51,11 @@ void surface_sleep_probe(void);
 void surface_sleep_report(void);
 void surface_sleep_actions_report(void);                   // SurfaceBusy.cpp
 void surface_trackpad_woke(void);                          // SurfaceTrackpad.cpp
+void surface_audio_sleep(int sleeping);                    // SurfaceAudio.cpp: 1 the sleep is announced, 0 awake again or called off
+void surface_wifi_sleep(int sleeping);                     // SurfaceWifiStack.cpp
+void surface_modem_sleep(int sleeping);                    // SurfaceModem.cpp
+uint32_t surface_battery_reading(uint32_t out[4]);         // SurfaceBattery.cpp: readings so far; what is left, when full, on external power, unit (0 mWh, 1 mAh)
+uint32_t surface_sleep_waking(void);
 extern int cpu_number(void);
 }
 
@@ -87,6 +96,7 @@ volatile uint32_t gSleeping, gSleeps, gHaltsBefore, gQuiescesBefore;
 volatile uint32_t gDark, gLightDue;                         // the cores are back and macOS has not said it is fully awake; the light is still off
 volatile uint64_t gAsked;
 uint64_t gWoke;                                             // ms
+struct Charge { uint32_t readings, left, full, external, unit; uint64_t at; bool due; } gCharge;      // the battery as the sleep was announced
 
 uint64_t ticks() { uint64_t t = 0; __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(t)); return t; }
 uint64_t rate() { uint64_t hz = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz)); return hz; }
@@ -183,6 +193,34 @@ void tick()
 const armcpu_sleep_board kBoard = {prepare, shouldWake, restore, nullptr, 0, tick, 1};
 
 // ---- macOS's side ---------------------------------------------------------------------------------------------------------------------------
+// The drivers that have something to do about a sleep, on the power management's thread: each returns within about a second and a half.
+void tell(int sleeping)
+{
+    const uint64_t began = milliseconds();
+    surface_audio_sleep(sleeping);
+    const uint64_t sound = milliseconds();
+    surface_wifi_sleep(sleeping);
+    const uint64_t wifi = milliseconds();
+    surface_modem_sleep(sleeping);
+    IOLog("Surface sleep: drivers told %s: sound %llu ms, Wi-Fi %llu ms, 5G %llu ms\n", sleeping ? "of the sleep" : "to go on", sound - began, wifi - sound, milliseconds() - wifi);
+}
+// What the sleep cost: the battery's reading as it was announced against the first one taken after the wake (the reading in between is
+// as old as the sleep). Counter ticks, which run on through the sleep, say how long that was.
+void charge(bool before)
+{
+    uint32_t now[4] = {};
+    const uint32_t readings = surface_battery_reading(now);
+    Charge &c = gCharge;
+    if (before) { c = Charge{readings, now[0], now[1], now[2], now[3], ticks(), false}; return; }
+    if (!c.due || readings == c.readings) return;
+    c.due = false;
+    const uint64_t seconds = (ticks() - c.at) / rate();
+    const uint32_t used = c.left > now[0] ? c.left - now[0] : 0;
+    IOLog("Surface sleep: battery %u -> %u of %u %s in %llu s", c.left, now[0], now[1], c.unit ? "mAh" : "mWh", seconds);
+    if (!c.external && !now[2] && seconds >= 60) IOLog(": %llu %s an hour", uint64_t(used) * 3600 / seconds, c.unit ? "mA" : "mW");
+    else IOLog(" (external power %u then %u)", c.external, now[2]);
+    IOLog("\n");
+}
 IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_size_t)
 {
     IOPMrootDomain *root = IOService::getPMRootDomain();
@@ -198,6 +236,8 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         gLast = Nothing;
         IOLog("Surface sleep: going to sleep, cover %s, touch pin %s\n", high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
         surface_sleep_actions_report();
+        charge(true);
+        tell(1);
         break;
     case kIOMessageSystemWillPowerOn:
         if (root && gLast) root->claimSystemWakeEvent(root, kWakeEvent, kNames[gLast]);
@@ -215,6 +255,9 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
               s.last_reason, s.ticks, s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, unsigned(gLightOff));
         if (root && message == kIOMessageSystemHasPoweredOn) root->requestUserActive(root, "surface wake");
         if (message == kIOMessageSystemHasPoweredOn) surface_trackpad_woke();
+        tell(0);
+        gCharge.due = gSleeps != before;                    // only after a sleep that happened
+        gCharge.readings = surface_battery_reading(nullptr);
         break;
     }
     default:
@@ -305,6 +348,7 @@ void body(void *, wait_result_t)
         IOSleep(25);
         const uint64_t now = milliseconds();
         afterWake(now);
+        if (gCharge.due && !gSleeping) charge(false);
         if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; continue; }
         const int key = powerKey();
         if (key > 0 && !wasDown) down = now;
@@ -340,6 +384,10 @@ extern "C" void surface_sleep_report(void)
           static_cast<unsigned long long>(waited / 1000), unsigned(ml_is_quiescing()), armcpu_halt_calls - gHaltsBefore, armcpu_quiesce_calls - gQuiescesBefore,
           s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, s.phase, cpu_number());
 }
+
+// For the display (scripts/build-yoga-display.py): the cores are back from a sleep and macOS has not yet said it is fully awake, or
+// said so less than three seconds ago. A size named then is the display family's own (SurfaceScale.h namedInTheDark).
+extern "C" uint32_t surface_sleep_waking(void) { return (gSleeping && gDark) || (gWoke && milliseconds() - gWoke < 3000); }
 
 extern "C" void surface_sleep_probe(void)
 {

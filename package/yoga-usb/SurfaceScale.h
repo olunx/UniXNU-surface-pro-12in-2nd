@@ -152,9 +152,12 @@ inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstW
 // ago. A person can only choose a size while pictures are shown; and if macOS should blank the display for a moment while it
 // changes the size itself, that moment is far shorter. What the swap itself says cannot tell the two apart (boot 58: after the
 // naming its rectangles, dimensions and surface are all the named size's, with the picture drawn into a part of it).
-inline bool namedInTheDark(unsigned named, unsigned now, bool lastSwapBlank, uint64_t nanosecondsSince)
+// Round 79 adds a second sign, in case a picture reaches the display between the wake and the naming: the sleep driver says the
+// machine is just back from a sleep (SurfaceSleep.cpp surface_sleep_waking: the cores are on again and macOS has not said it is
+// fully awake, or said so less than three seconds ago). Nobody chooses a size in those seconds either.
+inline bool namedInTheDark(unsigned named, unsigned now, bool lastSwapBlank, uint64_t nanosecondsSince, bool justWoke = false)
 {
-    return named != now && lastSwapBlank && nanosecondsSince > 1000000000ull;
+    return named != now && (justWoke || (lastSwapBlank && nanosecondsSince > 1000000000ull));
 }
 
 // A rectangle of the size macOS was told, as the part of the panel it covers (edges outwards). False if it does not lie in that size.

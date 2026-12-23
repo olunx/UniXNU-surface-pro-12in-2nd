@@ -26,7 +26,7 @@
 #   radios         surface-on=wifi:3|4, bt:2, 5g:2 (look) | 4 (also when roaming), cellbuiltin:0
 #   storage        surface-usb3=1|2, surface-on=ufs (internal disk, read-only test), surface-data-off=1 (data in memory only)
 #   memory, log    window-auto left out with vm_compression_limit=262144 (14 GiB), surface-ulog=1, platform-sleep-wake-after=300
-# The entries that start a radio or the audio processor leave sleep out: their drivers do not yet know about it.
+# The entry of the drivers under test leaves sleep out, so that a sleep cannot come between its tests; since round 79 the 5G entry sleeps.
 
 timeout = 8
 
@@ -50,10 +50,11 @@ add = ["surface-on=wifi:4,bt:2,5g:3,audio:8", "surface-sbin=1"]
 
 # A data connection as an Ethernet interface, for use. It uses the SIM's data plan, in the home network only; the menu bar tool "5G" switches
 # data and roaming while the system runs (administrator password).
+# Since round 79 this entry sleeps like the main one: the modem's driver rests the modem for a sleep and brings it back (SurfaceModem.cpp;
+# surface-5gsleep=0 leaves it awake as before). The entry of the drivers under test still leaves sleep out.
 [[variant]]
 id = "modem"
-title = "3  5G data connection (uses your data plan, not when roaming)"
-remove = ["platform-sleep"]
+title = "3  Every day with 5G (uses your data plan, not when roaming)"
 add = ["surface-on=5g:3"]
 
 # A way back for the two defaults of round 58: the screen at the panel's own size (1098 x 732 points at two pixels a point, no reducing

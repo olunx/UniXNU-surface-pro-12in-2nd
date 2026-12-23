@@ -260,6 +260,7 @@ body = once(body, 'putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumbe
 # the copy, 400 ms at most, so a hung GPU cannot stop the picture. The OPPO Pad port (nansi00/OPPO-Pad-Mini-macOS-Release) met and cured the same
 # flicker this way. surface-fbwait=0: as before.
 body = once(body, 'class NativeLegacyDisplay;\nstatic NativeLegacyDisplay *gDirectDisplay=nullptr;', '''extern "C" bool surface_display_waits(void);
+extern "C" uint32_t surface_sleep_waking(void);
 extern "C" void surface_display_gave_up(void);
 extern "C" bool surface_display_blank(void);
 class NativeLegacyDisplay;
@@ -387,9 +388,10 @@ body = once(body, """        if(colorID!=kDisplayColorID || timingID!=kDisplayTi
         if(gSurfaceModeCount>1 && surfaceMode!=gSurfaceModeNow) {
             uint64_t surfaceDarkFor=0;
             if(gSurfaceBlankAt)absolutetime_to_nanoseconds(mach_absolute_time()-gSurfaceBlankAt,&surfaceDarkFor);
-            if(surfaceScale::namedInTheDark(surfaceMode,gSurfaceModeNow,gSurfaceBlankAt!=0,surfaceDarkFor)) {
-                IOLog("Yoga FB: size %u of %u was named as the display came back on (dark for %llu ms); macOS still draws size %u, %ux%u: not followed\\n",surfaceMode+1,
-                      gSurfaceModeCount,(unsigned long long)(surfaceDarkFor/1000000),gSurfaceModeNow+1,gSurfaceTold[0],gSurfaceTold[1]);
+            const bool surfaceWaking=surface_sleep_waking()!=0;
+            if(surfaceScale::namedInTheDark(surfaceMode,gSurfaceModeNow,gSurfaceBlankAt!=0,surfaceDarkFor,surfaceWaking)) {
+                IOLog("Yoga FB: size %u of %u was named as the display came back on (dark for %llu ms, just back from sleep %u); macOS still draws size %u, %ux%u: not followed\\n",surfaceMode+1,
+                      gSurfaceModeCount,(unsigned long long)(surfaceDarkFor/1000000),unsigned(surfaceWaking),gSurfaceModeNow+1,gSurfaceTold[0],gSurfaceTold[1]);
                 timingID=(uint32_t)(kDisplayTimingID+gSurfaceModeNow);
             } else {
                 surfaceChoose(surfaceMode);

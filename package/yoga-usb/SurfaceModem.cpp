@@ -7,6 +7,15 @@
 // surface-apn=NAME: the access point; without it the ones the modem has stored, then the network's own choice. The modem starts from its own flash
 // memory; nothing is loaded into it and its power pins are only looked at (the tables' power sequence is for other boards). A SIM with a PIN has to be unlocked
 // elsewhere. Neither numbers of the device or the SIM, nor names, nor addresses are logged. Polled, always awake: it costs battery.
+//
+// The system's sleep (round 79; written and simulated, not yet run on the device). The machine's sleep leaves this card powered and
+// this thread standing where it was, so two things are done about it. The clock this file measures with leaves out the time asleep
+// (the disk driver's, xhci_now_us), so no wait for the modem runs out across a sleep. And the modem is told to rest for the sleep:
+// when the sleep is announced (SurfaceSleep.cpp calls surface_modem_sleep(1)) this thread takes what has come, puts the modem into
+// M3 (mhi_suspend) and stands still; when the system is fully awake again (surface_modem_sleep(0)) it brings the modem back
+// (mhi_resume) and goes on. It keeps its registration and its data connection through that. Resting it cannot wake the machine:
+// nothing here listens for the modem while the cores are off. If it will not rest it is left awake as before; if it does not come
+// back the bus is started from the beginning, as after a restart of the modem. surface-5gsleep=0 leaves the modem alone (clock only).
 #include "SurfaceSwitch.h"
 #include "surface_cellular.h"
 #include "surface_lan.h"
@@ -22,6 +31,8 @@ extern "C" void surface_pcie_take(void);
 extern "C" void surface_pcie_give(void);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
+extern "C" uint64_t xhci_now_us(void);                     // YogaUsbTransport.cpp: the counter, without the time the machine slept
+extern "C" void surface_modem_sleep(int sleeping);
 
 namespace {
 constexpr struct { uint64_t base; uint32_t bytes; } kBlocks[PCIE_BLOCKS] = {
@@ -39,18 +50,16 @@ struct Modem {
     uint32_t answerBytes, blockBytes, waitingBytes, busy, broken, packetsIn, packetsOut;
     volatile uint64_t bytesIn, bytesOut;                    // of the packets themselves, since the start
     volatile uint32_t data, roam, ready;                    // the owner's two switches (surface_cellular_set); the packet channel runs
+    volatile uint32_t sleepAsked, parked, talking;          // the system has announced its sleep; this thread stands still for it; talk() runs
+    uint32_t rest, rests, held, parkedAt;                   // surface-5gsleep; sleeps met; ms stood still while awake, left out of the clock; since when
     uint16_t sequence;
-    bool answerOdd, blockOdd, attached, given;
+    bool answerOdd, blockOdd, attached, given, rested, lost;        // lost: it did not come back from its rest
     uint8_t answer[8192], frame[2048], waiting[MHI_OUT_BYTES], block[65536];
 };
 Modem *gModem;
 
-uint32_t milliseconds()
-{
-    uint64_t ns = 0;
-    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-    return static_cast<uint32_t>(ns / 1000000);
-}
+uint32_t awake() { return static_cast<uint32_t>(xhci_now_us() / 1000); }
+uint32_t milliseconds() { return awake() - (gModem ? gModem->held : 0); }
 int read(void *, unsigned block, uint32_t offset, uint32_t *value)
 {
     uint64_t esr = 0;
@@ -216,7 +225,34 @@ int talk(unsigned level)
     m.answerOdd = m.blockOdd = false;
     mbim_begin(&m.control);
     uint32_t ticked = 0, told = milliseconds(), active = told, reports = 0;
+    m.lost = false;
+    m.talking = 1;
     while (!m.bus.dead && m.bus.faults <= 4) {
+        if (m.sleepAsked) {                                 // the system's sleep is announced: rest, and stand still until it is fully awake again
+            if (!m.parked) {
+                (void)mhi_poll(&m.bus);
+                if (m.given) { m.given = false; surface_cellular_flush(); }
+                const uint32_t began = awake();
+                const int r = m.waitingBytes ? MHI_BUSY : mhi_suspend(&m.bus);
+                m.rested = r == MHI_OK;
+                m.parkedAt = awake();
+                ++m.rests;
+                IOLog("Surface 5G: sleep %u: %s (%d) after %u ms, state=%u\n", m.rests, r == MHI_OK ? "the modem rests" : r == MHI_BUSY ? "left awake, a packet was on its way" :
+                      r == MHI_NOT_M0 ? "it would not rest and is left awake" : mhi_step(r), r, m.parkedAt - began, m.bus.state);
+                m.parked = 1;
+            }
+            IOSleep(20);
+            continue;
+        }
+        if (m.parked) {
+            const uint32_t began = awake();
+            const int r = m.rested ? mhi_resume(&m.bus) : MHI_OK;
+            m.held += awake() - m.parkedAt;                 // this file's clock did not run meanwhile: nothing it waits for has run out
+            m.parked = 0;
+            IOLog("Surface 5G: back from sleep %u: %s (%d) after %u ms, state=%u events=%u errors=%u\n", m.rests, r ? mhi_step(r) : m.rested ? "the modem runs again" : "it was left awake",
+                  r, awake() - began, m.bus.state, m.bus.events, m.bus.errors);
+            if (r) { m.lost = true; break; }
+        }
         const uint32_t now = milliseconds();
         if (m.ready) {                                  // the two switches, taken up on this thread
             const unsigned mode = !m.data ? MBIM_LOOK : m.roam ? MBIM_CONNECT | MBIM_ROAM : MBIM_CONNECT;
@@ -242,6 +278,8 @@ int talk(unsigned level)
         if (now - told >= (reports < 10 ? 10000u : 60000u)) { told = now; ++reports; status(); }
         surface_cellular_sleep(m.waitingBytes || now - active < 1000 ? 500 : 5000);
     }
+    m.talking = 0;
+    if (m.parked) { m.held += awake() - m.parkedAt; m.parked = 0; }
     status();
     m.ready = 0;
     link(nullptr, nullptr);
@@ -276,6 +314,7 @@ void body(void *argument, wait_result_t)
         m.control.link = link;
         m.network.to_host = toHost;
         m.network.to_modem = toModem;
+        m.rest = surfaceSwitch("5gsleep", 1);
         char name[48] = {};
         if (PE_parse_boot_arg_str("surface-apn", name, sizeof(name))) mbim_name_from(&m.control.wanted, name);
         pcie_card card = {};
@@ -291,8 +330,10 @@ void body(void *argument, wait_result_t)
         if (!result && level > 1) {
             result = openWindow();
             for (unsigned attempt = 0; !result && attempt < 3; ++attempt) {
+                const uint32_t rests = m.rests;
                 result = talk(level);
-                if (result == MHI_DEAD && attempt < 2) { result = 0; IOSleep(15000); }      // it restarts by itself; then from the beginning
+                if (result == MHI_DEAD && m.rests != rests) attempt = 0;                    // it had worked until a sleep: that is not one of the three
+                if (result == MHI_DEAD && attempt < 2) { result = 0; IOSleep(m.lost ? 2000 : 15000); }      // it restarts by itself; then from the beginning
             }
             if (result) write(nullptr, PCIE_CONFIG, 4, 2);  // whatever it does now, not in this machine's memory
         }
@@ -329,6 +370,18 @@ extern "C" uint64_t surface_cellular_get(int what)
     case 6: return m->bytesOut;
     default: return 0;
     }
+}
+
+// From the sleep driver's notifications, on the power management's thread: 1 when the sleep is announced, 0 when the system is fully
+// awake again or the sleep was called off. The announcement waits up to a second and a half for the modem's thread to get there; the
+// sleep goes on either way, and a thread that arrives later still rests the modem before the cores stop or finds the sleep over.
+extern "C" void surface_modem_sleep(int sleeping)
+{
+    Modem *m = gModem;
+    if (!m || !m->rest) return;
+    m->sleepAsked = sleeping != 0;
+    surface_cellular_wake();
+    for (unsigned n = 0; sleeping && n < 150 && m->talking && !m->parked; ++n) IOSleep(10);
 }
 
 extern "C" void surface_modem_probe(void)

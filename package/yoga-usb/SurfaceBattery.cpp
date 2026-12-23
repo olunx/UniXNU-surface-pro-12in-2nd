@@ -89,8 +89,20 @@ public:
 };
 OSDefineMetaClassAndStructors(SurfaceBattery, IOPMPowerSource)
 
+// The newest reading, for the sleep driver's line on what a sleep cost. Returns how many readings there have been.
+static volatile uint32_t gReadings, gReading[4];
+extern "C" uint32_t surface_battery_reading(uint32_t out[4])
+{
+    if (out) for (unsigned i = 0; i < 4; ++i) out[i] = gReading[i];
+    return gReadings;
+}
+
 extern "C" void surface_battery_update(const sam_battery *b)
 {
+    if (b->full && b->full != ~0u && b->remaining != ~0u) {
+        gReading[0] = b->remaining; gReading[1] = b->full; gReading[2] = b->external; gReading[3] = b->unit;
+        gReadings = gReadings + 1;
+    }
     static SurfaceBattery *battery;
     static bool failed;
     if (failed) return;

@@ -4,7 +4,7 @@
 enum { EL = 16, CTX = 44, SLOTS = 128, PAGE = 4096, COMMANDS = 128, EVENTS = 6 };
 enum { REGLEN = 0x00, CONFIG = 0x10, CHDB = 0x18, ERDB = 0x20, BHI = 0x28, CONTROL = 0x38, STATUS = 0x48, CHANNEL_CTX = 0x58, EVENT_CTX = 0x60, COMMAND_CTX = 0x68,
        COMMAND_DB = 0x70, CONTROL_BASE = 0x80, CONTROL_LIMIT = 0x88, DATA_BASE = 0x98, DATA_LIMIT = 0xa0 };
-enum { STAGE_AMSS = 2, STATE_M0 = 2, WAKE = 127 };
+enum { STAGE_AMSS = 2, STATE_M0 = 2, STATE_M2 = 4, STATE_M3 = 5, WAKE = 127 };
 /* Linux's six event rings: control and MBIM, two that nobody uses here, and one for each packet channel, which has to be a hardware ring of its own. */
 static const uint16_t event_count[EVENTS] = {64, 128, 64, 64, 1024, 2048};
 static const struct { uint16_t number, count, event; uint32_t bytes; } pipes[MHI_CHANNELS] = {
@@ -296,6 +296,53 @@ unsigned mhi_poll(struct mhi *m)
     }
     for (unsigned n = 1; n < MHI_CHANNELS; n += 2) if (refill >> n & 1u && m->running[n]) ring_channel(m, n, 0);
     return total;
+}
+
+static uint32_t state_now(struct mhi *m) { const uint32_t v = rd(m, STATUS); return v == ~0u ? 0xffu : v >> 8 & 0xffu; }
+
+int mhi_suspend(struct mhi *m)
+{
+    if (m->dead) return MHI_DEAD;
+    (void)mhi_poll(m);
+    if (m->dead) return MHI_DEAD;
+    for (unsigned n = 0; n < MHI_CHANNELS; n += 2) if (m->running[n] && m->channel[n].read != m->channel[n].write) return MHI_BUSY;
+    set64(m, m->doorbells + 8 * WAKE, 0);                           /* Linux asks for M3 only while it does not hold the modem awake */
+    wr(m, CONTROL, (rd(m, CONTROL) & ~0xff00u) | STATE_M3 << 8);
+    for (unsigned t = 0; t < 800 && m->faults <= 4; ++t) {
+        (void)mhi_poll(m);
+        if (m->dead) return MHI_DEAD;
+        if (state_now(m) == STATE_M3) { m->state = STATE_M3; return MHI_OK; }
+        m->wait_ms(m->ctx, 10);
+    }
+    wr(m, CONTROL, (rd(m, CONTROL) & ~0xff00u) | STATE_M0 << 8);    /* as it was */
+    set64(m, m->doorbells + 8 * WAKE, 1);
+    look(m);
+    return MHI_NOT_M0;
+}
+
+int mhi_resume(struct mhi *m)
+{
+    if (m->dead) return MHI_DEAD;
+    uint32_t state = state_now(m);
+    if (state == 0xffu || m->faults > 4) { m->dead = 1; return MHI_DEAD; }
+    if (state == STATE_M3) {
+        wr(m, CONTROL, (rd(m, CONTROL) & ~0xff00u) | STATE_M0 << 8);
+        for (unsigned t = 0; t < 800 && state != STATE_M0 && state != STATE_M2 && m->faults <= 4; ++t) {
+            m->wait_ms(m->ctx, 10);
+            state = state_now(m);
+        }
+    }
+    m->state = state;
+    if (state != STATE_M0 && state != STATE_M2) return MHI_NOT_M0;
+    set64(m, m->doorbells + 8 * WAKE, 1);                           /* and stay awake, as since mhi_open */
+    for (unsigned n = 0; n < EVENTS; ++n) set64(m, m->event_doorbells + 8 * n, bus(m, &m->event[n], m->event[n].write));
+    for (unsigned n = 0; n < MHI_CHANNELS; ++n) {
+        if (!m->running[n]) continue;
+        m->bell[n] = 1;                                             /* a burst channel wants its bell again after a rest */
+        if (m->channel[n].read != m->channel[n].write) ring_channel(m, n, 1);
+    }
+    (void)mhi_poll(m);
+    return m->dead ? MHI_DEAD : MHI_OK;
 }
 
 const char *mhi_step(int result)

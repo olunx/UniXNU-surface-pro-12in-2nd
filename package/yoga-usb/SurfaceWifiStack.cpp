@@ -336,6 +336,37 @@ extern "C" void sheng_wifi_wake(void) { controlWake(nullptr); }
 extern "C" int boot_kthread_report(const char *, char *out, unsigned size) { if (size) out[0] = 0; return 0; }
 extern "C" unsigned boot_cpu_kick(char *out, unsigned size) { if (size) out[0] = 0; return 0; }
 
+// The system's sleep (round 79; not yet run on the device, and Wi-Fi itself does not yet find networks through macOS). The network
+// side is UniXNU-sheng's WifiNet.cpp, which has its own way across a platform sleep (sheng_wifi_sleep_radio, switched by a level
+// that is 0 there by default): 1 the radio is switched off when the sleep is announced and on again at the wake, and macOS's wireless
+// daemon joins again by itself; 2 the card's link is also put to rest (M3) in between. This board uses 1 unless surface-wifi-sleep
+// says 0 (nothing: the radio stays on, as that project's default) or 2. Called by SurfaceSleep.cpp; nothing before the interface exists.
+extern "C" {
+extern volatile uint32_t sheng_wifi_sleep_off_enabled, sheng_wifi_sleep_stats[6];
+void sheng_wifi_sleep_radio(int sleeping);
+void surface_wifi_sleep(int sleeping);
+}
+static volatile uint32_t gNetUp;
+extern "C" void surface_wifi_sleep(int sleeping)
+{
+    if (!gNetUp) return;
+    static int level = -1;
+    if (level < 0) {
+        unsigned wanted = 1;
+        PE_parse_boot_argn("surface-wifi-sleep", &wanted, sizeof(wanted));
+        level = wanted > 2 ? 2 : static_cast<int>(wanted);
+        __atomic_store_n(&sheng_wifi_sleep_off_enabled, static_cast<uint32_t>(level), __ATOMIC_RELEASE);
+    }
+    if (!level) return;
+    const uint64_t began = nowMs();
+    sheng_wifi_sleep_radio(sleeping);
+    // The switching off is queued for the stack's own thread; a second for it to be done before the cores stop.
+    for (unsigned n = 0; sleeping && n < 100 && nw_wifi_teardown_pending(); ++n) { controlWake(nullptr); IOSleep(10); }
+    IOLog("Surface Wi-Fi stack: %s (level %d) in %llu ms: radio off %u times, on %u, was off already %u, link rested %u (state %u), still switching %d\n",
+          sleeping ? "sleep announced" : "awake again", level, nowMs() - began, sheng_wifi_sleep_stats[0], sheng_wifi_sleep_stats[1], sheng_wifi_sleep_stats[2], sheng_wifi_sleep_stats[4],
+          sheng_wifi_sleep_stats[5], nw_wifi_teardown_pending());
+}
+
 extern "C" int surface_wifi_stack(const surface_wifi_board *board)
 {
     gBoard = *board;
@@ -381,6 +412,7 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
             nw_wifi_status_get(&now);
             publishAddress(now.mac);
             sheng_wifi_net_start(now.mac);
+            gNetUp = 1;
         }
         if (__atomic_exchange_n(&gWake, 0u, __ATOMIC_ACQ_REL)) continue;
         if (!busy) { IOSleep(1); slice = nowNs(); }

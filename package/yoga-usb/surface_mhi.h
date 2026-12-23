@@ -39,6 +39,12 @@ int mhi_open(struct mhi *m);                                        /* up to the
 int mhi_start(struct mhi *m, unsigned pair);                        /* 0: control, 1: data */
 int mhi_send(struct mhi *m, unsigned channel, const uint8_t *data, uint32_t bytes);     /* copied; MHI_BUSY: no room now */
 unsigned mhi_poll(struct mhi *m);                                   /* handles what came; how many events */
+/* For the host's sleep (Linux mhi_pm_suspend, mhi_pm_resume and mhi_pm_m0_transition): the modem is told to rest (M3) and keeps what
+ * it has; it sends nothing until it is brought back. mhi_suspend: MHI_OK it rests; MHI_BUSY something is still on its way to it,
+ * nothing was changed; MHI_NOT_M0 it would not within 8 s and was told to stay awake again; MHI_DEAD. mhi_resume: MHI_OK it runs
+ * again (also when it was found awake) and every ring's bell has been rung; anything else: start from the beginning (mhi_open). */
+int mhi_suspend(struct mhi *m);
+int mhi_resume(struct mhi *m);
 const char *mhi_step(int result);
 
 #ifdef __cplusplus

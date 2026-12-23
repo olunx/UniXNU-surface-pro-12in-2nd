@@ -151,6 +151,8 @@ void surface_audio_test_secure(uint64_t *x0, uint64_t *x1, uint64_t *x2, uint64_
 // ---- the other processors ----
 static bool twoThere;                                                  // the speaker link makes frames and two devices are on it
 static uint32_t refuseAt;                                               // which of the tone's requests the model refuses, counted from 1
+static unsigned toneBuffers;                                // buffers of the tone's size the processor got, and their largest sample
+static int tonePeak;
 static std::vector<int16_t> played;                                     // the sound device's periods as the processor got them, in order
 static std::vector<uint32_t> playedAt;                                  // and the buffer each came in
 static struct Peer {
@@ -174,6 +176,11 @@ static void audioIn(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t n)
         if (p.opcode == AR_OP_WRITE && !refused) {                      // a period of the sound device: 1920 bytes in one of its eight buffers
             uint32_t low, high, handle, count; memcpy(&low, p.payload, 4); memcpy(&high, p.payload + 4, 4); memcpy(&handle, p.payload + 8, 4); memcpy(&count, p.payload + 12, 4);
             assert(high == 1 && handle == 0x44);
+            if (count == 65536 && low == kLowBuffer) {
+                ++toneBuffers;
+                const int16_t *from = reinterpret_cast<const int16_t *>(chip[kLowBuffer].data());
+                for (unsigned i = 0; i < 32768; ++i) if (from[i] > tonePeak) tonePeak = from[i];
+            }
             if (count == 1920) {
                 assert(low >= kLowBuffer && (low - kLowBuffer) % 4096 == 0 && (low - kLowBuffer) / 4096 < 8);
                 const int16_t *from = reinterpret_cast<const int16_t *>(chip[kLowBuffer].data() + (low - kLowBuffer));
@@ -236,10 +243,24 @@ static uint64_t serverWritten, firstWritten[2];
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type);
 extern "C" int sheng_audio_request(uint32_t selector);
 static int16_t tune(uint64_t t) { return static_cast<int16_t>(t % 20000 + 1); }
+extern "C" void surface_audio_sleep(int sleeping);
+extern "C" int surface_sound_ceiling(int percent);
+extern "C" int surface_tone_ask(int percent);
+
+static bool sleepTest;                                      // the system sleeps in the middle of the first sound and comes back
+static size_t playedAsleep[2];
 static void audioServer()
 {
-    if (!gSound || native_audio_service[0] != 1) return;
+    static bool inside;
+    if (inside || !gSound || native_audio_service[0] != 1) return;
     const unsigned turn = ++serverTurns;
+    if (sleepTest && (turn == 700 || turn == 705 || turn == 900)) {
+        inside = true;                                      // the announcement waits on another thread in the machine; here the driver's own turn does the stopping afterwards
+        if (turn == 700) surface_audio_sleep(1);
+        if (turn == 705) { assert(!gSound->running); playedAsleep[0] = played.size(); }
+        if (turn == 900) { assert(!gSound->running); playedAsleep[1] = played.size(); surface_audio_sleep(0); }
+        inside = false;
+    }
     ShengAudioControl *c = gSound->c;
     if (turn == 1) {
         assert(sheng_audio_memory(ShengAudioMemoryControl)->getBytesNoCopy() == c && sheng_audio_memory(ShengAudioMemoryOutput) && sheng_audio_memory(ShengAudioMemoryInput) && !sheng_audio_memory(3));
@@ -247,6 +268,11 @@ static void audioServer()
         assert(c->lead_frames == 14400 && c->zero_period_frames == 65536 && c->ticks_per_frame_q32 == (1000000000ull << 32) / 48000 && c->out_anchor_host && !c->state);
         assert(sheng_audio_request(9) == -1 && !sheng_audio_request(ShengAudioStartInput) && !sheng_audio_request(ShengAudioStopInput) && !gSound->want);
     }
+    if (turn == 2100 && !sleepTest) {                       // between the two sounds: the tone once more, twice as loud as at the start; and not at a level out of range
+        assert(surface_tone_ask(0) == -1 && surface_tone_ask(31) == -1 && surface_tone_ask(20) == 0);
+        toneBuffers = 0; tonePeak = 0;
+    }
+    if (turn == 600 && !sleepTest) assert(surface_tone_ask(10) == 0);       // while sound plays: refused with a line
     const bool playing = (turn >= 5 && turn < 1505) || (turn >= 2600 && turn < 3100);
     if (turn == 5 || turn == 2600) { assert(!sheng_audio_request(ShengAudioStartOutput)); serverWritten = 0; }
     if (turn == 1505 || turn == 3100) assert(!sheng_audio_request(ShengAudioStopOutput));
@@ -477,8 +503,15 @@ int main()
         assert((last == std::vector<uint32_t>{AR_OP_GRAPH_STOP, AR_OP_GRAPH_STOP, AR_OP_GRAPH_CLOSE, AR_OP_GRAPH_CLOSE, AR_OP_MEM_UNMAP}));
     }
     assert(said("sound: state=0 processor=") && said("sound: plug-in: loaded 0, opens 0"));   // the line of every minute
+    assert(said("tone again: not now, sound is playing") && said("tone again at 20% of full scale: 12 of 12 buffers played") && toneBuffers == 12 && tonePeak > 6500 && tonePeak <= 6554);
+    assert(surface_sound_ceiling(-1) == 100 && surface_sound_ceiling(40) == 40 && gSound->ceiling == 13107 && surface_sound_ceiling(3) == 5 && said("sound: loudest now 40% of full scale"));
+    sleepTest = true;                                       // a sleep while it plays: stopped the whole way at once, nothing handed over meanwhile, a new start after it
+    assert(run(8) == 1 && gSound->starts == 3 && !gSound->failures && !gSound->running && gSound->done > 150);
+    assert(said("sound: stopped for the system's sleep; playing 1") && said("sound: the system is awake again; playing 0") && said("sound: start 2: playing after") && said("sound: start 3: playing after"));
+    assert(playedAsleep[0] && playedAsleep[0] == playedAsleep[1] && played.size() > playedAsleep[1] + 100 * 960);
+    sleepTest = false;
     loudest = 0;                                            // not said: a fifth of full scale, every sample
-    assert(run(8) == 1 && said("loudest 19% of full scale") && gSound->done > 200);
+    assert(run(8) == 1 && said("loudest 20% of full scale") && gSound->done > 200);
     {
         size_t loud = 0;
         for (size_t i = 0; i < played.size(); ++i) { assert(played[i] >= 0 && played[i] <= 20000 * 6553 / 32768 + 1); loud += played[i] != 0; }
@@ -507,6 +540,6 @@ int main()
     crash = true;       assert(run(2) == -80 && calls.back() == "bus off" && calls[calls.size() - 2] == "stop 36"); crash = false;   // stopped, and the bus voter taken back
     silent = true;      assert(run(2) == -80); silent = false;
     std::swap(file[0], file[1]); assert(run(2) == -45 && calls.empty()); std::swap(file[0], file[1]);      // made for other memory
-    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a failed start, the ceiling\n");
+    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a sleep in the middle, a failed start, the ceiling\n");
     return 0;
 }

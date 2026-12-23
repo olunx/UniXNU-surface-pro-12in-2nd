@@ -312,6 +312,15 @@ extern "C" void surface_cellular_sleep(uint32_t us)
     IOLockUnlock(gQueueLock);
 }
 
+// Ends a surface_cellular_sleep that is under way (the modem's thread is wanted for something else: the system's sleep).
+extern "C" void surface_cellular_wake(void)
+{
+    if (!gCellular || !gQueueLock) return;
+    IOLockLock(gQueueLock);
+    IOLockWakeup(gQueueLock, &gQueued, false);
+    IOLockUnlock(gQueueLock);
+}
+
 extern "C" void surface_cellular_give(const uint8_t header[14], const uint8_t *packet, uint32_t bytes) { if (YogaEthernet *c = gCellular) c->give(header, packet, bytes); }
 extern "C" void surface_cellular_flush(void) { if (YogaEthernet *c = gCellular) c->flush(); }
 

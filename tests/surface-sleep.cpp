@@ -49,6 +49,10 @@ typedef int boolean_t;
 #include "sleep.h"
 volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 static unsigned padWoke;
+static std::string told;                                    // the drivers' calls, in order: a sound, w Wi-Fi, m modem; capital: of the sleep
+static uint32_t readings, reading[4];
+extern "C" { void surface_audio_sleep(int s) { told += s ? 'A' : 'a'; } void surface_wifi_sleep(int s) { told += s ? 'W' : 'w'; } void surface_modem_sleep(int s) { told += s ? 'M' : 'm'; }
+uint32_t surface_battery_reading(uint32_t out[4]) { if (out) memcpy(out, reading, sizeof reading); return readings; } }
 extern "C" { void surface_trackpad_woke(void) { ++padWoke; } void surface_sleep_actions_report(void) {} int cpu_number(void) { return 0; } volatile uint32_t armcpu_quiesce_calls, armcpu_halt_calls; boolean_t ml_is_quiescing(void) { return armcpu_halt_calls != 0; } }
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
 
@@ -82,7 +86,10 @@ int main()
     const uint64_t second = 19200000;
     uint64_t at = 0;
     auto after = [&](std::vector<std::pair<unsigned, std::function<void()>>> what) { at = now; world = [what, &at] { for (auto &w : what) if (now - at >= w.first * second / 10) w.second(); }; };
+    assert(!surface_sleep_waking());
+    readings = 7; reading[0] = 30000; reading[1] = 38000;
     sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+    assert(told == "AWM" && strstr(lines, "drivers told of the sleep: sound 0 ms, Wi-Fi 0 ms, 5G 0 ms") && !surface_sleep_waking());   // sound first, the modem last
     surface_sleep_report(); assert(!strstr(lines, "not asleep"));                                       // just announced: nothing to say
     now += 12 * second; armcpu_halt_calls = armcpu_halt_calls + 2; armcpu_quiesce_calls = armcpu_quiesce_calls + 1;
     surface_sleep_report(); assert(strstr(lines, "announced 12 s ago and not asleep: kernel stopping cores 1, cores asked 2, got there 1,"));
@@ -91,10 +98,17 @@ int main()
     world = [] {}; uint64_t ms = 100000; claims.clear(); active = 0; padWoke = 0;
     auto steps = [&](unsigned n) { for (unsigned i = 0; i < n; ++i) { ms += 25; afterWake(ms); } };
     steps(80); assert(!lit() && !active && claims.empty() && !strstr(lines, "telling macOS"));
+    assert(surface_sleep_waking() && told == "AWM");                                                    // back, dark: the display is told so; the drivers not yet
     { const size_t had = strlen(lines); surface_sleep_report(); assert(strlen(lines) == had); }       // back from sleep: no "not asleep" line
     press(true); steps(1); assert(lit() && active == 1 && claims.size() == 1 && claims[0] == "power key" && padWoke == 1); press(false);
     steps(60); assert(active == 4 && claims.size() == 1 && padWoke == 1);                               // twice a second
     sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); const unsigned told = active; steps(40); assert(active == told && !gDark && lit());
+    assert(::told == "AWMawm" && strstr(lines, "drivers told to go on") && surface_sleep_waking() && gCharge.due);     // fully awake: now, and for three seconds the display still
+    // What the sleep cost: nothing is said on the old reading; the first new one gives the line (a minute and more asleep, on the battery).
+    charge(false); assert(!strstr(lines, "battery 30000"));
+    readings = 8; reading[0] = 29985; charge(false);
+    assert(strstr(lines, "Surface sleep: battery 30000 -> 29985 of 38000 mWh in ") && strstr(lines, " mW an hour\n") && !gCharge.due);
+    now += 4 * second; assert(!surface_sleep_waking());
     // Back by the cover: told at once. macOS never answering ends the telling after ten seconds, with a line.
     sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); steps(4); assert(active == told);                        // announced, not asleep
     pin(2, false); after({{42, [] { pin(2, true); }}}); assert(sleepFor(60) == 4 && gLast == Cover && lit()); world = [] {};
@@ -102,7 +116,11 @@ int main()
     steps(500); assert(active == 20 && strstr(lines, "has not said it is fully awake ten seconds after the cover (20 times told)"));
     // Dark again by itself, cover closed meanwhile: opening it tells.
     pin(2, false); after({}); assert(sleepFor(3) == 3 && gLast == Nothing && !lit()); active = 0; steps(10); assert(!active); pin(2, true); steps(1); assert(active == 1 && lit());
-    sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); claims.clear(); active = 0; lines[0] = 0;
+    ::told.clear(); reading[2] = 1;
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); claims.clear(); active = 0;
+    assert(::told == "awm");
+    readings = 9; charge(false); assert(strstr(lines, "(external power 0 then 1)"));                    // charging at the end: no rate
+    lines[0] = 0;
     sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
     after({{35, [] { press(true); }}, {37, [] { press(false); }}}); assert(sleepFor(60) == 3 && gLast == Key);
     press(true); after({{20, [] { press(false); }}, {50, [] { press(true); }}}); assert(sleepFor(60) == 5 && gLast == Key); press(false);   // still down from before
@@ -130,5 +148,5 @@ int main()
 
     regs[box] = 0x4d41494c; regs[box + 4] = 1; regs[box + 52] = 0x100; regs[box + 56] = 0x200; claims.clear();
     assert(surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && claims.size() == 2);
-    puts("PASS: sleep: cover, touch, power key, light, time; supplies and mailbox");
+    puts("PASS: sleep: cover, touch, power key, light, time; the drivers told, the battery before and after; supplies and mailbox");
 }

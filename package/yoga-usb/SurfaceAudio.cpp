@@ -1011,7 +1011,8 @@ struct Sound {
     ShengAudioControl *c;
     int16_t *ring;
     volatile uint32_t want;                                 // ShengAudioOutputRunning: the audio server plays
-    bool running;
+    volatile uint32_t sleeping;                             // the system's sleep is announced (surface_audio_sleep): nothing plays until it is over
+    volatile bool running;
     Graph graph;
     uint64_t sent, stopAsked;                               // the sample time after the last period handed over; when the stop was asked (ms)
     uint32_t token[surfaceSound::kSlots];                   // the request each buffer is out with; 0: free
@@ -1183,6 +1184,32 @@ void soundFeed(Sound *s, uint32_t *token)
     s->c->periods_done = s->done;
 }
 
+// The test tone once more, asked for while the system runs (sysctl kern.surface_tone=<percent of full scale, 1 to 30>; the tone at the
+// start is 10): four seconds through the same graph and buffer, without the waits for the disk. Only while macOS plays nothing.
+volatile uint32_t gToneAsked;
+void toneAgain(ArAnswer *a, uint32_t *token, const Speakers *r, uint32_t percent)
+{
+    int16_t *samples = soundBuffer(0);
+    uint32_t phase = 0;
+    unsigned n = 0;
+    Graph graph = {};
+    amplifiers(r, 1, true);
+    bzero(samples, kLowBytes);
+    publish();
+    if (graphUp(&graph, "tone again", false, a, token, kLow, kLowBytes)) {
+        for (; n < 12; ++n) {
+            surfaceTone::fill(samples, kLowBytes / 4, &phase);
+            for (uint32_t i = 0; i < kLowBytes / 2; ++i) samples[i] = static_cast<int16_t>(samples[i] * static_cast<int32_t>(percent) / 10);
+            publish();
+            if (!request(gPacket, ar_write(gPacket, sizeof gPacket, kGraphPort, ++*token, kLow | 1ull << 32, graph.handle, kLowBytes), AR_OP_WRITE_DONE, a) || a->opcode != AR_OP_WRITE_DONE || a->status) break;
+        }
+        IOSleep(400);
+    }
+    graphDown(&graph, "tone again", a, token);
+    amplifiers(r, 0, true);
+    IOLog("Surface audio: tone again at %u%% of full scale: %u of 12 buffers played\n", percent, n);
+}
+
 // The driver's thread from here on: the link is turned as before, and the audio server's starts and stops are followed. Returns
 // when the processor has ended or the link is broken.
 void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
@@ -1192,19 +1219,24 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
     gSound = s;
     const bool published = soundPublish();
     IOLog("Surface audio: sound: device for macOS %s (service state %d): ring of %u frames, %u ms ahead, period %u frames, %llu ticks a frame, loudest %u%% of full scale\n", published ? "published" : "NOT published",
-          native_audio_service[0], s->c->ring_frames, s->c->lead_frames / (SHENG_AUDIO_RATE / 1000), s->c->period_frames, s->c->ticks_per_frame_q32 >> 32, s->ceiling * 100 / 32768);
+          native_audio_service[0], s->c->ring_frames, s->c->lead_frames / (SHENG_AUDIO_RATE / 1000), s->c->period_frames, s->c->ticks_per_frame_q32 >> 32, (s->ceiling * 100 + 16384) / 32768);
     onDisk();
     if (!published) return;
     uint64_t told = milliseconds();
     while (turn()) {
-        const bool want = __atomic_load_n(&s->want, __ATOMIC_ACQUIRE) & ShengAudioOutputRunning;
+        const bool resting = __atomic_load_n(&s->sleeping, __ATOMIC_ACQUIRE) != 0;
+        const bool want = !resting && (__atomic_load_n(&s->want, __ATOMIC_ACQUIRE) & ShengAudioOutputRunning);
         if (want) s->stopAsked = 0;
         if (want && !s->running && s->failures < 5) (void)soundStart(s, a, token, r);     // after five failed starts it is left alone
         else if (!want && s->running) {
             if (!s->stopAsked) s->stopAsked = milliseconds();
-            if (s->sent >= s->c->out_written || milliseconds() - s->stopAsked > 600) soundStop(s, a, token, r);
+            if (resting || s->sent >= s->c->out_written || milliseconds() - s->stopAsked > 600) soundStop(s, a, token, r);   // for a sleep: at once
         }
         if (s->running) soundFeed(s, token);
+        if (const uint32_t asked = __atomic_exchange_n(&gToneAsked, 0u, __ATOMIC_ACQ_REL)) {
+            if (!s->running && !want && !resting) toneAgain(a, token, r, asked);
+            else IOLog("Surface audio: tone again: not now, sound is playing or the system goes to sleep\n");
+        }
         if (milliseconds() - told > 60000) {
             told = milliseconds();
             const ShengAudioDiag *d = reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(s->c) + SHENG_AUDIO_DIAG_OFFSET);
@@ -1475,6 +1507,39 @@ extern "C" int sheng_audio_request(uint32_t selector)
     if (selector == ShengAudioStartOutput) __atomic_or_fetch(&s->want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
     else if (selector == ShengAudioStopOutput) __atomic_and_fetch(&s->want, ~ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
     else if (selector != ShengAudioStartInput && selector != ShengAudioStopInput) return -1;   // the microphone: accepted, nothing to do yet
+    return 0;
+}
+
+// The system's sleep (SurfaceSleep.cpp, round 79): when it is announced, what plays is stopped the whole way (graph down, the
+// amplifiers' output stages off) on the driver's thread, and this waits up to 1.2 s for that; nothing is started until the system is
+// awake again, when the audio server's wish, if it still has one, is taken up as a new start. Without the sound device: nothing.
+extern "C" void surface_audio_sleep(int sleeping)
+{
+    Sound *s = gSound;
+    if (!s) return;
+    __atomic_store_n(&s->sleeping, sleeping ? 1u : 0u, __ATOMIC_RELEASE);
+    const bool was = s->running;
+    for (unsigned n = 0; sleeping && n < 120 && s->running; ++n) IOSleep(10);
+    if (was || !sleeping) IOLog("Surface audio: sound: %s; playing %u\n", sleeping ? "stopped for the system's sleep" : "the system is awake again", unsigned(s->running));
+}
+
+// While the system runs (surface_audio_ctl.c: sysctl kern.surface_sound_max and kern.surface_tone, changing needs root). The loudest
+// macOS may play, as a percent of full scale: below 0 reads it, 5 to 100 sets it, from the next period on; -1 without the sound
+// device. And the test tone once more, at 1 to 30 percent of full scale: 0 asked for (it plays within a moment, or a line says why not).
+extern "C" int surface_sound_ceiling(int percent)
+{
+    Sound *s = gSound;
+    if (!s) return -1;
+    if (percent >= 0) {
+        s->ceiling = surfaceSound::ceilingQ15(static_cast<uint32_t>(percent));
+        IOLog("Surface audio: sound: loudest now %u%% of full scale\n", (s->ceiling * 100 + 16384) / 32768);
+    }
+    return static_cast<int>((s->ceiling * 100 + 16384) / 32768);
+}
+extern "C" int surface_tone_ask(int percent)
+{
+    if (!gSound || native_audio_service[0] != 1 || percent < 1 || percent > 30) return -1;
+    __atomic_store_n(&gToneAsked, static_cast<uint32_t>(percent), __ATOMIC_RELEASE);
     return 0;
 }
 
