@@ -308,9 +308,9 @@ body = once(body, """            installBootDimensions((uint32_t)video.v_width,(
             valid=width==video.v_width && height==video.v_height;
 """, """            uint32_t toldWidth=(uint32_t)video.v_width,toldHeight=(uint32_t)video.v_height;
             {
-                unsigned points=surfaceScale::looksUsual(toldWidth,toldHeight);
-                // surface-most (round 72): the size macOS is told at the start when surface-looks does not name the one size; the
-                // other sizes stay on offer below it.
+                unsigned points=surfaceScale::mostUsual(toldWidth,toldHeight);
+                // surface-most (round 72; the usual way since round 74): the size macOS is told at the start when surface-looks
+                // does not name the one size; the other sizes stay on offer below it.
                 if(!PE_parse_boot_argn("surface-looks",&points,sizeof(points)))PE_parse_boot_argn("surface-most",&points,sizeof(points));
                 gSurfacePanel[0]=toldWidth;gSurfacePanel[1]=toldHeight;
                 gSurfaceLooks=points && surfaceScaling() && surfaceScale::looks(gSurfacePanel[0],gSurfacePanel[1],points,&toldWidth,&toldHeight);

@@ -15,3 +15,5 @@ ${CC:-cc} $S -Ipackage/yoga-usb -c package/yoga-usb/surface_wsa884x.c -o "$T/sur
 ${CC:-cc} $S -Ipackage/yoga-usb -c package/yoga-usb/surface_wsa_macro.c -o "$T/surface_wsa_macro.o"; O="$O $T/surface_wsa_macro.o"
 ${CXX:-c++} -std=gnu++17 $S -DSURFACE_AUDIO_TEST -I"$T" -Itests -I"$R" -Ipackage/yoga-usb tests/surface-audio.cpp $O -o "$T/t"
 ASAN_OPTIONS=detect_leaks=0 "$T/t"
+${CXX:-c++} -std=gnu++17 $S -I"$R" -Ipackage/yoga-usb tests/surface-tone.cpp "$T/ShengGpr.o" "$T/ShengAudioReach.o" -o "$T/tone"
+"$T/tone"

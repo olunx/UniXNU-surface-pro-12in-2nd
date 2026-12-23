@@ -43,6 +43,7 @@ struct IOBufferMemoryDescriptor {
     uint8_t *bytes;
     uint64_t at;
     static IOBufferMemoryDescriptor *inTaskWithOptions(void *, IOOptionBits, uint64_t, uint64_t);
+    static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(void *task, IOOptionBits options, uint64_t bytes, uint64_t mask);
     int prepare() { return 0; }
     void *getBytesNoCopy() { return bytes; }
     uint64_t getPhysicalSegment(uint64_t, IOByteCount *, IOOptionBits);

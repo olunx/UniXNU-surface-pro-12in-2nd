@@ -117,6 +117,11 @@ inline bool looks(uint32_t panelWidth, uint32_t panelHeight, uint32_t points, ui
 // settings mark "Recommended" and the owner finds comfortable (his photographs of 2026-12-23). 1280 points was sharp on the machine
 // (build 81d2cbc, entry looks) and stays on offer. surface-looks=0 is the panel's own size. No other panel is changed.
 inline uint32_t looksUsual(uint32_t panelWidth, uint32_t panelHeight) { return panelWidth == 2196 && panelHeight == 1464 ? 1464 : 0; }
+// What macOS is told at the start when no argument says otherwise, since round 74: 1756 points across (Windows's 125 percent), the
+// largest size on offer, because a size above the start's cannot be switched to; the others stay on offer below it and macOS keeps
+// the one the owner chose. On the machine (build 0450821, boot 49): started so, 100, 125, 150 and 175 percent all switched to and
+// sharp. surface-most=1464 is the start of rounds 60 to 73.
+inline uint32_t mostUsual(uint32_t panelWidth, uint32_t panelHeight) { return looksUsual(panelWidth, panelHeight) ? 1756 : 0; }
 
 // The sizes macOS may choose between while it runs, as what it is told for each; the first is `first` (the one from the start), the
 // rest are the panel's own and the steps Windows scales this panel by: 175 and 150 percent (1254 and 1464 points across;

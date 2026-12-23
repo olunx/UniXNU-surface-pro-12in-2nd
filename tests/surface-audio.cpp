@@ -58,6 +58,15 @@ IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithOptions(void *, IO
     return d;
 }
 uint64_t IOBufferMemoryDescriptor::getPhysicalSegment(uint64_t, IOByteCount *n, IOOptionBits) { *n = size; return at; }
+static bool highOnly;                                                   // no memory below 4 GiB is to be had
+IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(void *task, IOOptionBits options, uint64_t bytes, uint64_t mask)
+{
+    static uint64_t low = 0xa0000000;
+    IOBufferMemoryDescriptor *d = inTaskWithOptions(task, options, bytes, 4096);
+    assert(mask == 0xfffff000ull && (options & kIOMemoryPhysicallyContiguous));
+    if (!highOnly) { d->at = low; low += bytes + 0x10000; }
+    return d;
+}
 int surface_firmware_get(const char *name, uint8_t **data, size_t *size)
 {
     if (noFirmware) return -4;
@@ -101,9 +110,12 @@ void surface_audio_test_secure(uint64_t *x0, uint64_t *x1, uint64_t *x2, uint64_
 }
 
 // ---- the other processors ----
+static bool twoThere;                                                  // the speaker link makes frames and two devices are on it
+static uint32_t refuseAt;                                               // which of the tone's requests the model refuses, counted from 1
 static struct Peer {
     QcomSmem memory; QcomSmemPartition part; QcomGlink link; QcomQrtr names; QcomGlinkChannel *router, *audio; bool up, linked, asked, told, open; uint32_t queries;
     uint8_t a[8 * 1200], b[20 * 512]; std::vector<std::vector<uint8_t>> out; std::vector<uint32_t> clocks;
+    std::vector<uint32_t> graph; uint64_t mapped;   // the tone's requests in order; one to refuse; the address made known
 } dsp;
 static uint8_t *peerItem(uint16_t id, uint32_t *n = nullptr) { uint32_t at, k; if (qcom_smem_find(&dsp.memory, &dsp.part, id, &at, &k)) return nullptr; if (n) *n = k; return chip[kSmem].data() + at; }
 static void answers(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, const uint8_t *d, uint32_t n) { const std::string s(reinterpret_cast<const char *>(d), n); dsp.told = s.find("msm/adsp/audio_pd") != std::string::npos; assert(dsp.told); }
@@ -114,6 +126,14 @@ static void audioIn(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t n)
     if (p.opcode == GPR_OP_APM_GET_SPF_STATE) { op = GPR_OP_APM_SPF_STATE; body[0] = ++dsp.queries > 3; }
     else if (p.opcode == AR_OP_PRM_REQUEST) { op = AR_OP_PRM_REQUEST_DONE; uint32_t v; memcpy(&v, p.payload + p.payload_bytes - 4, 4); dsp.clocks.push_back(p.payload_bytes); }
     else if (p.opcode == AR_OP_GET_CFG) { op = GPR_OP_BASIC_RESULT; memcpy(body, &p.opcode, 4); body[4] = 1; bytes = 8; }
+    else if (p.opcode == AR_OP_GRAPH_OPEN || p.opcode == AR_OP_SET_CFG || p.opcode == AR_OP_GRAPH_PREPARE || p.opcode == AR_OP_GRAPH_START || p.opcode == AR_OP_GRAPH_STOP ||
+             p.opcode == AR_OP_GRAPH_CLOSE || p.opcode == AR_OP_MEM_MAP || p.opcode == AR_OP_MEM_UNMAP || p.opcode == AR_OP_WRITE) {
+        dsp.graph.push_back(p.opcode);
+        const bool refused = refuseAt && dsp.graph.size() == refuseAt;
+        if (p.opcode == AR_OP_MEM_MAP && !refused) { op = AR_OP_MEM_MAP_DONE; body[0] = 0x44; memcpy(&dsp.mapped, p.payload + 8, 8); }
+        else if (p.opcode == AR_OP_WRITE && !refused) { op = AR_OP_WRITE_DONE; memcpy(body, p.payload, 8); body[8] = 0x44; bytes = 16; }
+        else { op = GPR_OP_BASIC_RESULT; memcpy(body, &p.opcode, 4); body[4] = refused ? 2 : 0; bytes = 8; }
+    }
     else assert(!"unexpected request");
     const GprPacket r = {0, 0, 0, p.src_domain, p.dst_domain, p.dst_port, p.src_port, p.token, op, nullptr, 0};
     const uint32_t k = gpr_encode(out, sizeof out, &r, body, bytes);
@@ -160,6 +180,11 @@ static unsigned budget;
 void IOSleep(unsigned ms)
 {
     now += ms * 1000000ull;
+    if (twoThere) {                                         // the link changes bank when all its devices are told to
+        uint32_t *l = words(kSpeakerLink);
+        const uint32_t told = l[0x5020 / 4];
+        if ((told >> 20 & 0xf) == 15) l[0x104c / 4] = (told & 0xffff) == 0x70;
+    }
     uint32_t *a = words(kAoss);                             // the always-on processor answers a little later
     if (a[9] == 0xffff) { a[10] = 0xffff; a[3] = 0xffff; }
     if (a[11] == 0xffff) { a[12] = 0xffff; a[5] = 0xffff; }
@@ -188,12 +213,11 @@ static std::vector<uint8_t> image(uint32_t base)
 constexpr uint64_t kResetPin = 0x0f100000ull + 204ull * 0x1000ull;      // the amplifiers' two control lines, a page each
 constexpr uint64_t kBusPins = 0x07760000ull + 10ull * 0x1000ull;        // the speaker link's clock and data pins, a page each
 static uint32_t linkVersion;
-static bool twoThere;                                                  // the speaker link makes frames and two devices are on it
 extern "C" int surface_rail_on(const char *name, unsigned millivolt) { calls.push_back(std::string("rail ") + name + " " + std::to_string(millivolt)); return 0; }
 static void reset()
 {
     chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0;
-    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x10000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}})
+    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x10000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {0x07660000ull, 0x1000}})
         chip[r.first].assign(r.second, r.first == kCode || r.first == kTree ? 0xee : 0);
     uint32_t *m = words(kSmem); const uint32_t toc = (kSmemBytes - 0x1000) / 4;
     m[toc] = 0x434f5424; m[toc + 1] = 1; m[toc + 2] = 2;
@@ -202,7 +226,9 @@ static void reset()
     uint32_t *a = words(kAoss); a[0] = 0x4d41494c; a[1] = 1; a[13] = 0x80; a[14] = 0x100;
     words(kSpeakerLink)[0] = linkVersion; words(kResetPin)[0] = 0x1c3; words(kResetPin)[1] = 0; words(kResetPin)[0x400] = 0x1c1; words(kResetPin)[0x401] = 1;
     words(kBusPins)[0] = 0x1c5; words(kBusPins)[0x400] = 0x3c1;
-    if (twoThere) { uint32_t *l = words(kSpeakerLink); l[0x5064 / 4] = 1; l[0x1090 / 4] = 1u << 2 | 2u << 4; l[0x5050 / 4] = 1u << 16; l[0x5040 / 4] = 0xf45; }
+    if (twoThere) { uint32_t *l = words(kSpeakerLink); l[0x5064 / 4] = 1; l[0x1090 / 4] = 1u << 2 | 2u << 4; l[0x5050 / 4] = 1u << 16; l[0x5040 / 4] = 0xf45;
+                    l[0x538 / 4] = 0x02170221; l[0x540 / 4] = 0x02170220; }
+    dsp.graph.clear(); dsp.mapped = 0;
     uint32_t *r = words(kRsc); r[0] = 0x00030001; r[(kTcs + 672 + 0x28) / 4] = 1;
     uint8_t *db = chip[kCommands].data(); auto p16 = [&](size_t o, uint16_t v) { memcpy(db + o, &v, 2); }; auto p32 = [&](size_t o, uint32_t v) { memcpy(db + o, &v, 4); };
     p32(0, 1); p32(4, 0x0c0330db); p16(8, 3); p16(10, 0); p16(12, 72); p16(14, 3);
@@ -252,7 +278,30 @@ int main()
     // ... and the speaker block's path is switched on, read back and put back: the block's registers are as before.
     assert(said("speaker path: 32 words, 0 read back otherwise") && said("inputs were 0 0; paths 24 24") && said("speaker path: 20 ms on: paths 24 24"));
     for (unsigned i = 3; i < 0x400; ++i) assert(!words(kSpeakerBlock)[i]);
-    assert(said("speaker link: 0 streams on: -1") && !said("output on"));       // the model's devices have no identity: no stream, no output stage
+    // Both amplifiers get a stream (the right one, identity ending in 1, on the master's port 4; the left on port 1); the model's
+    // devices answer no read, so the output stages say -1. No tone below level 6.
+    assert(said("speaker link: 2 streams on: 0, bank 0 to 0, master 1ff0207 1ff0107") && said("amplifier 1 output on: -1") && said("streams off: 0") && !said("tone:"));
+    assert(dsp.graph.empty());
+    // Level 6, the tone: the device and the stream opened and set, the buffer made known with the stream's number above its address,
+    // prepared and started device first, three buffers, stopped and closed stream first, the buffer forgotten.
+    assert(run(6) == 1);
+    assert(said("tone: stream entries") && said("below 4 GiB") && said("buffer 3 taken after") && said("tone: buffer forgotten: answer 2001005, status 0"));
+    const std::vector<uint32_t> whole = {AR_OP_GRAPH_OPEN, AR_OP_SET_CFG, AR_OP_GRAPH_OPEN, AR_OP_SET_CFG, AR_OP_SET_CFG, AR_OP_MEM_MAP, AR_OP_GRAPH_PREPARE, AR_OP_GRAPH_PREPARE,
+        AR_OP_GRAPH_START, AR_OP_GRAPH_START, AR_OP_WRITE, AR_OP_WRITE, AR_OP_WRITE, AR_OP_GRAPH_STOP, AR_OP_GRAPH_STOP, AR_OP_GRAPH_CLOSE, AR_OP_GRAPH_CLOSE, AR_OP_MEM_UNMAP};
+    assert(dsp.graph == whole && dsp.mapped >> 32 == 1 && said("after the tone") && said("streams off: 0"));
+    assert(said("frame signal: clock 0, was 0 0 0, now 1 1 2") && !words(0x07660000ull)[0] && !words(0x07660000ull)[1] && !words(0x07660000ull)[0x20]);   // on for the tone, put back
+    for (unsigned i = 3; i < 0x400; ++i) assert(!words(kSpeakerBlock)[i]);
+    // The stream is refused (the third request): the device, which was opened, is closed; nothing else is asked.
+    refuseAt = 3;
+    assert(run(6) == 1 && said("tone: stream opened: answer 2001005, status 2") && !said("buffer made known") && !said("stream closed") && said("device closed"));
+    assert((dsp.graph == std::vector<uint32_t>{AR_OP_GRAPH_OPEN, AR_OP_SET_CFG, AR_OP_GRAPH_OPEN, AR_OP_GRAPH_CLOSE}));
+    refuseAt = 6;                                         // the buffer is refused: both are closed, nothing is started or forgotten
+    assert(run(6) == 1 && said("buffer made known: answer 2001005, status 2") && !said("prepared") && !said("buffer forgotten"));
+    assert(dsp.graph.size() == 8 && dsp.graph[6] == AR_OP_GRAPH_CLOSE && dsp.graph[7] == AR_OP_GRAPH_CLOSE);
+    refuseAt = 0;
+    highOnly = true;                                        // the buffer came out above 4 GiB: the processor is asked nothing
+    assert(run(6) == 1 && said("buffer above 4 GiB") && !said("device opened") && dsp.graph.empty() && said("streams off: 0"));
+    highOnly = false;
     twoThere = false;
     linkVersion = 0;
     assert(run(3) == 1 && !said("speaker bus"));                                             // not below level 4

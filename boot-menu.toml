@@ -6,6 +6,8 @@
 #
 # remove names arguments of board.toml payload.kernel_args to leave out; add appends arguments.
 #
+# Round 74: the entry for all sizes (surface-most=1756) is gone: on the machine every size switched well from that start, so it is
+# the main entry's way now (the owner: merge it); the keys are 2 under test, 3 5G for use, 4 the way back.
 # Round 72 (2026-12-23), at the owner's wish again: what is not needed is gone and the keys follow the order of testing: 2 and 3 are
 # the entries under test, 4 is 5G for use, 5 the way back. Gone: the ways back without Bluetooth (in every entry since round 65,
 # surface-bt=0 surface-sbin=0) and without sleep (surface-cpudone=0 with platform-sleep left out), the USB 3 trial (the system disk
@@ -42,24 +44,13 @@ timeout = 8
 id = "all"
 title = "2  Under test: Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound"
 remove = ["exec-log", "metal-rows", "platform-sleep"]
-add = ["surface-on=wifi:4,bt:2,5g:3,audio:5", "surface-sbin=1", "vmm-hide=wifip2pd"]
-
-# Round 72: every size on offer while the system runs, also Windows's 125 percent (1756 x 1171 points). macOS goes on drawing at
-# most at the size it was told at the start (boot 36: a larger one chosen later lost part of the picture), so here it is told the
-# largest, 3512 x 2342, and the others stay on offer below it (surface-most, scripts/build-yoga-display.py). Which size it then
-# starts with, the largest or the one the owner saved, is what this entry shows; if the smaller ones still switch well from here,
-# this becomes the main entry's way. Windows's 100 percent (2196 x 1464 points, one pixel a point) is in the menu bar tool's list in
-# every entry since this round.
-[[variant]]
-id = "sizes"
-title = "3  Under test: all screen sizes on offer, also as Windows at 125%"
-add = ["surface-most=1756"]
+add = ["surface-on=wifi:4,bt:2,5g:3,audio:6", "surface-sbin=1", "vmm-hide=wifip2pd"]
 
 # A data connection as an Ethernet interface, for use. It uses the SIM's data plan, in the home network only; the menu bar tool "5G" switches
 # data and roaming while the system runs (administrator password).
 [[variant]]
 id = "modem"
-title = "4  5G data connection (uses your data plan, not when roaming)"
+title = "3  5G data connection (uses your data plan, not when roaming)"
 remove = ["platform-sleep"]
 add = ["surface-on=5g:3"]
 
@@ -67,5 +58,5 @@ add = ["surface-on=5g:3"]
 # copy) and no brightness driver.
 [[variant]]
 id = "plain"
-title = "5  Way back: screen at its own size, no brightness control (as before round 58)"
+title = "4  Way back: screen at its own size, no brightness control (as before round 58)"
 add = ["surface-looks=0", "surface-backlight=0"]

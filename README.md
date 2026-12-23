@@ -68,7 +68,7 @@ Whether the hardware does its basic job under macOS at all.
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming ask for the administrator password |
 | Wi‑Fi | FastConnect 7800 | ❌ | The card's firmware runs and the driver finds networks when asked (25 within a few seconds, build `adfba6d`). macOS's Wi‑Fi service does not ask. Where it stands (the system's `sample`, build `9e014ea`): `airportd` asks the Wi‑Fi peer-to-peer daemon a question at its start and waits for ever, on the queue every scan and join goes through; that daemon answers no client on what it takes for a virtual machine, which is what this port tells the system it is. The newest code lets that one daemon read "not a virtual machine" (`vmm-hide=wifip2pd`, a kernel patch the framework already carries; UniXNU-sheng does the same) 🧪 |
 | Bluetooth | FastConnect 7800 | 🟡 | Devices are found, a Bluetooth mouse connects and moves the pointer, and it still does after sleeping and waking twice (build `adfba6d`, the everyday entry with Bluetooth added). It uses a service built for this controller on the owner's Mac. Part of every entry since build `21f11f4`; `surface-bt=0 surface-sbin=0` starts without it. Keyboards, audio and file transfer have not been tried |
-| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs, its framework answers, and it grants the speaker block's power and clock. Both speaker amplifiers (WSA8845) answer on their bus and take their set-up after reset (build `9e014ea`). No sound yet. The newest code switches on the speaker block's path, the bus's data ports and the amplifiers' output stages for a fifth of a second of silence and reads back what each says 🧪; the audio path in the processor, which brings the sound itself, and a device for macOS are still to do |
+| Sound | Audio processor, speaker amplifiers | ❌ | The audio processor runs and its framework answers. Both speaker amplifiers (WSA8845) answer on their bus and take their set-up; the speaker block's path, the bus's data ports and the amplifiers' output stages switch on and report no fault (build `0450821`). No sound yet. The newest code plays a test tone: a second of a quiet 1 kHz from the audio processor through that path 🧪; a device for macOS is still to do |
 | Safari | | ✅ | Opens pages over 5G (build `21f11f4`). Every page process used to end in WebKit's first step: it asks for 128 GiB of address space in one piece, and of the 512 GiB a process has in this port 384 GiB were kept free for Apple's graphics drivers (the "GPU carveout"), which this port does not use. That reservation is left out now (`surface-carveout=1` brings it back) |
 
 ### Layer 2: it works well
@@ -169,11 +169,10 @@ A number key starts an entry at once. With no key, the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Main: everything that has been shown to work, with sleep, brightness and a sharp size (1464×976, others from the menu bar) |
+| none | Main: everything that has been shown to work, with sleep, brightness and the sharp sizes (as Windows at 100, 125, 150, 175 and 200%, from the menu bar) |
 | 2 | Under test: Wi‑Fi, 5G, Bluetooth and sound together, no sleep (**uses the SIM's data plan**) |
-| 3 | Under test: every screen size on offer while the system runs, also as Windows at 125% |
-| 4 | Main with a 5G data connection (**uses the SIM's data plan**) |
-| 5 | Way back: screen at its own size, no brightness control |
+| 3 | Main with a 5G data connection (**uses the SIM's data plan**) |
+| 4 | Way back: screen at its own size, no brightness control |
 
 The menu holds only what is in use. Every other switch is still in the code and can be tried without a rebuild: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds arguments to every entry; [boot-menu.toml](boot-menu.toml) lists them. Each driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`.
 

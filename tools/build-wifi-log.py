@@ -8,8 +8,9 @@ running machine, and the two have to be read together. In a boot whose arguments
 the boot log records (patches/xnu/surface-log-after-console-off.patch):
  1. about a minute after the start, where airportd's threads stand, from the system's /usr/bin/sample over two seconds ('Surface wifi
     sample:', the call graph only, 150 lines at most: names of functions, no data of the process);
- 2. a minute later, airportd's own first lines ('Surface wifi start:', 220 at most, its repeated lines left out). Not earlier: in
-    boot 46 the log store answered 'cannot use --last when archive metadata is missing' 74 s after the start;
+ 2. a minute later (not earlier: in boot 46 the log store answered 'cannot use --last when archive metadata is missing' 74 s after
+    the start), the peer-to-peer daemon's own first lines ('Surface wifi start:', 80 at most), and since round 74 what the note at
+    RESPAWN below lists ('Surface respawn:', 'Surface wifi p2p:');
  3. then what airportd, WiFiAgent, wifid and wifip2pd said about scans, power, joining, the driver, a virtual machine or a failure
     in the last three minutes ('Surface wifi log:', 150 at most).
 Addresses are replaced by <mac> and <ip>, what follows the word ssid and the value of anything called a name or a network by <name>;
@@ -40,8 +41,28 @@ WORDS = 'scan|power|join|driver|avail|fail|error|denied|unable|time[d ]*out|loca
 NOISE = 'BEGIN REQ|END REQ|Update skipped|Received state update|os_boot_mode_query'
 MASK = ("/usr/bin/sed -E -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/<mac>/g' -e 's/([Ss][Ss][Ii][Dd])[^,;)]*/\\1 <name>/g' "
         "-e 's/(([Nn]etwork|[Nn]ame)[A-Za-z]*[=:] ?)[^,;) ]*/\\1<name>/g' -e 's/([0-9]{1,3}[.]){3}[0-9]{1,3}/<ip>/g' | /usr/bin/cut -c1-240")
-START = ("/usr/bin/log show --last 4m --info --style compact --predicate 'process == \"airportd\"' 2>&1 | "
-         "/usr/bin/grep -v -E '" + NOISE + "' | /usr/bin/awk '!/_healthCheckTimerHandler/ || !seen++' | /usr/bin/head -n 220 | " + MASK +
+# Round 74. The sample of boot 48 (build 0450821, vmm-hide=wifip2pd in the arguments) still shows airportd's queue waiting for the
+# peer-to-peer daemon's answer, and that boot's log has a service started again every ten seconds by three or four of launchd's
+# helpers at a time ('xpcproxy[..]' lines), in every entry: some services end as soon as they start. So: what launchd says of
+# services that ended (counted, the names kept), whether wifip2pd runs and how often it was started, its own first lines, where its
+# threads stand, and the names of the newest crash reports with the two words of each that say how the program ended.
+RESPAWN = ("/usr/bin/log show --last 4m --style compact --predicate 'process == \"launchd\"' 2>&1 | "
+           "/usr/bin/grep -E 'exited|respawn|abnormal|Pushing' | "
+           "/usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +launchd\\[[0-9a-fx:]+\\] //' -e 's/\\[[0-9]+\\]/[N]/g' -e 's/[0-9]+ seconds/N seconds/g' | "
+           "/usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | /usr/bin/head -n 40 | /usr/bin/cut -c1-220 | "
+           "/usr/bin/sed 's/^/Surface respawn: /' > /dev/console; ")
+P2P = ("{ /bin/ps -axo pid,etime,comm | /usr/bin/grep -E 'wifip2pd|airportd|wifid|WiFiAgent' | /usr/bin/grep -v grep; "
+       "/bin/launchctl print system/com.apple.wifip2pd 2>&1 | /usr/bin/grep -E 'state =|pid =|runs =|last exit|program =|spawn type' | /usr/bin/head -n 8; "
+       "/bin/ls -t /Library/Logs/DiagnosticReports 2>/dev/null | /usr/bin/head -n 12; "
+       "for report in $(/bin/ls -t /Library/Logs/DiagnosticReports/*.ips 2>/dev/null | /usr/bin/head -n 4); do "
+       "echo \"$report\"; /usr/bin/grep -o -E '\"(exception|termination)\" *: *\\{[^}]*\\}' \"$report\" 2>/dev/null | /usr/bin/head -n 2; done; "
+       "if [ -x /usr/bin/sample ]; then /usr/bin/sample wifip2pd 1 -mayDie -file /private/tmp/surface-wifip2pd.txt > /private/tmp/surface-wifip2pd.err 2>&1; fi; "
+       "if [ -s /private/tmp/surface-wifip2pd.txt ]; then "
+       "/usr/bin/awk '/^Call graph:/{on=1} /^Total number in stack/{on=0} on' /private/tmp/surface-wifip2pd.txt | /usr/bin/head -n 70; "
+       "else echo 'no sample of wifip2pd:'; /usr/bin/head -n 2 /private/tmp/surface-wifip2pd.err 2>&1; fi; } | "
+       "/usr/bin/cut -c1-200 | /usr/bin/sed 's/^/Surface wifi p2p: /' > /dev/console; ")
+START = ("/usr/bin/log show --last 4m --info --style compact --predicate 'process == \"wifip2pd\"' 2>&1 | "
+         "/usr/bin/grep -v -E '" + NOISE + "' | /usr/bin/head -n 80 | " + MASK +
          " | /usr/bin/sed 's/^/Surface wifi start: /' > /dev/console; ")
 SAMPLE = ("if [ -x /usr/bin/sample ]; then /usr/bin/sample airportd 2 -mayDie -file /private/tmp/surface-airportd.txt "
           "> /private/tmp/surface-airportd.err 2>&1; fi; "
@@ -55,7 +76,7 @@ LATER = ("/usr/bin/log show --last 3m --info --style compact --predicate '" + PR
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist; '
     'case "$(/usr/sbin/sysctl -n kern.bootargs)" in *wifi:*|*surface-wifi=*) ;; *) exit 0 ;; esac; '
-    '/bin/sleep 45; ' + SAMPLE + '/bin/sleep 60; ' + START + LATER)
+    '/bin/sleep 45; ' + SAMPLE + P2P + '/bin/sleep 60; ' + RESPAWN + START + LATER)
 
 
 def main():

@@ -15,6 +15,7 @@
 #include "surface_swr.h"
 #include "surface_wsa884x.h"
 #include "surface_wsa_macro.h"
+#include "SurfaceTone.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -39,7 +40,7 @@ namespace {
 constexpr uint64_t kSmem = 0xffe00000, kSmemBytes = 0x200000, kMutex = 0x01f43000, kIpcc = 0x03e04000, kAoss = 0x0c300000, kRsc = 0x18920000, kTcs = 0xd00,
                    kCommands = 0x81c60000, kCommandsBytes = 0x20000, kSmmu = 0x15000000, kCode = 0x89e00000, kCodeBytes = 0x3a00000, kTree = 0x8d800000,
                    kTreeBytes = 0x80000, kSpeakerLink = 0x06c80000, kSpeakerBlock = 0x06c90000;
-constexpr uint32_t kProcessor = 1, kProcessorTree = 36, kHost = 2, kStream = 0x1000;            // secure world ids, shared-memory host, SMMU stream
+constexpr uint32_t kProcessor = 1, kFrameBlock = 0x07660000, kProcessorTree = 36, kHost = 2, kStream = 0x1000;            // secure world ids, shared-memory host, SMMU stream
 constexpr uint16_t kStateIn = 443, kStateOut = 429, kCrash = 423, kLinkWords = 478, kLinkOut = 479, kLinkIn = 480;
 constexpr uint32_t kFatal = 1, kReady = 2, kHandover = 4;
 
@@ -490,7 +491,9 @@ bool passes()
 // own (glymur.dtsi: iommus = <&apps_smmu 0x1000 0x0>). One is made here in the highest free place: this stream exactly, passed through
 // untranslated, which is where the firmware's images and the shared memory are. Nothing is written unless the unit looks as it did in
 // that boot: on, with stream matching, no entry matching this stream, and a free place. The entry is read back.
-bool letThrough()
+// Round 74: also for the streams the processor reads and writes sound buffers under (glymur.dtsi, the audio framework's "dais":
+// 0x1001 with bit 7 ignored, 0x1061 with bit 5 ignored); `ignore` is the entry's mask.
+bool letThrough(uint32_t stream = kStream, uint32_t ignored = 0)
 {
     Window unit;
     if (!unit.open(kSmmu, 0x10000)) return false;
@@ -502,18 +505,18 @@ bool letThrough()
         if (m == 0xffffffffu) { sane = false; break; }
         if (!(m >> 31)) { place = static_cast<int>(n); continue; }
         const uint32_t ignore = m >> 16 & 0x7fff;
-        if (!(((m & 0x7fff) ^ kStream) & ~ignore & 0x7fff)) sane = false;                    // somebody's entry already covers it
+        if (!(((m & 0x7fff) ^ stream) & ~(ignore | ignored) & 0x7fff)) sane = false;         // somebody's entry already covers it
     }
     uint32_t match = 0, action = 0;
     if (sane && place >= 0) {
         unit.write(0xc00 + 4 * static_cast<uint32_t>(place), 1u << 16);                      // pass through
-        unit.write(0x800 + 4 * static_cast<uint32_t>(place), 1u << 31 | kStream);            // valid, this stream, nothing ignored
+        unit.write(0x800 + 4 * static_cast<uint32_t>(place), 1u << 31 | ignored << 16 | stream);   // valid, this stream
         match = unit.look(0x800 + 4 * static_cast<uint32_t>(place));
         action = unit.look(0xc00 + 4 * static_cast<uint32_t>(place));
     }
     unit.close();
-    const bool made = sane && place >= 0 && match == (1u << 31 | kStream) && (action >> 16 & 3) == 1;
-    IOLog("Surface audio: I/O memory unit: entry for stream %x: place %d of %u, looks right %u, reads back %x %x: %s\n", kStream, place, entries, unsigned(sane), match, action,
+    const bool made = sane && place >= 0 && match == (1u << 31 | ignored << 16 | stream) && (action >> 16 & 3) == 1;
+    IOLog("Surface audio: I/O memory unit: entry for stream %x: place %d of %u, looks right %u, reads back %x %x: %s\n", stream, place, entries, unsigned(sane), match, action,
           made ? "made" : "not made");
     return made;
 }
@@ -668,8 +671,69 @@ int start(unsigned level)
 // surface-audio=5 (round 70, after both amplifiers answered in boot 44): each amplifier is also set up as after its reset
 // (surface_wsa884x.c: Linux's list of settings and the words after it, each read back). Its output stage stays off; the settings
 // stay in the amplifier when the link is stopped again, and do nothing there.
+// surface-audio=6 (round 74): a test tone, with the path above on and the amplifiers' output stages switched on: one second of a
+// quiet 1 kHz from both speakers. The audio processor gets a playback stream and a device that is the speaker block's interface
+// (SurfaceTone.h), reads the sound from a buffer of this driver's, and is stopped and closed again. Each step's answer is logged; the
+// first that fails ends it, and what was opened is closed. The buffer lies below 4 GiB (the processor is given a 32-bit address, with
+// the stream's low four bits above it, as Linux and UniXNU-sheng do) and is reached by the processor under streams of its own, which
+// get entries in the I/O memory unit like the processor's own stream.
+void tone(ArAnswer *a, uint32_t *token)
+{
+    constexpr uint32_t kBytes = 64 * 1024, kPort = 0x2001;
+    static uint8_t packet[GPR_MAX_PACKET];
+    const ArFormat format = {48000, 16, 2};
+    const bool first = letThrough(0x1001, 0x80), second = letThrough(0x1061, 0x20);
+    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+        static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMapWriteCombineCache), kBytes, 0xfffff000ull);
+    IOByteCount run = 0;
+    const uint64_t at = memory && memory->prepare() == kIOReturnSuccess ? memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone) : 0;
+    IOLog("Surface audio: tone: stream entries %u %u, buffer %s (%u bytes in one piece)\n", unsigned(first), unsigned(second),
+          !at ? "not there" : at >> 32 ? "above 4 GiB" : "below 4 GiB", static_cast<unsigned>(run));
+    if (!at || at >> 32 || run < kBytes) return;            // the buffer stays: the processor may have been told of it
+    int16_t *samples = static_cast<int16_t *>(memory->getBytesNoCopy());
+    uint32_t phase = 0, handle = 0;
+    auto step = [&](const char *what, uint32_t length, uint32_t expected) {
+        if (!length) { IOLog("Surface audio: tone: %s: no request made\n", what); return false; }
+        if (!request(packet, length, expected, a)) { IOLog("Surface audio: tone: %s: no answer\n", what); return false; }
+        IOLog("Surface audio: tone: %s: answer %x, status %d\n", what, a->opcode, static_cast<int32_t>(a->status));
+        return a->opcode == expected && !a->status;
+    };
+    bool device = false, stream = false, mapped = false, started = false;
+    do {
+        if (!(device = step("device opened", surfaceTone::openDevice(packet, sizeof packet, kPort, ++*token), GPR_OP_BASIC_RESULT))) break;
+        if (!step("device set", surfaceTone::configDevice(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
+        if (!(stream = step("stream opened", ar_open_playback_stream(packet, sizeof packet, kPort, ++*token), GPR_OP_BASIC_RESULT))) break;
+        if (!step("stream set", ar_config_playback_stream(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
+        if (!step("stream's input set", ar_config_playback_shmem(packet, sizeof packet, kPort, ++*token, &format), GPR_OP_BASIC_RESULT)) break;
+        if (!(mapped = step("buffer made known", ar_map(packet, sizeof packet, kPort, ++*token, at | 1ull << 32, kBytes), AR_OP_MEM_MAP_DONE))) break;
+        handle = a->handle;
+        if (!step("device prepared", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) break;
+        if (!step("stream prepared", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) break;
+        started = true;
+        if (!step("device started", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_START, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT)) break;
+        if (!step("stream started", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_START, AR_SG_PLAY), GPR_OP_BASIC_RESULT)) break;
+        for (unsigned n = 0; n < 3; ++n) {                  // three buffers of 16384 frames: a second
+            surfaceTone::fill(samples, kBytes / 4, &phase);
+            publish();
+            const uint64_t began = milliseconds();
+            if (!step("buffer played", ar_write(packet, sizeof packet, kPort, ++*token, at | 1ull << 32, handle, kBytes), AR_OP_WRITE_DONE)) break;
+            IOLog("Surface audio: tone: buffer %u taken after %llu ms\n", n + 1, milliseconds() - began);
+        }
+        IOSleep(400);                                       // the last buffer plays out
+    } while (false);
+    faults("after the tone");
+    if (started) {
+        (void)step("stream stopped", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_PLAY), GPR_OP_BASIC_RESULT);
+        (void)step("device stopped", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT);
+    }
+    if (stream) (void)step("stream closed", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_CLOSE, AR_SG_PLAY), GPR_OP_BASIC_RESULT);
+    if (device) (void)step("device closed", ar_graph_command(packet, sizeof packet, kPort, ++*token, AR_OP_GRAPH_CLOSE, AR_SG_SPEAKER), GPR_OP_BASIC_RESULT);
+    if (mapped) (void)step("buffer forgotten", ar_unmap(packet, sizeof packet, kPort, ++*token, handle), GPR_OP_BASIC_RESULT);
+    if (stateBits() & kFatal) crashReason();
+}
+
 extern "C" int surface_rail_on(const char *name, unsigned millivolt);
-void speakerBus(unsigned level)
+void speakerBus(unsigned level, ArAnswer *answer, uint32_t *token)
 {
     constexpr uint64_t kPin204 = 0x0f100000ull + 204ull * 0x1000ull, kBusPins = 0x07760000ull + 10ull * 0x1000ull;
     constexpr uint32_t kSecond = 0x1000, kBusPinBits = 3u << 11 | 0x3ffu, kChip = 0x3401, kVariant = 0x3880;
@@ -679,6 +743,27 @@ void speakerBus(unsigned level)
         IOLog("Surface audio: speaker bus: supplies %d/%d, a register window did not open\n", high, io);
         pin.close(); block.close(); link.close(); bus.close();
         return;
+    }
+    // Level 6: the frame-sync generator. The audio block's parts keep step by a frame signal that its microphone part ("VA macro",
+    // 0x07660000) makes and sends to the others; Linux switches it on before the speaker part runs (the speaker part's "fsgen" clock:
+    // lpass-va-macro.c fsgen_gate_enable and va_clk_rsc_fs_gen_request: that part's clock from the processor, its master clock, its
+    // frame counter cleared and started, the signal sent to all). Put back with the rest.
+    Window frames;
+    uint32_t framesWas[3] = {}, framesClock = ~0u;
+    bool framesOn = false;
+    if (level >= 6) {
+        static uint8_t ask[GPR_MAX_PACKET];
+        if (request(ask, ar_prm_clock(ask, sizeof ask, 0x2001, ++*token, AR_CLK_TX_CORE_MCLK, 19200000), AR_OP_PRM_REQUEST_DONE, answer)) framesClock = answer->status;
+        if (!framesClock && frames.open(kFrameBlock, 0x1000) && (framesWas[0] = frames.look(0)) != 0xffffffffu) {   // the first read with a fault caught
+            framesWas[1] = frames.read(4); framesWas[2] = frames.read(0x80);
+            frames.write(0, framesWas[0] | 1u);
+            frames.write(4, framesWas[1] | 3u);
+            frames.write(4, (framesWas[1] | 1u) & ~2u);
+            frames.write(0x80, framesWas[2] | 2u);
+            framesOn = true;
+        }
+        IOLog("Surface audio: frame signal: clock %d, was %x %x %x, now %x %x %x\n", static_cast<int32_t>(framesClock), framesWas[0], framesWas[1], framesWas[2],
+              framesOn ? frames.read(0) : 0, framesOn ? frames.read(4) : 0, framesOn ? frames.read(0x80) : 0);
     }
     const uint32_t pinWas = pin.read(0), levelWas = pin.read(4), secondWas = pin.read(kSecond), secondLevelWas = pin.read(kSecond + 4);
     const uint32_t clockWas = block.read(0), countWas = block.read(4), linkWas = block.read(8), clockPinWas = bus.read(0), dataPinWas = bus.read(kSecond);
@@ -761,9 +846,19 @@ void speakerBus(unsigned level)
               ports.master_word[0], ports.master_word[1], ports.device_channels[0], ports.device_channels[1], ports.unread);
         for (unsigned i = 0; i < amplifiers && on == 0; ++i) {
             surface_wsa_stage out = {};
-            const int stage = surface_wsa_output(&here, counters, streams[i].device, 1, 200, &out);
+            const int stage = surface_wsa_output(&here, counters, streams[i].device, 1, level >= 6 ? 50 : 200, &out);
             IOLog("Surface audio: amplifier %u output on: %d, switch %02x state %02x status %02x errors %02x interrupts %02x %02x watchdog %02x, %u not read\n", streams[i].device,
                   stage, out.switch_word, out.state, out.status, out.errors, out.interrupts[0], out.interrupts[1], out.watchdog, out.unread);
+        }
+        if (level >= 6 && amplifiers && on == 0) {
+            onDisk();
+            tone(answer, token);
+            for (unsigned i = 0; i < amplifiers; ++i) {     // what the amplifiers say after a second of sound
+                surface_wsa_stage out = {};
+                const int stage = surface_wsa_output(&here, counters, streams[i].device, 1, 0, &out);
+                IOLog("Surface audio: amplifier %u after the tone: %d, switch %02x state %02x status %02x errors %02x interrupts %02x %02x\n", streams[i].device, stage,
+                      out.switch_word, out.state, out.status, out.errors, out.interrupts[0], out.interrupts[1]);
+            }
         }
         for (unsigned i = 0; i < amplifiers && on == 0; ++i) {
             surface_wsa_stage out = {};
@@ -786,6 +881,8 @@ void speakerBus(unsigned level)
     pin.write(0, pinWas);
     bus.write(kSecond, dataPinWas);
     bus.write(0, clockPinWas);
+    if (framesOn) { frames.write(0x80, framesWas[2]); frames.write(4, framesWas[1]); frames.write(0, framesWas[0]); }
+    frames.close();
     pin.close(); block.close(); link.close(); bus.close();
 }
 
@@ -825,7 +922,7 @@ void ask(unsigned level)
             IOLog("Surface audio: speaker link: version=%x parameters=%x status=%x\n", link.look(0), link.look(0x100), link.look(4));
         block.close();
         link.close();
-        if (level >= 4) speakerBus(level);
+        if (level >= 4) speakerBus(level, a, &token);
     }
     IOFree(a, sizeof(ArAnswer));
 }
