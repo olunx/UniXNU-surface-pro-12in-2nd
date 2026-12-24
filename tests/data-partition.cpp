@@ -13,7 +13,8 @@
 #include <unistd.h>
 #include "DirectDisk.h"
 #define YOGA_USB_READ_BYTES 65536u
-struct yoga_usb_msc { uint32_t sectors; uint8_t buffer[YOGA_USB_READ_BYTES]; } storage;
+struct SystemDisk { uint32_t sectors; uint8_t buffer[YOGA_USB_READ_BYTES]; int read(uint32_t lba, uint32_t n); int write(uint32_t lba, uint32_t n); int sync(); void clear(); } disk;
+bool surfaceInnerData(uint64_t *, uint64_t *) { return false; }           // a start from the USB disk
 constexpr uint32_t kSectorsPerBlock = 8;
 int file, fail; unsigned cleared;
 std::map<uint64_t, std::vector<uint8_t>> cache;
@@ -31,25 +32,26 @@ void IOFree(void *p, size_t) { free(p); }
 uint64_t xhci_now_us() { static uint64_t t; return ++t; }
 bool PE_parse_boot_argn(const char *, void *v, unsigned) { if (off) *static_cast<unsigned *>(v) = 1; return off; }
 bool PE_parse_boot_arg_str(const char *, char *v, unsigned n) { if (!argument) return false; snprintf(v, n, "%s", argument); return true; }
-int yoga_usb_msc_read(yoga_usb_msc *m, uint32_t lba, uint32_t n) {
-    assert(held && n && n * 512 <= YOGA_USB_READ_BYTES && lba < m->sectors && n <= m->sectors - lba && !(lba % 8) && !(n % 8));
+int SystemDisk::read(uint32_t lba, uint32_t n) {
+    assert(held && n && n * 512 <= YOGA_USB_READ_BYTES && lba < sectors && n <= sectors - lba && !(lba % 8) && !(n % 8));
     if (fail > 0 && !--fail) return -1;
     for (uint32_t i = 0; i < n; i += 8) {
         auto it = cache.find(lba + i);
-        if (it != cache.end()) memcpy(m->buffer + i * 512, it->second.data(), 4096);
-        else assert(pread(file, m->buffer + i * 512, 4096, off_t(lba + i) * 512) == 4096);
+        if (it != cache.end()) memcpy(buffer + i * 512, it->second.data(), 4096);
+        else assert(pread(file, buffer + i * 512, 4096, off_t(lba + i) * 512) == 4096);
     }
     return 0;
 }
-int yoga_usb_msc_write(yoga_usb_msc *m, uint32_t lba, uint32_t n) {
-    assert(held && n && n * 512 <= YOGA_USB_READ_BYTES && lba < m->sectors && n <= m->sectors - lba && !(lba % 8) && !(n % 8));
+int SystemDisk::write(uint32_t lba, uint32_t n) {
+    assert(held && n && n * 512 <= YOGA_USB_READ_BYTES && lba < sectors && n <= sectors - lba && !(lba % 8) && !(n % 8));
     if (fail > 0 && !--fail) return -1;
-    for (uint32_t i = 0; i < n; i += 8) cache[lba + i] = {m->buffer + i * 512, m->buffer + i * 512 + 4096};
+    for (uint32_t i = 0; i < n; i += 8) cache[lba + i] = {buffer + i * 512, buffer + i * 512 + 4096};
     return 0;
 }
 void toDisk(uint64_t lba, const std::vector<uint8_t> &d) { assert(pwrite(file, d.data(), 4096, off_t(lba) * 512) == 4096); }
-int yoga_usb_msc_sync(yoga_usb_msc *) { assert(held); for (auto &c : cache) toDisk(c.first, c.second); cache.clear(); return 0; }
-void yoga_usb_msc_clear(yoga_usb_msc *) { assert(held); ++cleared; }
+int SystemDisk::sync() { assert(held); for (auto &c : cache) toDisk(c.first, c.second); cache.clear(); return 0; }
+void SystemDisk::clear() { assert(held); ++cleared; }
+void yogaDataPageWritten(uint64_t, const uint8_t *) {}                     // the crash report excerpt has no part here
 void powerLoss() { for (auto &c : cache) if (rand() & 1) toDisk(c.first, c.second); cache.clear(); }
 #include "data-channel.h"
 
@@ -71,7 +73,7 @@ int main(int argc, char **argv) {
     argument = argv[2];
     firstSector = strtoull(argv[3], nullptr, 0); endSector = strtoull(argv[4], nullptr, 0); logSector = strtoull(argv[5], nullptr, 0);
     logBlocks = 1027;
-    storage.sectors = uint32_t(lseek(file, 0, SEEK_END) / 512);
+    disk.sectors = uint32_t(lseek(file, 0, SEEK_END) / 512);
     FILE *f = fopen(argv[6], "rb"); assert(f);
     std::vector<uint8_t> packed; int c; while ((c = fgetc(f)) != EOF) packed.push_back(uint8_t(c)); fclose(f);
     // The seed and its identity by the kernel's own code; the hash function is the test's (data-partition.py compares the digest).
@@ -97,7 +99,7 @@ int main(int argc, char **argv) {
     dataSectors = 8 * 1000;                assert(!yogaUsbDataOpen(persist::windowBlocks(pages), &why) && *why); dataSectors = size;
     dataSector = firstSector;              assert(!yogaUsbDataOpen(persist::windowBlocks(pages), &why) && *why);
     dataSector = logSector - 8;            assert(!yogaUsbDataOpen(persist::windowBlocks(pages), &why) && *why);
-    dataSector = storage.sectors - 8;      assert(!yogaUsbDataOpen(persist::windowBlocks(pages), &why) && *why); dataSector = at;
+    dataSector = disk.sectors - 8;      assert(!yogaUsbDataOpen(persist::windowBlocks(pages), &why) && *why); dataSector = at;
     assert(!yogaUsbDataIO(false, 0, stage.data(), 1));
 
     srand(33);

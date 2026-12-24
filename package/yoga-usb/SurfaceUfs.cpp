@@ -4,17 +4,20 @@
 // know is logged: no names, no serial numbers, no contents. If the firmware left the controller off, that is all there is to say; nothing is switched on.
 //
 // sudo sysctl kern.surface_inner=1 (branch optim): the same look, at once, and after it the question surface_inner.c answers: is there a
-// partition of this port's own types on the internal disk, and what does its first block say. This is the check that has to pass on the
-// real disk before the installer exists: both copies of the partition table read and agreeing, and today the answer "nothing of ours, nowhere
-// to write". It reads only. ufs_allow is called nowhere in this file, so ufs_write cannot write a block.
+// partition of this port's own types on the internal disk, and what does its first block say. It reads only.
+//
+// surface_ufs_open and surface_ufs_close: the controller for whoever needs it, one at a time: this look, the copy onto the internal disk
+// (SurfaceInstall.cpp) and the start from it (YogaUsbTransport.cpp), which keeps it.
 #include "SurfaceSwitch.h"
-#include "surface_ufs.h"
-#include "surface_inner.h"
+#include "SurfaceInner.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#pragma clang diagnostic ignored "-Wformat-security"
+// The words of the log lines stay out of the kernel's constant text, which is short of room (SurfaceAudio.cpp tells why).
+#define IOLog(words, ...) do { if (0) (IOLog)(words, ##__VA_ARGS__); static char surface_words_[] __attribute__((section("__DATA,__data"))) = words; (IOLog)(surface_words_, ##__VA_ARGS__); } while (0)
 
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
@@ -39,14 +42,7 @@ volatile uint32_t gBusy;
 // Where this port may write, as the disk's own table says. Reads only.
 void places(ufs *u, uint32_t blocks)
 {
-    static const inner_io io = {nullptr, [](void *c, uint64_t block, uint32_t count, uint8_t *out) {
-        ufs *d = static_cast<ufs *>(c);
-        if (block > 0xffffffffu || count > INNER_PIECE || ufs_read(d, 0, static_cast<uint32_t>(block), static_cast<uint16_t>(count), INNER_BLOCK)) return 1;
-        memcpy(out, d->memory + UFS_DATA_AT, count * INNER_BLOCK);
-        return 0;
-    }, nullptr, nullptr};
-    inner_io mine = io;
-    mine.ctx = u;
+    const inner_io mine = surface_inner_io(u);
     uint8_t *scratch = static_cast<uint8_t *>(IOMallocData(5 * INNER_BLOCK));
     if (!scratch) return;
     inner_place place = {};
@@ -69,42 +65,61 @@ void places(ufs *u, uint32_t blocks)
     IOFreeData(scratch, 5 * INNER_BLOCK);
 }
 
-int storage(bool where)
+ufs *gDisk;                                                 // kept: the controller knows its memory's address
+bool gOpen;
+int gWhy;
+constexpr uint32_t kMemory = UFS_DATA_AT + 0x40000;
+
+int open(uint32_t *blocks)
 {
     // As the probe (SurfaceProbe.cpp): power domain on, the bus clocks running; a block without a clock is not touched.
-    volatile uint32_t *gcc = map(0x00100000, 0x1f0000, kIOMapReadOnly);
+    static volatile uint32_t *gcc;
+    if (!gcc) gcc = map(0x00100000, 0x1f0000, kIOMapReadOnly);
     const uint32_t domain = look(gcc, 0x77008), ahb = look(gcc, 0xba504), axi = look(gcc, 0x7701c), unipro = look(gcc, 0x77070);
     IOLog("Surface storage: power=%x ahb=%x axi=%x unipro=%x\n", domain, ahb, axi, unipro);
     if (domain == 0xffffffffu || !(domain >> 31) || ahb >> 31 || axi >> 31 || unipro >> 31) return UFS_NOT_RUNNING;
-    IOSleep(2200);                                          // on the disk before the next step
-    gHost = map(0x01d84000, 0x1000, 0);
-    constexpr uint32_t bytes = UFS_DATA_AT + 0x40000;
-    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
-        static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), bytes, 4096);
-    ufs *u = static_cast<ufs *>(IOMallocZero(sizeof(ufs)));
-    if (!gHost || !memory || !u || memory->prepare() != kIOReturnSuccess) return UFS_NO_ROOM;       // the memory stays: the controller knows its address
-    IOByteCount run = 0;
-    u->address = memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone);
-    if (!u->address || run < bytes) return UFS_NO_ROOM;
-    u->memory = static_cast<uint8_t *>(memory->getBytesNoCopy());
-    u->bytes = bytes;
-    u->rd = [](void *, uint32_t at, uint32_t *value) { uint64_t esr = 0; return yoga_safe_mmio_rd32(gHost + at / 4, value, &esr) ? 0 : 1; };
-    u->wr = [](void *, uint32_t at, uint32_t value) {
-        uint64_t esr = 0;
-        const bool ok = yoga_safe_mmio_wr32(gHost + at / 4, value, &esr);
-        __asm__ volatile("dsb sy" ::: "memory");
-        return ok ? 0 : 1;
-    };
-    u->wait_us = [](void *, uint32_t us) { if (us >= 1000) IOSleep(us / 1000); else IODelay(us); };
-    u->publish = [](void *) { __asm__ volatile("dsb sy" ::: "memory"); };
+    if (!gHost) gHost = map(0x01d84000, 0x1000, 0);
+    if (!gHost) return UFS_NO_ROOM;
+    if (!gDisk) {
+        IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+            static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMapWriteCombineCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone), kMemory, 4096);
+        ufs *u = static_cast<ufs *>(IOMallocZero(sizeof(ufs)));
+        if (!memory || !u || memory->prepare() != kIOReturnSuccess) return UFS_NO_ROOM;
+        IOByteCount run = 0;
+        u->address = memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone);
+        if (!u->address || run < kMemory) return UFS_NO_ROOM;
+        u->memory = static_cast<uint8_t *>(memory->getBytesNoCopy());
+        u->bytes = kMemory;
+        u->rd = [](void *, uint32_t at, uint32_t *value) { uint64_t esr = 0; return yoga_safe_mmio_rd32(gHost + at / 4, value, &esr) ? 0 : 1; };
+        u->wr = [](void *, uint32_t at, uint32_t value) {
+            uint64_t esr = 0;
+            const bool ok = yoga_safe_mmio_wr32(gHost + at / 4, value, &esr);
+            __asm__ volatile("dsb sy" ::: "memory");
+            return ok ? 0 : 1;
+        };
+        u->wait_us = [](void *, uint32_t us) { if (us >= 1000) IOSleep(us / 1000); else IODelay(us); };
+        u->publish = [](void *) { __asm__ volatile("dsb sy" ::: "memory"); };
+        gDisk = u;
+    }
+    ufs *u = gDisk;
     int r = ufs_take(u);
     IOLog("Surface storage: controller: %d cap=%x version=%x status=%x ocs=%x answer=%x\n", r, u->capabilities, u->version, u->status, u->last_ocs, u->last_response);
-    IOSleep(2200);
-    uint32_t blocks = 0, size = 0;
+    uint32_t size = 0;
     if (!r) {
-        r = ufs_capacity(u, 0, &blocks, &size);
-        IOLog("Surface storage: unit 0: %d, %u blocks of %u, %llu GB (ocs=%x answer=%x)\n", r, blocks, size, uint64_t(blocks) * size / 1000000000, u->last_ocs, u->last_response);
+        r = ufs_capacity(u, 0, blocks, &size);
+        IOLog("Surface storage: unit 0: %d, %u blocks of %u, %llu GB (ocs=%x answer=%x)\n", r, *blocks, size, uint64_t(*blocks) * size / 1000000000, u->last_ocs, u->last_response);
+        if (r) ufs_leave(u);
     }
+    return r;
+}
+
+int storage(bool where)
+{
+    uint32_t blocks = 0;
+    const uint32_t size = 4096;                             // ufs_capacity accepts no other
+    ufs *u = surface_ufs_open(&blocks);
+    if (!u) return gWhy;
+    int r = 0;
     if (!r) {
         r = ufs_read(u, 0, 1, 1, size);
         const uint8_t *table = u->memory + UFS_DATA_AT;
@@ -128,8 +143,7 @@ int storage(bool where)
         IOLog("Surface storage: read %u KiB in %llu us, %llu MB/s: %d\n", done * 256, us, uint64_t(done) * 262144 / us, r);
     }
     if (!r && where) places(u, blocks);
-    bzero(u->memory, bytes);
-    ufs_leave(u);
+    surface_ufs_close(u);
     return r;
 }
 
@@ -142,6 +156,22 @@ void body(void *where, wait_result_t)
     thread_terminate(current_thread());
 }
 }  // namespace
+
+ufs *surface_ufs_open(uint32_t *blocks)
+{
+    if (__atomic_exchange_n(&gOpen, true, __ATOMIC_ACQ_REL)) { gWhy = UFS_BUSY; return nullptr; }
+    gWhy = open(blocks);
+    if (!gWhy) return gDisk;
+    __atomic_store_n(&gOpen, false, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+void surface_ufs_close(ufs *u)
+{
+    bzero(u->memory, kMemory);
+    ufs_leave(u);
+    __atomic_store_n(&gOpen, false, __ATOMIC_RELEASE);
+}
 
 extern "C" void surface_ufs_probe(void)
 {
@@ -156,6 +186,7 @@ extern "C" void surface_ufs_probe(void)
 // kern.surface_inner=1 (surface_optim_ctl.c). 0: started; 1: a look is running already, or no thread.
 extern "C" int surface_inner_look(void)
 {
+    if (__atomic_load_n(&gOpen, __ATOMIC_ACQUIRE)) return 1;
     uint32_t idle = 0;
     if (!__atomic_compare_exchange_n(&gBusy, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
     thread_t thread = nullptr;

@@ -20,6 +20,9 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
+#pragma clang diagnostic ignored "-Wformat-security"
+// The words of the log lines stay out of the kernel's constant text, which is short of room (SurfaceAudio.cpp tells why).
+#define IOLog(words, ...) do { if (0) (IOLog)(words, ##__VA_ARGS__); static char surface_words_[] __attribute__((section("__DATA,__data"))) = words; (IOLog)(surface_words_, ##__VA_ARGS__); } while (0)
 
 extern "C" {
 bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);

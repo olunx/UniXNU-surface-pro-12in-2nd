@@ -17,6 +17,8 @@ nothing else on the disk moves), or marks the one that is there to be started ov
 kernel then keeps the Data volume there instead of in memory, and later --update-loader runs leave it alone. The saved Data belongs
 to the first-install volume inside the bundle, so a bundle with another one (another run of add-macos-account.py) is refused
 unless --new-data is given.
+--for-internal, with --update-loader (branch optim), also lays down on partition 4 the loader's volume for the Surface's internal disk, for the installer in
+the kernel to copy there (package/yoga-usb/SurfaceInstall.cpp); it changes nothing outside this USB disk. That installer is shut until the owner opens it.
 --update-loader and --dump-log need no --disk: they use the one attached external USB disk that carries
 this tool's layout (partition geometry, root window header and boot log header all checked), and stop
 if there is none or more than one. Making a disk (--ipsw) always needs --disk and the typed confirmation.
@@ -87,6 +89,7 @@ LOG_SNAPSHOTS = (1, 514)            # blocks of the two snapshot headers
 NOTE_OFFSET = 1020 * MIB            # one block: what the bundle says about its build, for the export of the logs
 FW_OFFSET = 1024 * MIB              # of the wireless firmware image in partition 4, behind the logs
 FW_LIMIT = 64 * MIB
+IMAGE_OFFSET = 2048 * MIB            # of the internal disk's loader volume in partition 4, one block in front of it (surface_inner.h, INNER_IMAGE_AT)
 LOG_BOOTS = 64                      # log regions at the start of partition 4, package/yoga-usb/SurfaceLogArchive.h
 JOURNAL_SECTORS = 4 * 1024 * MIB // SECTOR
 DATA_SECTORS = 256 * 1024 * MIB // SECTOR        # at most; a smaller disk gives what it has
@@ -791,7 +794,7 @@ def check_bundle(bundle):
     return manifest, files, config, line
 
 
-def install_esp(bundle, files, config, line, storage_args, mount, report):
+def install_esp(bundle, files, config, line, storage_args, mount, report, entries=''):
     for name in files:
         target = mount / name[len('esp/'):]
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -806,6 +809,9 @@ def install_esp(bundle, files, config, line, storage_args, mount, report):
         if len(whole) > 1023:
             raise Refused(f'The boot arguments come to {len(whole)} characters, 1023 fit. Pass fewer with --args.')
         menu = menu.replace(item + '\n', item[:-1] + ' ' + storage_args + (' ' + extra if extra else '') + '"\n')
+    if entries:
+        last = menu.rindex('[[entry]]\nid = "reset"')
+        menu = menu[:last] + entries + menu[last:]
     if extra:
         report['extra_args'] = extra
     entry = report.pop('default_entry', None)
@@ -826,6 +832,75 @@ def install_esp(bundle, files, config, line, storage_args, mount, report):
             raise Refused(f'{name}: readback from the EFI partition does not match')
     if (mount / 'EFI/UniXNU/unixnu.toml').read_text() != menu:
         raise Refused('boot menu readback mismatch')
+
+
+# --- the loader's volume for the internal disk ------------------------------------------------------
+
+INTERNAL_FIRST = '''[[entry]]
+id = "internal"
+title = "Start macOS from the internal disk from now on"
+type = "action"
+action = "internal-first"
+'''
+INTERNAL_REMOVE = '''[[entry]]
+id = "internalremove"
+title = "Windows first again (macOS from the internal disk only by this menu)"
+type = "action"
+action = "internal-remove"
+'''
+
+
+def internal_menu(config, line, quiet=1000):
+    """The bundle's menu as the internal disk's loader has it: every kernel entry starts from there, and without a menu unless a key comes."""
+    menu = config
+    for item in line:
+        if len(json.loads(item[len('args = '):])) + len(' surface-inner=1') > 1023:
+            raise Refused('The boot arguments for the internal disk are too long.')
+        menu = menu.replace(item + '\n', item[:-1] + ' surface-inner=1"\n')
+    if not re.search(r'^quiet = ', menu, re.M):
+        menu = re.sub(r'^(timeout = \d+\n)', rf'\g<1>quiet = {quiet}\n', menu, count=1, flags=re.M)
+    last = menu.rindex('[[entry]]\nid = "reset"')
+    return menu[:last] + INTERNAL_REMOVE + menu[last:]
+
+
+def internal_volume(bundle, files, config, line, manifest, target):
+    """The image. Its files are the bundle's own, checked against its manifest already."""
+    write_volume = runpy.run_path(str(Path(__file__).resolve().parent / 'surface_fat.py'))['write_volume']
+    content = {name[len('esp/'):]: bundle / name for name in files if not name.endswith('/unixnu.toml')}
+    content['EFI/UniXNU/unixnu.toml'] = internal_menu(config, line).encode()
+    content['EFI/UniXNU/internal.id'] = (json.dumps(manifest.get('build', {})) + '\n').encode()
+    return write_volume(target, content)
+
+
+def write_internal(fd, parts, image):
+    """The image behind the logs and the firmware in partition 4; its first block, which makes it count, last."""
+    size = image.stat().st_size
+    base = parts[4][0] * SECTOR + IMAGE_OFFSET
+    if size % 4096 or IMAGE_OFFSET + 4096 + size > parts[4][1] * SECTOR:
+        raise Refused(f'the loader volume for the internal disk ({size / 1e6:.0f} MB) does not fit partition 4')
+    write_at(fd, base, bytes(4096))
+    crc, at = 0, base + 4096
+    with open(image, 'rb') as stream:
+        while block := stream.read(CHUNK):
+            write_at(fd, at, block)
+            crc = binascii.crc32(block, crc)
+            at += len(block)
+    os.fsync(fd)
+    back, at = 0, base + 4096
+    while at < base + 4096 + size:
+        block = read_at(fd, at, min(CHUNK, base + 4096 + size - at))
+        back = binascii.crc32(block, back)
+        at += len(block)
+    if back != crc:
+        raise Refused('loader volume for the internal disk: readback mismatch')
+    head = struct.pack('<8sIIIII', b'SURFLDR1', 1, size // 4096, crc & 0xffffffff, 0, 0)
+    head += struct.pack('<I', binascii.crc32(head) & 0xffffffff)
+    head += bytes(4096 - len(head))
+    write_at(fd, base, head)
+    os.fsync(fd)
+    if read_at(fd, base, 4096) != head:
+        raise Refused('loader volume for the internal disk: readback mismatch')
+    return size
 
 
 # --- main -----------------------------------------------------------------------------------------
@@ -855,6 +930,8 @@ def main():
                         help='replace only the loader bundle on a disk this tool made; needs --bundle')
     parser.add_argument('--new-data', action='store_true',
                         help='with --update-loader: make the partition that keeps the macOS Data volume, or start it over')
+    parser.add_argument('--for-internal', action='store_true',
+                        help='with --update-loader: also lay down the loader volume for the internal disk, for the installer on the Surface')
     parser.add_argument('--dump-log', type=Path, metavar='FILE',
                         help='read-only: the logs of all boots on the disk, as one zip file')
     parser.add_argument('--clear-logs', action='store_true', help='with --update-loader: drop the logs of the boots so far')
@@ -866,6 +943,8 @@ def main():
             raise Refused('--new-data goes with --update-loader and --bundle.')
         if args.clear_logs and not args.update_loader:
             raise Refused('--clear-logs goes with --update-loader and --bundle.')
+        if args.for_internal and not args.update_loader:
+            raise Refused('--for-internal goes with --update-loader and --bundle.')
         if args.list:
             list_disks()
             return
@@ -931,6 +1010,11 @@ def main():
                     log_id, kept = prepare_logs(fd, starts, args.clear_logs)
                     write_firmware(fd, starts, bundle, manifest)
                     write_note(fd, starts, manifest)
+                    if args.for_internal:
+                        say('Laying down the loader volume for the internal disk')
+                        volume = Path(scratch) / 'internal.img'
+                        internal_volume(bundle, files, config, line, manifest, volume)
+                        say(f'  {write_internal(fd, starts, volume) / 1e6:.0f} MB')
                 finally:
                     os.close(fd)
                 if args.new_data:
@@ -959,7 +1043,7 @@ def main():
                 mount = mount_esp(name)
                 if (mount / 'EFI').is_dir():
                     shutil.rmtree(mount / 'EFI')
-                install_esp(bundle, files, config, line, storage_args, mount, report)
+                install_esp(bundle, files, config, line, storage_args, mount, report, INTERNAL_FIRST if args.for_internal else '')
                 run('diskutil', 'unmountDisk', f'/dev/{name}', check=False, capture=True)
                 run('diskutil', 'eject', f'/dev/{name}', check=False, capture=True)
             say('')

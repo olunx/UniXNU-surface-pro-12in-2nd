@@ -107,6 +107,63 @@ static unsigned calls;
 static uint64_t last_done[INNER_REGIONS];
 static void progress(void *c, unsigned region, uint64_t done) { (void)c; ++calls; assert(done > last_done[region]); last_done[region] = done; }
 
+/* A source that changes under the copy. */
+#define LIVE 3000u
+static struct { uint8_t *bytes, *then, dirty[LIVE], present[LIVE]; unsigned held, holds, every, stop, writes, burst, refuse, skipped, fail_held, seed; } live;
+static void live_write(void)
+{
+    unsigned n, many = live.burst ? live.burst : 3;
+    for (n = 0; n < many; ++n) {
+        const unsigned b = live.burst ? n : (live.seed = live.seed * 1664525u + 1013904223u) >> 8 & 2047;
+        memset(live.bytes + b * INNER_BLOCK, (int)(live.writes * 7 + n), INNER_BLOCK);
+        live.dirty[b] = live.present[b] = 1;
+    }
+    ++live.writes;
+}
+static void live_start(void)
+{
+    if (!live.bytes) { live.bytes = malloc(LIVE * INNER_BLOCK); live.then = malloc(LIVE * INNER_BLOCK); }
+    live.held = live.holds = live.every = live.stop = live.writes = live.burst = live.refuse = live.skipped = 0;
+    live.seed = 5;
+    for (unsigned b = 0; b < LIVE; ++b) { memset(live.bytes + b * INNER_BLOCK, (int)b, INNER_BLOCK); live.dirty[b] = 0; live.present[b] = b < 1500 || b == 2999; }
+}
+static int live_read(void *c, uint64_t block, uint32_t count, uint8_t *out)
+{
+    (void)c;
+    assert(block + count <= LIVE);
+    if (!live.held && live.every && live.writes < live.stop) live_write();          /* just before: what is read may be new, and is marked changed all the same */
+    memcpy(out, live.bytes + block * INNER_BLOCK, count * INNER_BLOCK);
+    if (!live.held && live.every && live.writes < live.stop) live_write();          /* just after: the copy is old, and must be made again */
+    if (live.held && live.fail_held) { reads = 0; fail_read_at = 1; }
+    return 0;
+}
+static int live_run(const uint8_t *set, uint64_t from, uint64_t *block, uint32_t *count)
+{
+    while (from < LIVE && !set[from]) ++from;
+    if (from >= LIVE) return 0;
+    *block = from;
+    for (*count = 0; *count < INNER_PIECE && from < LIVE && set[from]; ++from) ++*count;
+    return 1;
+}
+static int live_next(void *c, uint64_t *block, uint32_t *count) { (void)c; const uint64_t from = *block; const int r = live_run(live.present, from, block, count); live.skipped += r && *block > from; return r; }
+static int live_changed(void *c, uint64_t *block, uint32_t *count)
+{
+    (void)c;
+    if (!live_run(live.dirty, 0, block, count)) return 0;
+    memset(live.dirty + *block, 0, *count);                 /* before it is read */
+    return 1;
+}
+static uint64_t live_left(void *c) { (void)c; uint64_t n = 0; for (unsigned b = 0; b < LIVE; ++b) n += live.dirty[b]; return n; }
+static int live_hold(void *c, int on)
+{
+    (void)c;
+    if (on && live.refuse) return 1;
+    assert(live.held == !on);
+    live.held = (unsigned)on;
+    if (on) { ++live.holds; memcpy(live.then, live.bytes, LIVE * INNER_BLOCK); }
+    return 0;
+}
+
 int main(void)
 {
     disk = malloc((size_t)DISK * INNER_BLOCK);
@@ -161,7 +218,7 @@ int main(void)
     assert(inner_layout(8192, room, &store) == INNER_OK);
     store.region[0].state = INNER_COMPLETE; store.region[0].used = 3999;
     inner_pack(&store, block);
-    assert(inner_unpack(block, 8192, &again) == INNER_OK && !memcmp(&again, &store, sizeof store));
+    { uint8_t twice[INNER_BLOCK]; assert(inner_unpack(block, 8192, &again) == INNER_OK); inner_pack(&again, twice); assert(!memcmp(block, twice, INNER_BLOCK)); }
     assert(inner_unpack(block, 8191, &again) == INNER_NO_STORE);                         /* the partition is not the size it was made for */
     block[40] ^= 1; assert(inner_unpack(block, 8192, &again) == INNER_NO_STORE); block[40] ^= 1;
     { struct inner_store bad = store; bad.region[2].blocks = 4000; inner_pack(&bad, block); assert(inner_unpack(block, 8192, &again) == INNER_NO_STORE); }  /* past the end */
@@ -227,7 +284,51 @@ int main(void)
       const uint64_t little[INNER_REGIONS] = {300, 300, 300};
       struct inner_source one[INNER_REGIONS] = {{&salt[2], 1, give}, {&salt[2], 1, give}, {&salt[2], 1, give}};
       assert(inner_install(&io, &wrong, one, little, scratch, 0, 0) != INNER_OK && outside == 1 && !memcmp(disk, before, (size_t)DISK * INNER_BLOCK)); }
+    /* How a store is divided: 8 GiB more for the system when there is room, the rest to the Data; too small says by how much. */
+    { const uint64_t need[INNER_REGIONS] = {5000001, 278528, 17000000}; uint64_t got[INNER_REGIONS], miss;
+      assert(inner_rooms(30000000, need, got, &miss) == INNER_OK && !miss && got[0] == 5000192 + 2097152 && got[1] == 278528 && got[2] >= 17000000 + 5000000 && got[2] % 256 == 0);
+      struct inner_store s; assert(inner_layout(30000000, got, &s) == INNER_OK && s.region[2].first + s.region[2].blocks <= 30000000);
+      assert(inner_rooms(22279424 + 256, need, got, &miss) == INNER_OK && got[0] >= 5000192 && got[2] >= 17000000 && inner_layout(22279424 + 256, got, &s) == INNER_OK);
+      assert(inner_rooms(22000000, need, got, &miss) == INNER_SMALL && miss > 278000 && miss < 281000); }
+
+    /* A Data store in use. It is written to while it is copied, by the test's own reads; a page that was never written is skipped. */
+    fresh(); assert(inner_find(&io, DISK, scratch, &place) == INNER_OK);
+    live_start();
+    { struct inner_source used[INNER_REGIONS] = {{&salt[0], 300, give}, {&salt[1], 10, give}, {&live, LIVE, live_read, live_next, live_changed, live_left, live_hold}};
+      const uint64_t space[INNER_REGIONS] = {300, 300, LIVE};
+      live.every = 1; live.stop = 60000;
+      assert(inner_install(&io, &place, used, space, scratch, 0, 0) == INNER_OK && untouched());
+      assert(inner_open(&io, &place, scratch, &store) == INNER_OK && store.region[2].state == INNER_COMPLETE && live.held == 0 && live.holds == 1 && live.writes > 100);
+      const uint8_t *copy = disk + (6144 + store.region[2].first) * INNER_BLOCK;
+      for (unsigned b = 0; b < LIVE; ++b) if (live.present[b]) assert(!memcmp(copy + b * INNER_BLOCK, live.then + b * INNER_BLOCK, INNER_BLOCK));      /* the instant it was held */
+      assert(live.skipped);
+      /* One that never comes to rest is given up, and not marked complete; so is one that cannot be held. */
+      fresh(); live_start(); live.every = 1; live.stop = ~0u; live.burst = 2500;
+      assert(inner_install(&io, &place, used, space, scratch, 0, 0) == INNER_BUSY && untouched() && inner_open(&io, &place, scratch, &store) == INNER_OK && store.region[2].state == INNER_WRITING);
+      fresh(); live_start(); live.refuse = 1;
+      assert(inner_install(&io, &place, used, space, scratch, 0, 0) == INNER_SOURCE && !live.held && inner_open(&io, &place, scratch, &store) == INNER_OK && store.region[2].state == INNER_WRITING);
+      /* The disk fails while the source is held: it is let go again. */
+      fresh(); live_start(); live.every = 1; live.stop = 100; live.fail_held = 1;
+      assert(inner_install(&io, &place, used, space, scratch, 0, 0) == INNER_IO && !live.held && live.holds == 1); live.fail_held = 0; }
+
+    /* The loader's volume: whole, or no volume at all. */
+    { struct inner_source image = {&salt[1], 300, give}; uint8_t *want = malloc(300 * INNER_BLOCK); give(&salt[1], 0, 300, want);
+      const uint32_t crc = inner_crc32(want, 300 * INNER_BLOCK, 0);
+      uint8_t *at = disk + (size_t)14336 * INNER_BLOCK, *was = before + (size_t)14336 * INNER_BLOCK;
+      const uint8_t none[INNER_BLOCK] = {0};
+      fresh(); allowed_first = 14336; allowed_end = 14848;
+      assert(inner_find(&io, DISK, scratch, &place) == INNER_OK && inner_loader(&io, &place, &image, crc, scratch) == INNER_OK && !memcmp(at, want, 300 * INNER_BLOCK));
+      assert(!outside && !memcmp(at + 300 * INNER_BLOCK, was + 300 * INNER_BLOCK, 212 * INNER_BLOCK) && !memcmp(disk, before, (size_t)14336 * INNER_BLOCK) &&
+             !memcmp(disk + (size_t)14848 * INNER_BLOCK, before + (size_t)14848 * INNER_BLOCK, (size_t)(DISK - 14848) * INNER_BLOCK));
+      assert(inner_loader(&io, &place, &image, crc ^ 1, scratch) == INNER_VERIFY && !memcmp(at, none, INNER_BLOCK));
+      source_fail = 200; assert(inner_loader(&io, &place, &image, crc, scratch) == INNER_SOURCE && !memcmp(at, none, INNER_BLOCK)); source_fail = 0;
+      fresh(); allowed_first = 14336; allowed_end = 14848; spoil_at = 14336 + 130;
+      assert(inner_loader(&io, &place, &image, crc, scratch) == INNER_VERIFY && !memcmp(at, none, INNER_BLOCK)); spoil_at = 0;
+      fresh(); image.blocks = 513; assert(inner_loader(&io, &place, &image, crc, scratch) == INNER_SMALL && !memcmp(disk, before, (size_t)DISK * INNER_BLOCK));
+      place.loader_blocks = 0; image.blocks = 1; assert(inner_loader(&io, &place, &image, crc, scratch) == INNER_SMALL);
+      free(want); }
+    free(live.bytes); free(live.then);
     free(scratch); free(disk); free(before);
-    puts("PASS: internal disk places: the table found and each wrong table refused, the store laid out, three sources copied and read back, a source, the disk and a block failing, and no block outside the store changed");
+    puts("PASS: internal disk places: the table found and each wrong table refused, the store laid out, three sources copied and read back, a source, the disk and a block failing, and no block outside the store changed; a source in use copied as it was at one instant; the loader's volume whole or not at all");
     return 0;
 }

@@ -178,11 +178,48 @@ int inner_open(const struct inner_io *io, const struct inner_place *place, uint8
     return inner_unpack(scratch, place->store_blocks, out);
 }
 
-/* The one way this file writes: blocks counted from the store's start, and never past its end. */
-static int put(const struct inner_io *io, const struct inner_place *place, uint64_t block, uint32_t count, const uint8_t *bytes)
+int inner_rooms(uint64_t store_blocks, const uint64_t need[INNER_REGIONS], uint64_t room[INNER_REGIONS], uint64_t *short_of)
 {
-    if (!count || count > INNER_PIECE || block >= place->store_blocks || count > place->store_blocks - block) return INNER_RANGE;
-    return io->write(io->ctx, place->store_first + block, count, bytes) ? INNER_IO : INNER_OK;
+    const uint64_t spare = 8ull * 1024 * kMiB;
+    uint64_t whole[INNER_REGIONS], sum = kMiB, rest;
+    unsigned n;
+    if (short_of) *short_of = 0;
+    for (n = 0; n < INNER_REGIONS; ++n) {
+        if (need[n] > 0xffffffffu) return INNER_SMALL;
+        whole[n] = (need[n] + kMiB - 1) / kMiB * kMiB;
+        sum += whole[n];
+    }
+    if (sum > store_blocks) {
+        if (short_of) *short_of = sum - store_blocks;
+        return INNER_SMALL;
+    }
+    rest = (store_blocks - sum) / kMiB * kMiB;
+    room[INNER_SYSTEM] = whole[INNER_SYSTEM] + (rest < spare ? rest : spare);
+    rest -= rest < spare ? rest : spare;
+    room[INNER_LOGS] = whole[INNER_LOGS];
+    room[INNER_DATA] = whole[INNER_DATA] + rest;
+    return INNER_OK;
+}
+
+/* The one way this file writes: blocks counted from the start of one of the two partitions, and never past its end. */
+struct span { uint64_t first, blocks; };
+static struct span store_of(const struct inner_place *place) { struct span s = {place->store_first, place->store_blocks}; return s; }
+static int put(const struct inner_io *io, struct span at, uint64_t block, uint32_t count, const uint8_t *bytes)
+{
+    if (!count || count > INNER_PIECE || block >= at.blocks || count > at.blocks - block) return INNER_RANGE;
+    return io->write(io->ctx, at.first + block, count, bytes) ? INNER_IO : INNER_OK;
+}
+/* One piece from a source to `to` blocks behind the partition's start, read back and compared. */
+static int carry(const struct inner_io *io, struct span at, uint64_t to, const struct inner_source *source, uint64_t block, uint32_t count, uint8_t *scratch)
+{
+    uint8_t *back = scratch + INNER_PIECE * INNER_BLOCK;
+    int r;
+    if (!count || count > INNER_PIECE || block >= source->blocks || count > source->blocks - block) return INNER_SOURCE;
+    if (source->read(source->ctx, block, count, scratch)) return INNER_SOURCE;
+    r = put(io, at, to + block, count, scratch);
+    if (r) return r;
+    if (io->read(io->ctx, at.first + to + block, count, back)) return INNER_IO;
+    return same(scratch, back, count * INNER_BLOCK) ? INNER_OK : INNER_VERIFY;
 }
 
 /* The first block written, on the flash, and read back. */
@@ -191,17 +228,33 @@ static int mark(const struct inner_io *io, const struct inner_place *place, cons
     uint8_t *back = scratch + INNER_BLOCK;
     int r;
     inner_pack(store, scratch);
-    r = put(io, place, 0, 1, scratch);
+    r = put(io, store_of(place), 0, 1, scratch);
     if (r) return r;
     if (io->flush(io->ctx) || io->read(io->ctx, place->store_first, 1, back)) return INNER_IO;
     return same(scratch, back, INNER_BLOCK) ? INNER_OK : INNER_VERIFY;
+}
+
+/* What changed in a source since it was copied, up to `most` blocks of it. */
+static int follow(const struct inner_io *io, struct span at, uint64_t to, const struct inner_source *source, uint64_t most, uint8_t *scratch, uint64_t *done)
+{
+    uint64_t block = 0, sum = 0;
+    uint32_t count = 0;
+    int r;
+    while (sum < most && source->changed(source->ctx, &block, &count)) {
+        r = carry(io, at, to, source, block, count, scratch);
+        if (r) return r;
+        sum += count;
+    }
+    *done += sum;
+    return INNER_OK;
 }
 
 int inner_install(const struct inner_io *io, const struct inner_place *place, const struct inner_source source[INNER_REGIONS], const uint64_t room[INNER_REGIONS],
                   uint8_t *scratch, void (*progress)(void *ctx, unsigned region, uint64_t done), void *progress_ctx)
 {
     struct inner_store store;
-    uint8_t *piece = scratch, *back = scratch + INNER_PIECE * INNER_BLOCK, *head = back;     /* the head's two blocks are used between pieces only */
+    const struct span at = store_of(place);
+    uint8_t *head = scratch + INNER_PIECE * INNER_BLOCK;    /* the head's two blocks are used between pieces only */
     unsigned n;
     int r;
     for (n = 0; n < INNER_REGIONS; ++n) if (source[n].blocks > room[n]) return INNER_SMALL;
@@ -213,24 +266,98 @@ int inner_install(const struct inner_io *io, const struct inner_place *place, co
     r = mark(io, place, &store, head);
     if (r) return r;
     for (n = 0; n < INNER_REGIONS; ++n) {
-        uint64_t done = 0;
-        while (done < source[n].blocks) {
-            const uint64_t left = source[n].blocks - done;
-            const uint32_t count = left < INNER_PIECE ? (uint32_t)left : INNER_PIECE;
-            if (source[n].read(source[n].ctx, done, count, piece)) return INNER_SOURCE;
-            r = put(io, place, store.region[n].first + done, count, piece);
+        const struct inner_source *from = &source[n];
+        const uint64_t to = store.region[n].first;
+        uint64_t block = 0, done = 0;
+        const int moving = from->changed && from->left && from->hold;
+        if (!from->blocks) continue;
+        for (;;) {
+            const uint64_t left = from->blocks - block;
+            uint32_t count = left < INNER_PIECE ? (uint32_t)left : INNER_PIECE;
+            if (from->next ? !from->next(from->ctx, &block, &count) : !left) break;
+            r = carry(io, at, to, from, block, count, scratch);
             if (r) return r;
-            if (io->read(io->ctx, place->store_first + store.region[n].first + done, count, back)) return INNER_IO;
-            if (!same(piece, back, count * INNER_BLOCK)) return INNER_VERIFY;
+            block += count;
             done += count;
             if (progress) progress(progress_ctx, n, done);
         }
-        if (!source[n].blocks) continue;
+        if (moving) {
+            unsigned round;
+            for (round = 0; round < 64; ++round) {
+                const uint64_t left = from->left(from->ctx);
+                if (left <= INNER_STILL) break;
+                r = follow(io, at, to, from, left, scratch, &done);
+                if (r) return r;
+                if (progress) progress(progress_ctx, n, done);
+            }
+            if (round == 64) return INNER_BUSY;
+            if (from->hold(from->ctx, 1)) return INNER_SOURCE;
+            r = follow(io, at, to, from, ~0ull, scratch, &done);
+            if (from->hold(from->ctx, 0) && !r) r = INNER_SOURCE;
+            if (r) return r;
+        }
         if (io->flush(io->ctx)) return INNER_IO;
-        store.region[n].used = source[n].blocks;
+        store.region[n].used = from->blocks;
         store.region[n].state = INNER_COMPLETE;
         r = mark(io, place, &store, head);
         if (r) return r;
     }
     return INNER_OK;
+}
+
+int inner_loader(const struct inner_io *io, const struct inner_place *place, const struct inner_source *image, uint32_t crc, uint8_t *scratch)
+{
+    const struct span at = {place->loader_first, place->loader_blocks};
+    uint64_t block;
+    uint32_t sum = 0, i;
+    int r;
+    if (!image->blocks || image->blocks > at.blocks) return INNER_SMALL;
+    for (i = 0; i < INNER_BLOCK; ++i) scratch[i] = 0;
+    r = put(io, at, 0, 1, scratch);
+    if (r) return r;
+    for (block = 1; block < image->blocks;) {
+        const uint64_t left = image->blocks - block;
+        const uint32_t count = left < INNER_PIECE ? (uint32_t)left : INNER_PIECE;
+        r = carry(io, at, 0, image, block, count, scratch);
+        if (r) return r;
+        block += count;
+    }
+    if (io->flush(io->ctx)) return INNER_IO;
+    r = carry(io, at, 0, image, 0, 1, scratch);
+    if (r) return r;
+    if (io->flush(io->ctx)) return INNER_IO;
+    for (block = 0; block < image->blocks;) {
+        const uint64_t left = image->blocks - block;
+        const uint32_t count = left < INNER_PIECE ? (uint32_t)left : INNER_PIECE;
+        if (io->read(io->ctx, at.first + block, count, scratch)) return INNER_IO;
+        sum = inner_crc32(scratch, count * INNER_BLOCK, sum);
+        block += count;
+    }
+    if (sum == crc) return INNER_OK;
+    /* The image itself was not what its maker wrote: leave no volume behind. */
+    for (i = 0; i < INNER_BLOCK; ++i) scratch[i] = 0;
+    r = put(io, at, 0, 1, scratch);
+    if (r) return r;
+    return io->flush(io->ctx) ? INNER_IO : INNER_VERIFY;
+}
+
+void inner_once_pack(uint64_t number, uint32_t windows, uint8_t block[INNER_BLOCK])
+{
+    static const uint8_t mark_[8] = {'S', 'U', 'R', 'F', 'O', 'N', 'C', 'E'};
+    uint32_t i;
+    for (i = 0; i < INNER_BLOCK; ++i) block[i] = 0;
+    for (i = 0; i < 8; ++i) block[i] = mark_[i];
+    put32(block + 8, 1);
+    put32(block + 12, windows);
+    put64(block + 16, number);
+    put32(block + 28, inner_crc32(block, 28, 0));
+}
+
+int inner_image(const uint8_t block[INNER_BLOCK], uint32_t *blocks, uint32_t *crc)
+{
+    static const uint8_t mark_[8] = {'S', 'U', 'R', 'F', 'L', 'D', 'R', '1'};
+    if (!same(block, mark_, 8) || get32(block + 8) != 1 || inner_crc32(block, 28, 0) != get32(block + 28)) return INNER_NO_STORE;
+    *blocks = get32(block + 12);
+    *crc = get32(block + 16);
+    return *blocks && *blocks <= (uint32_t)((INNER_IMAGE_AT >> 12) - 1) ? INNER_OK : INNER_NO_STORE;       /* partition 4 is 4 GiB */
 }

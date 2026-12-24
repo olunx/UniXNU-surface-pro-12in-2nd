@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* cc -Ipatches/loader tests/boot-option.c */
-/* BootOption.h: which firmware boot option starts Windows. The first option is the bytes an EDK II firmware stored for one. */
-#include "BootOption.h"
+/* cc -Ipatches/loader -Ipackage/yoga-usb tests/boot-option.c package/yoga-usb/surface_inner.c */
+/* BootOption.h: which firmware boot option starts Windows. The first option is the bytes an EDK II firmware stored for one.
+ * Notes.h: the note "Windows, once" and the store as the kernel writes them (surface_inner.c), and the boot order with one option put in front or taken out. */
+#include "Notes.h"
+#include "surface_inner.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,6 +37,29 @@ int main(void)
     begin(1, "x"); hd(); file("\\EFI\\Microsoft\\Boot\\bootmgfw", 1); end("x"); assert(!SurfaceOptionStarts(o, n, NAME));
     begin(1, "USB"); hd(); end("USB"); assert(!SurfaceOptionStarts(o, n, NAME));
     begin(1, "x"); o[n++] = 4; o[n++] = 4; u16(2); end("x"); assert(!SurfaceOptionStarts(o, n, NAME));              /* a node shorter than its head */
-    puts("PASS: boot options: a firmware's own bytes, cut short at every byte, inactive, other case, in two pieces, other files, malformed");
+    begin(1, "macOS (UniXNU)"); hd(); end("macOS (UniXNU)");
+    assert(SurfaceOptionNamed(o, n, "macOS (UniXNU)") && !SurfaceOptionNamed(o, n, "macOS") && !SurfaceOptionNamed(o, n, "macOS (UniXNU) 2") && !SurfaceOptionNamed(o, 9, "macOS (UniXNU)"));
+
+    { static unsigned char b[INNER_BLOCK];
+      const uint64_t whole = 30000000, need[INNER_REGIONS] = {5000000, 278528, 17000000};
+      uint64_t room[INNER_REGIONS];
+      struct inner_store s;
+      inner_once_pack(1798000000123456ull, 1, b); assert(SurfaceOnceNumber(b) == 1798000000123456ull);
+      for (unsigned k = 0; k < 32; ++k) { b[k] ^= 1; assert(!SurfaceOnceNumber(b)); b[k] ^= 1; }
+      inner_once_pack(5, 0, b); assert(!SurfaceOnceNumber(b));                              /* taken back */
+      memset(b, 0, sizeof b); assert(!SurfaceOnceNumber(b) && SurfaceLogsAt(b, whole * 4096) == ~0ull);
+      assert(!inner_rooms(whole, need, room, 0) && !inner_layout(whole, room, &s));
+      inner_pack(&s, b); assert(SurfaceLogsAt(b, whole * 4096) == ~0ull);                   /* not complete yet */
+      s.region[INNER_LOGS].state = INNER_COMPLETE; inner_pack(&s, b);
+      assert(SurfaceLogsAt(b, whole * 4096) == s.region[INNER_LOGS].first * 4096 && SURFACE_ONCE_AT == INNER_ONCE_AT);
+      assert(SurfaceLogsAt(b, 5000000ull * 4096) == ~0ull);                                 /* the partition ends before them */
+      b[70] ^= 1; assert(SurfaceLogsAt(b, whole * 4096) == ~0ull);
+      memcpy(b, "YOGALOG1", 8); assert(!SurfaceLogsAt(b, 4ull << 30) && SurfaceLogsAt(b, 8u << 20) == ~0ull); }     /* partition 4, and partition 3 */
+
+    { const unsigned short order[4] = {7, 2, 9, 2}; unsigned short out[5];
+      assert(SurfaceOrder(order, 4, 5, 1, out) == 5 && out[0] == 5 && out[1] == 7 && out[4] == 2);
+      assert(SurfaceOrder(order, 4, 2, 1, out) == 3 && out[0] == 2 && out[1] == 7 && out[2] == 9);
+      assert(SurfaceOrder(order, 4, 9, 0, out) == 3 && out[0] == 7 && out[2] == 2 && SurfaceOrder(order, 4, 1, 0, out) == 4 && SurfaceOrder(order, 0, 3, 1, out) == 1); }
+    puts("PASS: boot options: a firmware's own bytes, cut short at every byte, inactive, other case, in two pieces, other files, malformed; the note and the store as the kernel writes them; the boot order");
     return 0;
 }

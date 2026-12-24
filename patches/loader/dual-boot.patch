@@ -1,28 +1,36 @@
-The loader's quiet start ([boot] quiet) and its "windows" action. SPDX-License-Identifier: BSD-2-Clause-Patent
+The loader's quiet start ([boot] quiet), its actions "windows", "internal-first" and "internal-remove", and the note macOS leaves for a start of Windows. SPDX-License-Identifier: BSD-2-Clause-Patent
 
 --- a/package/UniXNUPkg/Library/UniXNULib/Boot.c
 +++ b/package/UniXNUPkg/Library/UniXNULib/Boot.c
-@@ -25,6 +25,8 @@
+@@ -25,6 +25,12 @@
        UniXNULog ("action: shutdown");
        gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
        break;
 +    case UniXNUActionWindows:
 +      return UniXNURestartToWindows ();
++    case UniXNUActionInternalFirst:
++      return UniXNUInternalFirst (TRUE);
++    case UniXNUActionInternalRemove:
++      return UniXNUInternalFirst (FALSE);
      case UniXNUActionExit:
        UniXNULog ("action: exit");
        return EFI_SUCCESS;
 --- a/package/UniXNUPkg/Library/UniXNULib/Config.c
 +++ b/package/UniXNUPkg/Library/UniXNULib/Config.c
-@@ -1150,6 +1150,8 @@
+@@ -1150,6 +1150,12 @@
        Entry->Action = UniXNUActionExit;
      } else if (AsciiStrCmp (Action, "tools") == 0) {
        Entry->Action = UniXNUActionTools;
 +    } else if (AsciiStrCmp (Action, "windows") == 0) {
 +      Entry->Action = UniXNUActionWindows;
++    } else if (AsciiStrCmp (Action, "internal-first") == 0) {
++      Entry->Action = UniXNUActionInternalFirst;
++    } else if (AsciiStrCmp (Action, "internal-remove") == 0) {
++      Entry->Action = UniXNUActionInternalRemove;
      } else {
        ConfigError (Config, "%a: unknown action '%a'", Origin, Action);
      }
-@@ -1390,6 +1392,7 @@
+@@ -1390,6 +1396,7 @@
    Config->RotateSeconds   = (UINTN)MAX (0, TomlGetInteger (Boot, "rotate", 0));
    Config->FallbackTimeout = (UINTN)MAX (1, TomlGetInteger (Boot, "fallback_timeout", 10));
    Config->ConnectAll      = TomlGetBoolean (Boot, "connect_all", TRUE);
@@ -32,17 +40,19 @@ The loader's quiet start ([boot] quiet) and its "windows" action. SPDX-License-I
    Config->Title   = UniXNUAsciiToUnicode (TomlGetString (Ui, "title", "UniXNU"));
 --- a/package/UniXNUPkg/Library/UniXNULib/Internal.h
 +++ b/package/UniXNUPkg/Library/UniXNULib/Internal.h
-@@ -203,7 +203,8 @@
+@@ -203,7 +203,10 @@
    UniXNUActionReset,
    UniXNUActionShutdown,
    UniXNUActionExit,
 -  UniXNUActionTools
 +  UniXNUActionTools,
-+  UniXNUActionWindows
++  UniXNUActionWindows,
++  UniXNUActionInternalFirst,
++  UniXNUActionInternalRemove
  } UNIXNU_ACTION;
  
  typedef struct {
-@@ -267,6 +268,7 @@
+@@ -267,6 +270,7 @@
    UINTN          RotateSeconds;    ///< Idle highlight rotation step, 0 = off.
    UINTN          FallbackTimeout;  ///< Used when Timeout < 0 and no input exists.
    BOOLEAN        ConnectAll;       ///< ConnectController all handles after drivers.
@@ -50,7 +60,7 @@ The loader's quiet start ([boot] quiet) and its "windows" action. SPDX-License-I
    //
    // [ui]
    //
-@@ -305,6 +307,14 @@
+@@ -305,6 +309,30 @@
  } UNIXNU_CONFIG;
  
  /**
@@ -59,6 +69,22 @@ The loader's quiet start ([boot] quiet) and its "windows" action. SPDX-License-I
 +EFI_STATUS
 +UniXNURestartToWindows (
 +  VOID
++  );
++
++/**
++  Follow the note "the next start goes to Windows" on the disk this loader came from, once. Returns when there is none.
++**/
++VOID
++UniXNUFollowOnce (
++  IN EFI_HANDLE  ImageHandle
++  );
++
++/**
++  Give the firmware a boot option for this port's loader on the internal disk, at the front of its order, or take it out again.
++**/
++EFI_STATUS
++UniXNUInternalFirst (
++  IN BOOLEAN  First
 +  );
 +
 +/**
@@ -96,7 +122,15 @@ The loader's quiet start ([boot] quiet) and its "windows" action. SPDX-License-I
  EFI_STATUS
  EFIAPI
  UniXNURun (
-@@ -106,6 +128,24 @@
+@@ -83,6 +105,7 @@
+   // SimpleFileSystem and payload discovery reports that no payload exists.
+   //
+   UniXNUConnectAll ();
++  UniXNUFollowOnce (ImageHandle);
+ 
+   UniXNUConfigLoad (ImageHandle, &Config);
+   UniXNULog (
+@@ -106,6 +129,24 @@
    UniXNUInjectDrivers (ImageHandle, &Config, &Stats);
    UniXNUInjectAcpi (&Config, &Stats);
  
@@ -121,7 +155,7 @@ The loader's quiet start ([boot] quiet) and its "windows" action. SPDX-License-I
    UniXNUUiInit (&Config, &Ui);
  
    UnicodeSPrint (
-@@ -118,7 +158,6 @@
+@@ -118,7 +159,6 @@
      (UINT32)Stats.AcpiInstalled
      );
  
@@ -139,15 +173,18 @@ The loader's quiet start ([boot] quiet) and its "windows" action. SPDX-License-I
    Config.c
    Font.c
    FontOcLike.c
-@@ -29,6 +30,7 @@
+@@ -29,6 +30,10 @@
    Ui.c
    UiOcLike.c
    Volume.c
 +  Windows.c
++  Notes.h
++  Once.c
++  First.c
  
  [Packages]
    MdePkg/MdePkg.dec
-@@ -49,6 +51,7 @@
+@@ -49,6 +54,7 @@
  
  [Guids]
    gEfiFileInfoGuid                ## CONSUMES

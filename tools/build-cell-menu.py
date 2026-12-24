@@ -69,7 +69,12 @@ try:
     # mistake there costs that part of the menu and nothing else.
     # Round 80 adds the networks (operators.swift, also written without a Mac): first with both parts, then with the sizes alone,
     # then the tool by itself; each step that fails costs its own part of the menu and nothing else.
-    steps = [(['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS'], ['main.swift', 'sizes.swift', 'operators.swift'], 'with the screen sizes and the choice of network',
+    # Branch optim adds "restart to Windows" (windows.swift, written without a Mac too) in front of them, in the same way.
+    steps = [(['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS', '-D', 'WINDOWS'], ['main.swift', 'sizes.swift', 'operators.swift', 'windows.swift'],
+              'with the screen sizes, the choice of network and the restart to Windows',
+              'WARNING: "restart to Windows" in the menu bar tool did NOT compile (the compiler\'s words are above). The tool is\n'
+              '         built without it; the switch is there in Terminal (sysctl kern.surface_windows=1, then restart). Tell Claude.'),
+             (['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS'], ['main.swift', 'sizes.swift', 'operators.swift'], 'with the screen sizes and the choice of network',
               'WARNING: the choice of network in the menu bar tool did NOT compile (the compiler\'s words are above). The tool is\n'
               '         built without it; everything else in the menu is as before. Tell Claude.'),
              (['-D', 'DISPLAY_SIZES'], ['main.swift', 'sizes.swift'], 'with the screen sizes',

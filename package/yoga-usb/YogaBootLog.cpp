@@ -200,6 +200,7 @@ void worker(void *, wait_result_t)
 
 bool yogaUsbLogsArgument(uint64_t *first, unsigned *count, uint8_t identity[4])
 {
+    if (yogaUsbInnerLogs(first, count, identity)) return true;
     char text[48] = {};
     if (!PE_parse_boot_arg_str("surface-logs", text, sizeof(text))) return false;
     uint64_t value[2] = {};

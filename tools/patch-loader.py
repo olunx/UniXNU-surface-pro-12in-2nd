@@ -4,7 +4,7 @@
 
     tools/patch-loader.py <framework checkout>
 
-patches/loader/dual-boot.patch changes files of the framework's package/; Windows.c and BootOption.h are added beside them. The
+patches/loader/dual-boot.patch changes files of the framework's package/; the files of ADDED go beside them. The
 package/ directory of the checkout is first put back as its pinned revision has it, so that a second build does not patch a patched tree.
 """
 import shutil
@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ADDED = ('Windows.c', 'BootOption.h')
+ADDED = ('Windows.c', 'BootOption.h', 'Notes.h', 'Once.c', 'First.c')
 here = Path(__file__).resolve().parent.parent / 'patches/loader'
 framework = Path(sys.argv[1]).resolve()
 library = framework / 'package/UniXNUPkg/Library/UniXNULib'
@@ -30,4 +30,4 @@ for name in ADDED:
 git('apply', '--whitespace=nowarn', str(here / 'dual-boot.patch'))
 for name in ADDED:
     shutil.copyfile(here / name, library / name)
-print('The loader has the quiet start and the Windows entry')
+print('The loader has the quiet start, the Windows entry and the note from macOS')

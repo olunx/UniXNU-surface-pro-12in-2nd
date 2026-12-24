@@ -5,7 +5,7 @@
  * partitions there, giving them this port's own type identifiers; this port never writes the partition table, and never a block that
  * is not inside a partition of one of these two types:
  *
- *     loader  2e664a42-ac93-490c-a5e1-489ed22f3903   a FAT volume with the loader, kernel and boot menu (not written by this file)
+ *     loader  2e664a42-ac93-490c-a5e1-489ed22f3903   a FAT volume with the loader, kernel and boot menu (inner_loader)
  *     store   c7b3a71e-1d7d-4ee0-b6dc-84ebfc3e1563   one block that says what lies where, then the system images, the logs and the Data
  *
  * inner_find reads the partition table and gives the two places, or refuses: a table that does not check out (signature, both
@@ -15,7 +15,8 @@
  *
  * The store's first block (inner_store) names three regions and how far each one is: empty, being written, complete. inner_install
  * lays them out, copies each from a source and reads every piece back; a region is marked complete only after all of it compared
- * equal and reached the flash. Every write of this file goes through one function that checks it against the store's place, and the
+ * equal and reached the flash. The Data may be in use while it is copied: what changes meanwhile is copied again, and only the last
+ * few blocks with the source held still, so the copy is the source at one instant, as after a power cut. Every write of this file goes through one function that checks it against its partition's place, and the
  * driver below checks the same run once more (surface_ufs.h, ufs_allow).
  *
  * Blocks are 4096 bytes, the internal disk's. Hardware independent: tests/surface-inner.c runs it on a disk in memory. */
@@ -44,6 +45,7 @@ enum {
     INNER_NO_STORE = -9,        /* the store's first block is not ours, or damaged */
     INNER_VERIFY = -10,         /* what was read back is not what was written */
     INNER_SOURCE = -11,         /* the source did not give its blocks */
+    INNER_BUSY = -13,           /* the source changes faster than it can be copied */
     INNER_RANGE = -12,          /* a write outside the store was asked of this file: a fault of its caller, nothing was written */
 };
 
@@ -77,12 +79,38 @@ struct inner_source {
     uint64_t blocks;                                        /* how much there is to copy */
     /* block: from the source's own start. count <= INNER_PIECE. 0 when done. */
     int (*read)(void *ctx, uint64_t block, uint32_t count, uint8_t *out);
+    /* The rest may be null. next: the first run at or after *block that is to be copied, *count <= INNER_PIECE; 0 when there is none left. */
+    int (*next)(void *ctx, uint64_t *block, uint32_t *count);
+    /* For a source in use. changed takes one run out of what was written since it was last asked, 0 when there is none; left: how many blocks
+     * such runs still hold. hold(1): nothing changes from now on until hold(0), and read goes on working; 0 when it is held. */
+    int (*changed)(void *ctx, uint64_t *block, uint32_t *count);
+    uint64_t (*left)(void *ctx);
+    int (*hold)(void *ctx, int on);
 };
+#define INNER_STILL 2048u                                   /* 8 MiB: few enough to copy while the source is held */
+/* How the store is divided: the system's need and 8 GiB more for a later, larger one (what is left over if there is less), the logs' need, and
+ * the rest for the Data, which must hold its need. INNER_SMALL if it does not fit; short_of, if not null, then has the blocks missing. */
+int inner_rooms(uint64_t store_blocks, const uint64_t need[INNER_REGIONS], uint64_t room[INNER_REGIONS], uint64_t *short_of);
 /* Makes the store anew for these three sources and copies them. scratch: 2 * INNER_PIECE + 1 blocks. progress may be null; it is
  * called after every piece with the region and the blocks of it done. A source with no blocks leaves its region empty.
  * On any failure the region at hand stays marked "being written" and the function returns at once. */
 int inner_install(const struct inner_io *io, const struct inner_place *place, const struct inner_source source[INNER_REGIONS], const uint64_t room[INNER_REGIONS],
                   uint8_t *scratch, void (*progress)(void *ctx, unsigned region, uint64_t done), void *progress_ctx);
+
+/* The loader's FAT volume, an image, into the loader's partition: its first block last, so that a copy that did not finish is no volume. crc: the
+ * image's checksum, compared over what was read back. scratch as above. */
+int inner_loader(const struct inner_io *io, const struct inner_place *place, const struct inner_source *image, uint32_t crc, uint8_t *scratch);
+
+/* "The next start goes to Windows": one block in the logs' region, INNER_ONCE_AT bytes behind its start (on the USB system disk: of partition 4),
+ * where nothing else lies (logs below 257 MiB, the build's note at 1020 MiB). The loader reads it and never writes it: a number says which
+ * request it is, and the loader keeps the last one it followed in a firmware variable of its own (patches/loader/Once.c). */
+#define INNER_ONCE_AT (1016ull << 20)
+void inner_once_pack(uint64_t number, uint32_t windows, uint8_t block[INNER_BLOCK]);
+
+/* The loader's FAT volume as tools/make-surface-usb-disk.py --for-internal leaves it on the USB system disk, INNER_IMAGE_AT bytes behind the start of its
+ * partition 4: one block that says how many blocks follow and their checksum, then those. INNER_NO_STORE if the block says nothing of the kind. */
+#define INNER_IMAGE_AT (2ull << 30)
+int inner_image(const uint8_t block[INNER_BLOCK], uint32_t *blocks, uint32_t *crc);
 
 uint32_t inner_crc32(const uint8_t *bytes, uint32_t length, uint32_t seed);
 

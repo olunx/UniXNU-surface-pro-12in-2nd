@@ -2,6 +2,7 @@
 #include "YogaUsbTransport.h"
 #include "usb_msc.h"
 #include "YogaReadCache.h"
+#include "SurfaceInner.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -65,6 +66,20 @@ constexpr IOByteCount kArenaBytes = 1024 * 1024;
 constexpr uint32_t kSectorsPerBlock = 4096 / YOGA_USB_SECTOR_BYTES;
 
 yoga_usb_msc storage;
+// The system disk, addressed in 512-byte sectors in either case: the USB disk, or in a start with surface-inner=1 the internal one, whose blocks
+// are 4096 bytes. Everything asked of it below is whole 4096-byte blocks. Writing to the internal one is the gate's matter (SurfaceInner.h).
+struct SystemDisk {
+    ufs *inner;
+    uint32_t sectors;
+    uint8_t *buffer;                                        // YOGA_USB_READ_BYTES
+    static constexpr uint32_t k = 4096 / YOGA_USB_SECTOR_BYTES;
+    int read(uint32_t lba, uint32_t n) { return inner ? (lba % k || n % k ? -1 : ufs_read(inner, 0, lba / k, static_cast<uint16_t>(n / k), 4096)) : yoga_usb_msc_read(&storage, lba, n); }
+    int write(uint32_t lba, uint32_t n) { return inner ? (lba % k || n % k ? -1 : ufs_write(inner, 0, lba / k, static_cast<uint16_t>(n / k), 4096)) : yoga_usb_msc_write(&storage, lba, n); }
+    int sync() { return inner ? ufs_flush(inner) : yoga_usb_msc_sync(&storage); }
+    void clear() { if (!inner) yoga_usb_msc_clear(&storage); }
+} disk;
+inner_place innerPlace;
+inner_store innerStore;
 IOBufferMemoryDescriptor *arena;
 IOMemoryMap *registers;
 IOLock *ioLock;
@@ -154,11 +169,74 @@ static void surfacePlugLine(uint32_t left)
 // Round 71: before that, each way round is tried for four seconds with the cable left alone.
 static void surfaceLeaveLine(uint32_t left) { printf("Surface USB3: TRYING THE FAST LANES. LEAVE THE CABLE IN. %u s\n", left); }
 
+// The start from the internal disk (surface-inner=1): the store of this port's own partition there (surface_inner.h) in the place of the USB disk's
+// partitions 2, 4 and 5. Only a store whose system was copied whole is started from. Writing is opened for the logs' and the Data's
+// regions alone, and not at all in a build whose gate is shut: such a build does not start from here.
+static bool innerStart(const char **reason)
+{
+    uint32_t blocks = 0;
+    ufs *u = surface_ufs_open(&blocks);
+    if (!u) { *reason = "Surface internal disk: the controller is not as the firmware leaves it"; return false; }
+    uint8_t *scratch = static_cast<uint8_t *>(IOMalloc(5 * INNER_BLOCK));
+    const inner_io io = surface_inner_io(u);
+    int r = !scratch ? INNER_IO : inner_find(&io, blocks, scratch, &innerPlace);
+    if (!r) r = inner_open(&io, &innerPlace, scratch, &innerStore);
+    if (scratch) IOFree(scratch, 5 * INNER_BLOCK);
+    const inner_region *part = innerStore.region;
+    printf("Surface internal disk: %u blocks, store %d, system %u, logs %u, data %u (2: complete)\n", blocks, r, part[0].state, part[1].state, part[2].state);
+    if (r || part[INNER_SYSTEM].state != INNER_COMPLETE || part[INNER_LOGS].state != INNER_COMPLETE || part[INNER_DATA].state != INNER_COMPLETE) {
+        *reason = "Surface internal disk: no complete system on it";
+        surface_ufs_close(u);
+        return false;
+    }
+    if (!surface_inner_gate(u, &innerPlace, &innerStore, SURFACE_GATE_RUNNING)) {
+        *reason = "Surface internal disk: writing is shut in this build";
+        surface_ufs_close(u);
+        return false;
+    }
+    ioLock = IOLockAlloc();
+    if (!ioLock) { *reason = "Surface internal disk: no memory"; surface_ufs_close(u); return false; }
+    disk.inner = u;
+    disk.buffer = u->memory + UFS_DATA_AT;
+    disk.sectors = blocks > UINT32_MAX / kSectorsPerBlock ? UINT32_MAX / kSectorsPerBlock * kSectorsPerBlock : blocks * kSectorsPerBlock;
+    firstSector = (innerPlace.store_first + part[INNER_SYSTEM].first) * kSectorsPerBlock;
+    endSector = firstSector + part[INNER_SYSTEM].used * kSectorsPerBlock;
+    if ((innerPlace.store_first + innerPlace.store_blocks) * kSectorsPerBlock > disk.sectors) { *reason = "Surface internal disk: the store lies too far out"; return false; }
+    readCache.data = static_cast<uint8_t *>(IOMalloc(4096 * YogaReadCache::slots));
+    storageReady = true;
+    printf("Surface internal disk: ready, root [%llu, %llu)\n", (unsigned long long)firstSector, (unsigned long long)endSector);
+    yoga_bootlog_start();
+    surfacePowerInstall();
+    yoga_cdc_start();
+    return true;
+}
+
+// surface-inner=1: what surface-logs= says of a USB disk. The disk's identity is the one in the first region's header.
+bool yogaUsbInnerLogs(uint64_t *first, unsigned *count, uint8_t identity[4])
+{
+    if (!disk.inner) return false;
+    *first = (innerPlace.store_first + innerStore.region[INNER_LOGS].first) * kSectorsPerBlock;
+    *count = 64;                                            // LOG_BOOTS in tools/make-surface-usb-disk.py
+    IOLockLock(ioLock);
+    bool ok = claimNormalBus();
+    if (ok) {
+        ok = !disk.read(static_cast<uint32_t>(*first), kSectorsPerBlock) && !memcmp(disk.buffer, "YOGALOG1", 8);
+        if (ok) memcpy(identity, disk.buffer + 8, 4);
+        releaseBus();
+    }
+    IOLockUnlock(ioLock);
+    return ok;
+}
+
 bool yogaUsbStart(const char **reason)
 {
     if (storageReady) return true;
     uint64_t sectors = 0;
-    if (!PE_parse_boot_argn("yoga-usb-root-lba", &firstSector, sizeof(firstSector)) ||
+    unsigned fromInner = 0;
+    PE_parse_boot_argn("surface-inner", &fromInner, sizeof(fromInner));
+    if (fromInner == 1) {
+        // Where things lie is read from the disk itself, never taken from the boot arguments.
+    } else if (!PE_parse_boot_argn("yoga-usb-root-lba", &firstSector, sizeof(firstSector)) ||
         !PE_parse_boot_argn("yoga-usb-root-sectors", &sectors, sizeof(sectors)) ||
         !firstSector || !sectors || (firstSector | sectors) % kSectorsPerBlock ||
         firstSector > UINT32_MAX || sectors > UINT32_MAX - firstSector) {
@@ -211,7 +289,7 @@ bool yogaUsbStart(const char **reason)
             printf("Surface USB: controller %u usbcmd=0x%x usbsts=0x%x portsc=0x%x 0x%x 0x%x 0x%x\n", index, command, state,
                    portStatus[0], portStatus[1], portStatus[2], portStatus[3]);
         if (ok) usableControllers |= 1u << index;
-        const bool candidate = !registers && (only >= kXhciCount || index == only);
+        const bool candidate = fromInner != 1 && !registers && (only >= kXhciCount || index == only);
         if (!candidate) {
             map->release();
         } else if (ok && connected) {
@@ -224,6 +302,7 @@ bool yogaUsbStart(const char **reason)
             map->release();
         }
     }
+    if (fromInner == 1) return innerStart(reason);          // both ports are free for other things
     if (registers && readable) readable->release();
     if (!registers) {
         registers = readable;
@@ -313,6 +392,8 @@ bool yogaUsbStart(const char **reason)
         *reason = "Yoga USB root extent exceeds the attached disk";
         return false;
     }
+    disk.sectors = storage.sectors;
+    disk.buffer = storage.buffer;
     readCache.data = static_cast<uint8_t *>(IOMalloc(4096 * YogaReadCache::slots));
     printf("Yoga USB: port speed ID=%u cache KiB=%u burst_out=%u burst_in=%u\n", storage.device.speed,
            readCache.data ? 4u * YogaReadCache::slots : 0u, storage.burst[0], storage.burst[1]);
@@ -326,7 +407,8 @@ bool yogaUsbStart(const char **reason)
 }
 
 // The port the system disk is on (0 or 1), or 2 while that is not known. SurfaceDp.cpp leaves that port's PHY alone.
-extern "C" unsigned surface_usb_disk_controller(void) { return storageReady ? diskController : kXhciCount; }
+// In a start from the internal disk it is on neither, which reads 3.
+extern "C" unsigned surface_usb_disk_controller(void) { return !storageReady ? kXhciCount : disk.inner ? kXhciCount + 1 : diskController; }
 
 // The controller SurfaceUsbInput.cpp may take: not the disk's, and seen powered and clocked when the disk's was chosen.
 extern "C" bool surface_usb_input_controller(unsigned *index, uint64_t *physical)
@@ -368,11 +450,11 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
         return kIOReturnBusy;
     }
     auto fetch = [](uint64_t at, uint32_t n) {
-        return yoga_usb_msc_read(&storage, static_cast<uint32_t>(at * kSectorsPerBlock),
+        return disk.read(static_cast<uint32_t>(at * kSectorsPerBlock),
                                  n * kSectorsPerBlock) == 0;
     };
     const uint32_t done = readCache.read(lba, blocks, endSector / kSectorsPerBlock,
-                                         static_cast<uint8_t *>(buffer), storage.buffer, fetch);
+                                         static_cast<uint8_t *>(buffer), disk.buffer, fetch);
     const IOReturn result = done == blocks ? kIOReturnSuccess : kIOReturnIOError;
     __atomic_fetch_add(&readCount, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&readBytes, done * 4096ULL, __ATOMIC_RELAXED);
@@ -387,12 +469,12 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
 bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t *identity, unsigned known)
 {
     const uint64_t sectors = static_cast<uint64_t>(blocks) * kSectorsPerBlock;
-    if (!storageReady || !lba || (lba % kSectorsPerBlock) || lba >= storage.sectors ||
-        sectors > storage.sectors - lba || (lba < endSector && firstSector < lba + sectors)) return false;
-    if (yoga_usb_msc_read(&storage, static_cast<uint32_t>(lba), kSectorsPerBlock)) return false;
+    if (!storageReady || !lba || (lba % kSectorsPerBlock) || lba >= disk.sectors ||
+        sectors > disk.sectors - lba || (lba < endSector && firstSector < lba + sectors)) return false;
+    if (disk.read(static_cast<uint32_t>(lba), kSectorsPerBlock)) return false;
 
     uint8_t header[28];
-    const volatile uint8_t *dma = storage.buffer;
+    const volatile uint8_t *dma = disk.buffer;
     for (unsigned i = 0; i < sizeof(header); ++i) header[i] = dma[i];
     if (memcmp(header, "YOGALOG1", 8) || memcmp(header + 8, identity, known)) return false;
     uint32_t declaredBlocks;
@@ -433,9 +515,9 @@ void yogaUsbLogUnlock(bool panic)
 bool yogaUsbLogRead(uint32_t block, uint8_t *bytes, uint32_t count)
 {
     if (!count || block >= logBlocks || count > logBlocks - block || count > YOGA_USB_READ_BYTES / 4096 ||
-        yoga_usb_msc_read(&storage, static_cast<uint32_t>(logSector + block * kSectorsPerBlock),
+        disk.read(static_cast<uint32_t>(logSector + block * kSectorsPerBlock),
                           count * kSectorsPerBlock)) return false;
-    memcpy(bytes, storage.buffer, count * 4096);
+    memcpy(bytes, disk.buffer, count * 4096);
     return true;
 }
 
@@ -443,21 +525,21 @@ bool yogaUsbLogWrite(uint32_t block, const uint8_t *bytes, uint32_t count)
 {
     if (!block || !count || block >= logBlocks || count > logBlocks - block ||
         count > YOGA_USB_READ_BYTES / 4096) return false;
-    memcpy(storage.buffer, bytes, count * 4096);
-    return yoga_usb_msc_write(&storage, static_cast<uint32_t>(logSector + block * kSectorsPerBlock),
+    memcpy(disk.buffer, bytes, count * 4096);
+    return disk.write(static_cast<uint32_t>(logSector + block * kSectorsPerBlock),
                               count * kSectorsPerBlock) == 0;
 }
 
 bool yogaUsbLogSync()
 {
-    return yoga_usb_msc_sync(&storage) == 0;
+    return disk.sync() == 0;
 }
 
 void yogaUsbBeforePowerOff()
 {
     if (!storageReady || !IOLockTryLock(ioLock)) return;
     if (claimBus()) {
-        yoga_usb_msc_sync(&storage);
+        disk.sync();
         releaseBus();
     }
     IOLockUnlock(ioLock);
@@ -478,7 +560,7 @@ bool yogaJournalOpen(bool &enabled)
     if (!arg && !key) return true;
     constexpr uint64_t sectors = journalBlocks * kSectorsPerBlock;
     if (!storageReady || !logBlocks || !arg || !key || !lba || lba % kSectorsPerBlock ||
-        id[32] || lba > UINT32_MAX - (sectors - 1) || lba >= storage.sectors || sectors > storage.sectors - lba ||
+        id[32] || lba > UINT32_MAX - (sectors - 1) || lba >= disk.sectors || sectors > disk.sectors - lba ||
         (lba < endSector && firstSector < lba + sectors) ||
         (lba < logSector + logBlocks * kSectorsPerBlock && logSector < lba + sectors)) return false;
 
@@ -487,9 +569,9 @@ bool yogaJournalOpen(bool &enabled)
     bool ok = true;
     for (unsigned i = 0; i < 2 && ok; ++i) {
         const auto at = static_cast<uint32_t>(lba + i * (sectors - kSectorsPerBlock));
-        if (yoga_usb_msc_read(&storage, at, kSectorsPerBlock)) { ok = false; break; }
+        if (disk.read(at, kSectorsPerBlock)) { ok = false; break; }
         uint8_t header[28];
-        const volatile uint8_t *dma = storage.buffer;
+        const volatile uint8_t *dma = disk.buffer;
         for (unsigned j = 0; j < sizeof(header); ++j) header[j] = dma[j];
         uint32_t count;
         memcpy(&count, header + 24, sizeof(count));
@@ -514,22 +596,32 @@ bool yogaJournalIO(bool write, uint32_t block, uint8_t *data, uint32_t count)
     const auto lba = static_cast<uint32_t>(journalSector + block * kSectorsPerBlock);
     bool ok;
     if (write) {
-        memcpy(storage.buffer, data, count * 4096);
+        memcpy(disk.buffer, data, count * 4096);
         const auto start = xhci_now_us();
-        const int rc = yoga_usb_msc_write(&storage, lba, count * kSectorsPerBlock);
-        const int sync = rc ? 0 : yoga_usb_msc_sync(&storage);
+        const int rc = disk.write(lba, count * kSectorsPerBlock);
+        const int sync = rc ? 0 : disk.sync();
         ok = !rc && !sync;
         const auto elapsed = xhci_now_us() - start;
         if (!ok || elapsed > 1000000)
             printf("Yoga journal: page=%u n=%u write=%d sync=%d us=%llu\n",
                    block, count, rc, sync, (unsigned long long)elapsed);
     } else {
-        ok = !yoga_usb_msc_read(&storage, lba, count * kSectorsPerBlock);
-        if (ok) memcpy(data, storage.buffer, count * 4096);
+        ok = !disk.read(lba, count * kSectorsPerBlock);
+        if (ok) memcpy(data, disk.buffer, count * 4096);
     }
     releaseBus();
     IOLockUnlock(ioLock);
     return ok;
+}
+
+// Where the Data lies in a start from the internal disk; false in any other.
+static bool surfaceInnerData(uint64_t *first, uint64_t *count)
+{
+    if (!disk.inner) return false;
+    const inner_region &data = innerStore.region[INNER_DATA];
+    *first = (innerPlace.store_first + data.first) * kSectorsPerBlock;
+    *count = data.blocks * kSectorsPerBlock;
+    return true;
 }
 
 // The Data partition of the system disk (tools/make-surface-usb-disk.py --new-data): the window of RamBlock's persistent store
@@ -544,6 +636,7 @@ bool dataArgument()
 {
     static int state = -1;
     if (state >= 0) return state;
+    if (surfaceInnerData(&dataSector, &dataSectors)) return (state = 1) != 0;
     char text[40] = {};
     unsigned off = 0;
     uint64_t value[2] = {};
@@ -570,13 +663,13 @@ bool dataCommand(bool write, uint32_t lba, uint8_t *data, uint32_t blocks)
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
         if (attempt) {
             __atomic_fetch_add(&dataRetries, 1, __ATOMIC_RELAXED);
-            yoga_usb_msc_clear(&storage);
+            disk.clear();
         }
         if (write) {
-            memcpy(storage.buffer, data, blocks * 4096ULL);
-            if (!yoga_usb_msc_write(&storage, lba, blocks * kSectorsPerBlock)) return true;
-        } else if (!yoga_usb_msc_read(&storage, lba, blocks * kSectorsPerBlock)) {
-            memcpy(data, storage.buffer, blocks * 4096ULL);
+            memcpy(disk.buffer, data, blocks * 4096ULL);
+            if (!disk.write(lba, blocks * kSectorsPerBlock)) return true;
+        } else if (!disk.read(lba, blocks * kSectorsPerBlock)) {
+            memcpy(data, disk.buffer, blocks * 4096ULL);
             return true;
         }
     }
@@ -601,6 +694,16 @@ bool yogaUsbDataFresh()
 }
 
 void yogaDataPageWritten(uint64_t index, const uint8_t *page);
+// The copy onto the internal disk (SurfaceInstall.cpp) while this Data is in use: a bit for each block of the window, set under the I/O lock
+// with every write, before it is sent.
+uint8_t *gDataWatch;
+uint64_t gDataTouched;                                      // bits that are set
+void surfaceDataTouched(uint64_t block)
+{
+    uint8_t &byte = gDataWatch[block >> 3];
+    const uint8_t bit = static_cast<uint8_t>(1u << (block & 7));
+    if (!(byte & bit)) { byte |= bit; ++gDataTouched; }
+}
 
 bool yogaUsbDataIO(bool write, uint64_t block, uint8_t *data, uint64_t count)
 {
@@ -613,6 +716,7 @@ bool yogaUsbDataIO(bool write, uint64_t block, uint8_t *data, uint64_t count)
         // The crash report excerpt (yogaDataPageWritten, below) used to see only the pages of the store kept in memory. Since Data lives on
         // this partition its pages come through here instead, and no report reached the log (boots 20 to 33). The I/O lock keeps it to one
         // caller at a time.
+        if (write && gDataWatch) for (uint32_t page = 0; page < n; ++page) surfaceDataTouched(block + page);
         if (write) for (uint32_t page = 0; page < n; ++page) yogaDataPageWritten(block + page, data + page * 4096ULL);
         const uint64_t start = xhci_now_us();
         const bool ok = dataCommand(write, static_cast<uint32_t>(dataSector + block * kSectorsPerBlock), data, n);
@@ -645,9 +749,9 @@ bool yogaUsbDataSync()
     for (unsigned attempt = 0; attempt < 3 && !ok; ++attempt) {
         if (attempt) {
             __atomic_fetch_add(&dataRetries, 1, __ATOMIC_RELAXED);
-            yoga_usb_msc_clear(&storage);
+            disk.clear();
         }
-        ok = yoga_usb_msc_sync(&storage) == 0;
+        ok = disk.sync() == 0;
     }
     const uint64_t spent = xhci_now_us() - start;
     releaseBus();
@@ -671,8 +775,8 @@ bool yogaUsbDataOpen(uint64_t blocks, const char **why)
     else if (dataWindow) *why = "already open";
     else if (!storageReady || !logBlocks) *why = "the system disk is not ready";
     else if (!blocks || blocks > dataSectors / kSectorsPerBlock) *why = "the Data partition is too small for this seed";
-    else if (!dataSector || dataSector % kSectorsPerBlock || dataSector >= storage.sectors ||
-             dataSectors > storage.sectors - dataSector) *why = "the Data partition is not on this disk";
+    else if (!dataSector || dataSector % kSectorsPerBlock || dataSector >= disk.sectors ||
+             dataSectors > disk.sectors - dataSector) *why = "the Data partition is not on this disk";
     else if ((dataSector < endSector && firstSector < dataSector + dataSectors) ||
              (dataSector < logSector + logBlocks * uint64_t(kSectorsPerBlock) && logSector < dataSector + dataSectors))
         *why = "the Data partition overlaps the system or the log";
@@ -693,6 +797,124 @@ bool yogaUsbDataOpen(uint64_t blocks, const char **why)
     return ok;
 }
 
+// --- for the copy onto the internal disk (SurfaceInstall.cpp, SurfaceInner.h) ----------------------------------------------------------------
+
+// Reading what the USB system disk holds, by its own places. held: the caller has the lock already (surfaceCopyHold).
+static bool gCopyHeld;
+bool surfaceCopySizes(SurfaceCopySizes *out)
+{
+    unsigned count = 0;
+    uint8_t identity[4];
+    bzero(out, sizeof(*out));
+    if (!storageReady || disk.inner || !yogaUsbLogsArgument(&out->logs, &count, identity)) return false;
+    out->root = firstSector / kSectorsPerBlock;
+    out->rootBlocks = (endSector - firstSector) / kSectorsPerBlock;
+    out->logs /= kSectorsPerBlock;
+    out->data = dataSector / kSectorsPerBlock;
+    out->dataBlocks = dataWindow;
+    return true;
+}
+bool surfaceCopyRead(uint64_t block, uint32_t count, uint8_t *out)
+{
+    if (!storageReady || !count || block + count > disk.sectors / kSectorsPerBlock) return false;
+    while (count) {
+        const uint32_t n = count > YOGA_USB_READ_BYTES / 4096 ? YOGA_USB_READ_BYTES / 4096 : count;
+        if (!gCopyHeld) {
+            IOLockLock(ioLock);
+            if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+        }
+        const bool ok = dataCommand(false, static_cast<uint32_t>(block * kSectorsPerBlock), out, n);
+        if (!gCopyHeld) {
+            releaseBus();
+            IOLockUnlock(ioLock);
+        }
+        if (!ok) return false;
+        block += n;
+        out += n * 4096ULL;
+        count -= n;
+    }
+    return true;
+}
+// From on = true until on = false nothing else reaches the USB disk. The same thread does both.
+bool surfaceCopyHold(bool on)
+{
+    if (on == gCopyHeld) return false;
+    if (on) {
+        IOLockLock(ioLock);
+        if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+        gCopyHeld = true;
+        return true;
+    }
+    gCopyHeld = false;
+    releaseBus();
+    IOLockUnlock(ioLock);
+    return true;
+}
+// bits: a bit for each block of the Data window, all clear; null ends the watch.
+bool surfaceDataWatch(uint8_t *bits)
+{
+    IOLockLock(ioLock);
+    gDataWatch = bits;
+    gDataTouched = 0;
+    IOLockUnlock(ioLock);
+    return true;
+}
+// A block to be copied again for another reason than a write.
+void surfaceDataMark(uint64_t block)
+{
+    if (!gCopyHeld) IOLockLock(ioLock);
+    if (gDataWatch && block < dataWindow) surfaceDataTouched(block);
+    if (!gCopyHeld) IOLockUnlock(ioLock);
+}
+uint64_t surfaceDataTouchedCount() { return __atomic_load_n(&gDataTouched, __ATOMIC_RELAXED); }
+// One run of blocks written since the last call, taken out of the set before the caller reads them.
+bool surfaceDataTake(uint64_t *block, uint32_t *count, uint32_t most)
+{
+    static uint64_t from;
+    bool found = false;
+    if (!gCopyHeld) IOLockLock(ioLock);
+    if (gDataWatch && gDataTouched) {
+        const uint64_t bytes = (dataWindow + 7) / 8;
+        if (from >= bytes) from = 0;
+        uint64_t at = from;
+        for (uint64_t n = 0; n < bytes && !gDataWatch[at]; ++n) at = at + 1 < bytes ? at + 1 : 0;
+        from = at;
+        uint64_t b = at * 8;
+        while (b < dataWindow && !(gDataWatch[b >> 3] >> (b & 7) & 1)) ++b;
+        *block = b;
+        *count = 0;
+        while (*count < most && b < dataWindow && gDataWatch[b >> 3] >> (b & 7) & 1) {
+            gDataWatch[b >> 3] = static_cast<uint8_t>(gDataWatch[b >> 3] & ~(1u << (b & 7)));
+            --gDataTouched;
+            ++b;
+            ++*count;
+        }
+        found = *count != 0;
+    }
+    if (!gCopyHeld) IOLockUnlock(ioLock);
+    return found;
+}
+
+// "The next start goes to Windows" (surface_inner.h, inner_once_pack), written, on the disk, and read back.
+bool surfaceOnceWrite(const uint8_t *block)
+{
+    uint64_t lba = 0;
+    unsigned regions = 0;
+    uint8_t identity[4];
+    if (!storageReady || !yogaUsbLogsArgument(&lba, &regions, identity) || !lba || lba % kSectorsPerBlock) return false;
+    lba += INNER_ONCE_AT / YOGA_USB_SECTOR_BYTES;
+    if (lba > UINT32_MAX - kSectorsPerBlock || lba + kSectorsPerBlock > disk.sectors) return false;
+    IOLockLock(ioLock);
+    if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+    memcpy(disk.buffer, block, 4096);
+    bool ok = !disk.write(static_cast<uint32_t>(lba), kSectorsPerBlock) && !disk.sync();
+    bzero(disk.buffer, 4096);
+    ok = ok && !disk.read(static_cast<uint32_t>(lba), kSectorsPerBlock) && !memcmp(disk.buffer, block, 4096);
+    releaseBus();
+    IOLockUnlock(ioLock);
+    return ok;
+}
+
 extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *outBytes)
 {
     if (outBytes) *outBytes = 0;
@@ -705,7 +927,7 @@ extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *out
         bytes < 52u || bytes > maxBytes || bytes > 16384u) return false;
     const uint32_t sectors = ((bytes + 4095u) & ~4095u) / 512u;
     if (!sectors || sectors > YOGA_USB_READ_BYTES / 512u || lba > UINT32_MAX - (sectors - 1u) ||
-        lba >= storage.sectors || sectors > storage.sectors - lba ||
+        lba >= disk.sectors || sectors > disk.sectors - lba ||
         (lba < endSector && firstSector < lba + sectors) ||
         (logBlocks && lba < logSector + logBlocks * kSectorsPerBlock && logSector < lba + sectors) ||
         (journalSector && lba < journalSector + journalBlocks * kSectorsPerBlock && journalSector < lba + sectors)) {
@@ -713,9 +935,9 @@ extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *out
     }
     IOLockLock(ioLock);
     if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
-    const bool ok = (yoga_usb_msc_read(&storage, static_cast<uint32_t>(lba), static_cast<uint16_t>(sectors)) == 0);
+    const bool ok = (disk.read(static_cast<uint32_t>(lba), static_cast<uint16_t>(sectors)) == 0);
     if (ok) {
-        memcpy(buf, storage.buffer, bytes);
+        memcpy(buf, disk.buffer, bytes);
         if (outBytes) *outBytes = bytes;
     }
     releaseBus();
@@ -733,12 +955,12 @@ bool yogaUsbFirmwareRead(uint32_t block, uint8_t *bytes, uint32_t count)
     lba += (1ull << 30) / YOGA_USB_SECTOR_BYTES;            // FW_OFFSET in tools/make-surface-usb-disk.py
     if (!count) return true;
     const uint64_t first = lba + block * uint64_t(kSectorsPerBlock);
-    if (!storageReady || !bytes || block >= limit || count > limit - block || count > YOGA_USB_READ_BYTES / 4096 || first >= storage.sectors ||
-        count * kSectorsPerBlock > storage.sectors - first || first > UINT32_MAX) return false;
+    if (!storageReady || !bytes || block >= limit || count > limit - block || count > YOGA_USB_READ_BYTES / 4096 || first >= disk.sectors ||
+        count * kSectorsPerBlock > disk.sectors - first || first > UINT32_MAX) return false;
     IOLockLock(ioLock);
     if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
-    const bool ok = !yoga_usb_msc_read(&storage, static_cast<uint32_t>(first), count * kSectorsPerBlock);
-    if (ok) memcpy(bytes, storage.buffer, count * 4096);
+    const bool ok = !disk.read(static_cast<uint32_t>(first), count * kSectorsPerBlock);
+    if (ok) memcpy(bytes, disk.buffer, count * 4096);
     releaseBus();
     IOLockUnlock(ioLock);
     return ok;

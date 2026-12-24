@@ -12,7 +12,7 @@
 
 typedef unsigned char SURFACE_BYTE;
 
-static unsigned
+static inline unsigned
 SurfaceLower (unsigned c)
 {
   return (c >= 'A' && c <= 'Z') ? c + 32 : c;
@@ -20,7 +20,7 @@ SurfaceLower (unsigned c)
 
 /* 1 when the option is active and its first device path ends in the file `name` (ASCII, compared without case), through one or several
    file path nodes. 0 otherwise, and for anything malformed. */
-static int
+static inline int
 SurfaceOptionStarts (const SURFACE_BYTE *option, unsigned long size, const char *name)
 {
   unsigned long at = 6, end, length, k, matched = 0;

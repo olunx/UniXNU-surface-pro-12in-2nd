@@ -17,7 +17,7 @@ disk = runpy.run_path(str(root / 'tools/make-surface-usb-disk.py'))
 state = disk['data_state']
 text = (root / 'package/yoga-usb/YogaUsbTransport.cpp').read_text()
 start = text.index('// The Data partition of the system disk')
-channel = text[start:text.index('extern "C" bool yoga_usb_read_zap(', start)]
+channel = text[start:text.index('// --- for the copy onto the internal disk', start)]
 
 
 def pack(path, logical, extents):

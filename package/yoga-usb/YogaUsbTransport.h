@@ -11,6 +11,7 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
 bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t *identity, unsigned known = 16);
 // surface-logs=<first sector>,<regions>,<first 4 bytes of the disk's identity>: the logs, 1 GiB further on the wireless firmware image.
 bool yogaUsbLogsArgument(uint64_t *first, unsigned *count, uint8_t identity[4]);
+bool yogaUsbInnerLogs(uint64_t *first, unsigned *count, uint8_t identity[4]);     // the same in a start from the internal disk; false in any other
 bool yogaUsbLogLock(bool panic, bool queue = false);
 void yogaUsbLogUnlock(bool panic);
 bool yogaUsbLogRead(uint32_t block, uint8_t *bytes, uint32_t count);

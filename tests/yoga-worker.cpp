@@ -92,9 +92,19 @@ void IOSleep(unsigned ms) {
 }
 
 void surfacePowerInstall() {}
+// The internal disk (SurfaceInner.h) has no part in this test: a start from the USB disk.
+extern "C" int ufs_read(ufs *, uint8_t, uint32_t, uint16_t, uint32_t) { abort(); }
+extern "C" int ufs_write(ufs *, uint8_t, uint32_t, uint16_t, uint32_t) { abort(); }
+extern "C" int ufs_flush(ufs *) { abort(); }
+extern "C" int inner_find(const inner_io *, uint64_t, uint8_t *, inner_place *) { abort(); }
+extern "C" int inner_open(const inner_io *, const inner_place *, uint8_t *, inner_store *) { abort(); }
+ufs *surface_ufs_open(uint32_t *) { abort(); }
+void surface_ufs_close(ufs *) { abort(); }
+inner_io surface_inner_io(ufs *) { abort(); }
+bool surface_inner_gate(ufs *, const inner_place *, const inner_store *, surface_gate) { abort(); }
 int main(int argc, char **argv) {
     assert(argc == 2);
-    storage.buffer = dma;
+    disk.buffer = dma;
     logBlocks = kFileBlocks;
     ready = true;
     static uint8_t stage[kChunkBytes];

@@ -35,6 +35,9 @@ extern "C" {
 #include "QcomGlink.h"
 #include "QcomScm.h"
 #include "QcomSmem.h"
+#pragma clang diagnostic ignored "-Wformat-security"
+// The words of the log lines stay out of the kernel's constant text, which is short of room (SurfaceAudio.cpp tells why).
+#define IOLog(words, ...) do { if (0) (IOLog)(words, ##__VA_ARGS__); static char surface_words_[] __attribute__((section("__DATA,__data"))) = words; (IOLog)(surface_words_, ##__VA_ARGS__); } while (0)
 bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 unsigned surface_usb_disk_controller(void);                // YogaUsbTransport.cpp: the system disk's port, or 2 while it is not known
@@ -353,7 +356,7 @@ void handle(unsigned n, bool fresh)
     }
     if (p.asked || surface_dp_stage < 2) return;
     const unsigned disk = surface_usb_disk_controller();
-    if (disk >= SURFACE_TYPEC_PORTS || n == disk) {
+    if (disk == SURFACE_TYPEC_PORTS || n == disk) {                     // 3: a start from the internal disk, on no port
         IOLog("Surface DP: port %u: %s: its PHY is not touched, the display is not asked\n", n, n == disk ? "it carries the system disk" : "which port the system disk is on is not known");
         return;
     }

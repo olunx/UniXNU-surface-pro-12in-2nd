@@ -190,6 +190,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 #if DISPLAY_SIZES
         addSizes()                                                  // sizes.swift: the sharp sizes of the screen
 #endif
+#if WINDOWS
+        addWindows()                                                // windows.swift: the next start goes to Windows, once
+#endif
         menu.addItem(NSMenuItem.separator())
         let quit = NSMenuItem(title: "退出", action: #selector(quit(_:)), keyEquivalent: "")
         quit.target = self

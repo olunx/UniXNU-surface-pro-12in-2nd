@@ -88,6 +88,8 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain |
 | Memory above 6 GiB | 🟡 | A 14 GiB window gave a picture once and once only the pointer. Branch `optim` 🧪: the kernel divides its address space at run time, menu entry 5, about 14 of 16 GiB usable. Not built or run yet; the default stays 6 GiB |
 | System disk speed | ✅ | USB 3 at 10 Gb/s with a cable that carries the fast lanes (build `9e014ea`): the plain start finds the disk on the fast port, on the firmware's settings. With a USB 2 cable it runs at about 18 MB/s and booting is slow; every trial before that build was made with such a cable. Moving the system to the internal disk is still the plan |
+| macOS on the internal disk, beside Windows | 🧪 | Branch `optim`, written and shut: the installer copies the running system from the USB disk (system, logs and firmware, the Data while it is in use, the loader's volume), the kernel starts from the internal disk (`surface-inner=1`), and the loader can put itself in front of Windows in the firmware's order and take itself out again. Run against models and, for the loader, in an emulator with two disks; not built or run on the machine. In every build a compile-time gate (`SURFACE_INNER_WRITES`, 0) refuses each write until the owner opens it. `sudo sysctl kern.surface_inner=2` plans it and only reads. Not written yet: updating a system that runs from the internal disk, and taking its logs from there |
+| Restart to Windows | 🧪 | Branch `optim`: in the menu bar tool (or `sysctl kern.surface_windows=1` and a restart). The next start goes to Windows, once; the one after is macOS again. Works from the USB disk too. Seen in an emulator, not on the machine |
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
 | Touchscreen multi-touch | 🧪 | Branch `optim`: up to eight fingers to macOS as a built-in touch screen (`kern.surface_touch_fingers=0` gives the one pointer back). Not built or run |
 | Sleep power | ⬜ | After sleep works at all |
@@ -190,7 +192,7 @@ The menu holds only what is in use. Every other switch is still in the code and 
 
 Layer 1 first, in this order: Wi‑Fi, sound, and sleep's remaining parts (waking by a touch, sleep with a radio on).
 
-Then layer 2: the system on the internal disk for speed (this erases Windows and waits for the owner's backup and explicit go-ahead), CPU idle states, multi-touch, more memory, an external display, the cameras.
+Then layer 2: the system on the internal disk for speed, beside Windows (written and shut; waits for the owner's recovery stick and explicit go-ahead), CPU idle states, multi-touch, more memory, an external display, the cameras.
 
 ## Repository layout
 
@@ -221,7 +223,7 @@ A built bundle holds the account you made and firmware that may not be passed on
 - This is a research port of one machine. It can hang, restart, run hot and lose the data on its Data volume.
 - Do not run it on another model. Register addresses and power settings here are this board's.
 - Turning Secure Boot off makes Windows ask for the BitLocker recovery key. Save the key first.
-- Nothing here writes to the internal disk today. The planned install to the internal disk will erase Windows.
+- Nothing here writes to the internal disk today. The install to the internal disk (branch `optim`) is shut in every build; it is made to leave Windows and its partitions as they are.
 - A 5G data connection costs what your plan charges, and more when roaming.
 - Ask Microsoft about your warranty before changing how the machine boots.
 - Apple's software licence allows macOS only on Apple-branded hardware. Check what applies to you; this is not legal advice.
