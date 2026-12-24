@@ -14,6 +14,13 @@ void surface_hid_withdraw(void *client);
 // The same class as one of Apple's touchpads: the system's own driver takes it, with its gestures and its pane in System Settings.
 struct hid_mt2;
 void *surface_trackpad_publish(const struct hid_mt2 *geometry, uint32_t location);
+// A touch screen that is part of the built-in display (surface_screen.h): waits up to `wait_ms` for the display's driver and its
+// identifier, and publishes the device under it ("displayUUID"), built in and display integrated. Null without a display.
+void *surface_screen_publish(const char *name, uint32_t vendor, uint32_t product, uint32_t location, const uint8_t *descriptor, uint32_t length,
+                             uint32_t longest, uint32_t wait_ms);
+// What macOS built on it: bit 0 an event driver came, bit 1 it says display integrated, bit 2 built in, bit 3 it takes finger collections,
+// bit 4 it carries the display's identifier.
+uint32_t surface_screen_state(void);
 uint32_t surface_trackpad_stack(void *client);             // 1 interface, 2 Apple's driver, 4 another, 8 its device, 16 a reader of the touches
 
 // The cover's touchpad (SurfaceTrackpad.cpp). All on the cover's thread. nullptr: not a touchpad this can use, show it as it is.

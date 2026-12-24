@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     entry = {v['id']: ' '.join(v.get('add', [])) for v in tomllib.loads((root / 'boot-menu.toml').read_text())['variant']}
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
-    assert ask(entry['all'], *names) == ['0', '4', '2', '0', '0', '3'] and ask(main, *names) == ['0', '4', '0', '0', '0', '3']
+    assert ask(entry['all'], *names) == ['0', '4', '2', '0', '0', '3'] and ask(main, *names) == ['3', '4', '0', '0', '0', '3']
     # Round 85: the main entry is the everyday one with 5G, Wi-Fi and sound; the ways back have none of them.
     assert ask(main, 'wifi-ref', 'audio', 'wifi') == ['0', '9', '4'] and ask(entry['all'], 'wifi-ref', 'audio') == ['0', '8']
     assert 'surface-on' in tomllib.loads((root / 'boot-menu.toml').read_text())['variant'][1]['remove'] and ask(entry['quiet'], 'wifi', 'audio', '5g') == ['0', '0', '0']

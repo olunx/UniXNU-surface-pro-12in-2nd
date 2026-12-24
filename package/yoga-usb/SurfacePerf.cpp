@@ -3,8 +3,11 @@
 // after the other until the measured clock rises: a message to the first controller, one to the cluster's own controller, the cluster's
 // fast channel. The temperature sensors are read every two seconds; above 90 degrees the level goes back until they are under 80.
 // surface-perf=2 only looks and measures.
+// surface-perf=3 (branch optim): the speed follows the load, by the cluster's own fast channel; see "the governor" below.
 #include "SurfaceSwitch.h"
 #include "surface_scmi.h"
+#include "SurfaceGovernor.h"
+#include <kern/clock.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
@@ -15,6 +18,12 @@ extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, ui
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
 void surface_perf_probe(void);
 void surface_perf_report(void);
+// For the governor (surface-perf=3), declared here and not in the file's private part: they are the kernel's and another file's.
+struct processor;
+extern struct processor *processor_array[];                 // osfmk/kern/processor.c, by core number; null where there is none
+void processor_cpu_load_info(struct processor *processor, unsigned int ticks[4]);      // adds user, system, idle (and nothing for nice)
+extern int surface_cpu_governor;                            // surface_optim_ctl.c
+void surface_perf_person(void);
 }
 
 namespace {
@@ -127,6 +136,113 @@ int setLevel(uint32_t level)
     return scmi_perf_set(&c, gWay == 2 ? gOwnDomain : gDomain, level);
 }
 
+
+// ---- surface-perf=3: the speed follows the load (branch optim; SurfaceGovernor.h) ----------------------------------------------------
+// By the cluster's own fast channel, the one route the power firmware of this chip generation follows for the big cores (Snapintosh
+// compat/cpu-dvfs.h, MIT, measured on an X2 Elite laptop): the level's number to the data word of channel 3 in the cluster's own
+// controller's transmit block (0x118), then 0xf to that channel's command word (0x11c), as Linux's SCMI driver does; the level the
+// firmware grants reads back in the controllers' shared receive block (0x17610148 + 8 for each cluster). No message is sent and the
+// message channel is not touched. The levels are learnt by measuring (SurfaceGovernor.h, learn), never above where the firmware had
+// the clock; if the clock does not follow, nothing more is written.
+// Load: each core's idle time as the kernel keeps it (processor_cpu_load_info: hundredths of a second), every tenth of a second.
+// sudo sysctl kern.surface_cpu_governor=0 (surface_optim_ctl.c): the ceiling, and left there, until set to 1 again.
+constexpr uint64_t kReceive = 0x17610000;
+Page gOwnBlock, gReceive;
+uint32_t gCluster, gChanges, gUnlike, gGranted, gWindows, gSpent[surfaceGovernor::kLevels];
+surfaceGovernor::Table gTable;
+surfaceGovernor::State gGovernor;
+volatile uint64_t gPersonAt;
+uint64_t uptimeMs()
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+void ownSet(uint32_t level)
+{
+    if (!level || level >= surfaceGovernor::kLevels) return;          // 0 is "nothing asked" to the firmware: never written
+    writeAt(gOwnBlock, 0x118, level);
+    __asm__ volatile("dsb sy" ::: "memory");
+    writeAt(gOwnBlock, 0x11c, 0xf);
+}
+void govern()
+{
+    using namespace surfaceGovernor;
+    uint64_t mpidr = 0;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    gCluster = static_cast<uint32_t>(mpidr >> 16 & 0xff);
+    if (gCluster > 2 || !gOwnBlock.open(kBell[gCluster], 0x1000) || !gReceive.open(kReceive, 0x1000)) {
+        gState = -6;
+        IOLog("Surface CPU: governor: cluster %u, or its controller's block cannot be reached: left as it is\n", gCluster);
+        return;
+    }
+    const uint32_t before = readAt(gReceive, 0x148 + 8 * gCluster);
+    const Io io = {nullptr, [](void *, uint32_t level) { ownSet(level); }, [](void *) { return megahertz(); }, [](void *, uint32_t ms) { IOSleep(ms); }};
+    const int learnt = learn(io, gBefore, gTable);
+    IOSleep(30);
+    gNow = megahertz();
+    gGranted = readAt(gReceive, 0x148 + 8 * gCluster);
+    IOLog("Surface CPU: governor: cluster %u, levels learnt %d: floor %u (%u MHz), middle %u, ceiling %u (%u MHz); the firmware's own word for the level was %u, is %u; now %u MHz (%u before), "
+          "fault %u\n", gCluster, learnt, gTable.floor, gTable.mhz[gTable.floor], gTable.middle, gTable.ceiling, gTable.mhz[gTable.ceiling], before, gGranted, gNow, gBefore, unsigned(gFault));
+    for (unsigned at = 1; at < kLevels && gTable.mhz[at]; at += 8)
+        IOLog("Surface CPU: governor: levels %u..: %u %u %u %u %u %u %u %u MHz\n", at, gTable.mhz[at], at + 1 < kLevels ? gTable.mhz[at + 1] : 0, at + 2 < kLevels ? gTable.mhz[at + 2] : 0,
+              at + 3 < kLevels ? gTable.mhz[at + 3] : 0, at + 4 < kLevels ? gTable.mhz[at + 4] : 0, at + 5 < kLevels ? gTable.mhz[at + 5] : 0, at + 6 < kLevels ? gTable.mhz[at + 6] : 0,
+              at + 7 < kLevels ? gTable.mhz[at + 7] : 0);
+    if (learnt || gFault) {
+        gState = gFault ? -3 : -5;
+        IOLog("Surface CPU: governor: %s\n", learnt == -1 ? "the clock does not follow this channel: nothing more is written" : "not started");
+        return;
+    }
+    gWay = 4;
+    gState = 1;
+    gGovernor = {};
+    gGovernor.level = gLevel = gTable.ceiling;
+    static uint32_t lastAll[kCores], lastIdle[kCores];
+    bool hot = false, held = false;
+    uint64_t told = uptimeMs();
+    for (; !gFault;) {
+        IOSleep(100);
+        uint32_t busy[kCores];
+        for (unsigned i = 0; i < kCores; ++i) {
+            busy[i] = 2000;
+            struct processor *core = processor_array[i];
+            if (!core) continue;
+            unsigned int ticks[4] = {};
+            processor_cpu_load_info(core, ticks);
+            const uint32_t all = ticks[0] + ticks[1] + ticks[2], spent = all - lastAll[i], idle = ticks[2] - lastIdle[i];
+            lastAll[i] = all;
+            lastIdle[i] = ticks[2];
+            if (spent && spent < 1000) busy[i] = (spent - (idle < spent ? idle : spent)) * 1000 / spent;
+        }
+        if (!surface_cpu_governor) {                        // switched off: the ceiling, once
+            if (!held) { ownSet(gTable.ceiling); gGovernor.level = gLevel = gTable.ceiling; held = true; IOLog("Surface CPU: governor: off, at the ceiling\n"); }
+            continue;
+        }
+        held = false;
+        if (++gWindows % 20 == 0) {
+            gHot = hottest();
+            if (!hot && (gHot > 900 || !gHot)) { hot = true; ++gThrottles; }
+            else if (hot && gHot && gHot < 800) hot = false;
+            const uint32_t granted = readAt(gReceive, 0x148 + 8 * gCluster);
+            if (granted != gGovernor.level) { ++gUnlike; ownSet(gGovernor.level); }          // after a sleep the firmware may have its own level again: asked once more (the same number: harmless if this word means something else here)
+            gGranted = granted;
+        }
+        const uint64_t now = uptimeMs();
+        const uint32_t was = gGovernor.level, level = step(gGovernor, gTable, busy, kCores, now - __atomic_load_n(&gPersonAt, __ATOMIC_RELAXED) < 300, hot);
+        if (level != was) { ownSet(level); ++gChanges; gLevel = level; }
+        ++gSpent[level];
+        if (now - told >= 60000) {
+            told = now;
+            uint32_t low = 0, middle = 0, top = 0;
+            for (unsigned at = 1; at < kLevels; ++at) (at == gTable.ceiling ? top : at <= gTable.floor + 1 ? low : middle) += gSpent[at];
+            gNow = megahertz();
+            IOLog("Surface CPU: governor: level %u, %u MHz measured; %u changes; windows at the floor %u, between %u, at the ceiling %u; the firmware's word %u (unlike %u times); "
+                  "busiest core %u/1000; hottest %u.%u C, too hot %u times\n", level, gNow, gChanges, low, middle, top, gGranted, gUnlike, gGovernor.demand, gHot / 10, gHot % 10, gThrottles);
+        }
+    }
+    gState = -3;
+}
+
 void body(void *, wait_result_t)
 {
     const unsigned wanted = surfaceSwitch("perf");
@@ -135,6 +251,12 @@ void body(void *, wait_result_t)
     for (unsigned n = 0; n < 8; ++n) (void)gSensors[n].open(0x0c22c000 + 0x1000 * n, 0x1000);
     gHot = hottest();
     IOLog("Surface CPU: %u MHz as the firmware left it, hottest %u.%u C\n", gBefore, gHot / 10, gHot % 10);
+    if (wanted == 3) {                                      // no message to any controller: only the fast channel
+        IOSleep(12000);                                     // the start's own work first
+        gBefore = megahertz();
+        govern();
+        thread_terminate(current_thread());
+    }
     IOSleep(2200);
     if (!gFirst.shared.open(kShared, 0x1000) || !gFirst.bell.open(kBell[0], 0x1000)) gState = -2;
     gFirst.offset = 0x780;                                  // 0x81e08600 + 0x180: cpu_scp_lpri1, channel 0
@@ -197,7 +319,7 @@ void body(void *, wait_result_t)
 extern "C" void surface_perf_probe(void)
 {
     const unsigned wanted = surfaceSwitch("perf");
-    if (!wanted || wanted > 2) return;
+    if (!wanted || wanted > 3) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else gState = -1;
@@ -207,4 +329,12 @@ extern "C" void surface_perf_report(void)
 {
     if (!gState) return;
     IOLog("Surface CPU: state=%d way=%d %u -> %u MHz level=%u hottest=%u.%u C throttled=%u\n", gState, gWay, gBefore, gNow, gLevel, gHot / 10, gHot % 10, gThrottles);
+}
+
+// A key, a touch, the pad or a mouse: the governor keeps a middle speed for a moment (SurfaceGovernor.h). Costs one store.
+extern "C" void surface_perf_person(void)
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    __atomic_store_n(&gPersonAt, ns / 1000000, __ATOMIC_RELAXED);
 }

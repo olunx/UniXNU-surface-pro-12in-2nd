@@ -22,6 +22,10 @@ struct surface_touch {
     struct surface_touch_layout layout;
     void (*send)(void *ctx, const uint8_t report[SURFACE_POINTER_REPORT]);
     void *ctx;
+    /* Optional (surface_screen.h): every whole frame is offered here first, each finger with the device's own number; 1 = taken, and
+     * the pointer is left alone (let go, if it was held). */
+    int (*whole)(void *ctx, uint32_t n, const uint32_t *id, const int32_t *x, const int32_t *y);
+    uint32_t taken;                     /* the last frame was taken, with this many fingers plus one */
     uint32_t map;                       /* 1 swap x and y, 2 mirror x, 4 mirror y */
     uint32_t mode, buttons, left;       /* left: contacts of a frame still to come (one frame can span reports) */
     int32_t x, y, startX, startY, scrollX, scrollY;

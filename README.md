@@ -58,7 +58,7 @@ Whether the hardware does its basic job under macOS at all.
 | USB | USB-C ports | 🟡 | USB 2: disk, mouse, dock work. USB 3: the system disk runs at 10 Gb/s on the port it boots from, on the firmware's settings (build `9e014ea`); this port's own bring-up of the lanes links too (`surface-usb3=1`). Until then every trial had been made with a cable that carries USB 2 only. Hot-plugging a USB 3 device and the lanes after sleep are not tried |
 | Keyboard cover | Surface keyboard through SAM | ✅ | Typing, boot menu keys |
 | Touchpad | Keyboard cover touchpad | ✅ | Pointer, tap, press, press-and-drag, two-finger scroll; the Trackpad pane appears in System Settings |
-| Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. No multi-touch |
+| Touchscreen | I2C-HID | 🟡 | One finger, as a pointer. Multi-touch: see layer 2 |
 | Battery | Through SAM | ✅ | Charge level and charging state in the menu bar |
 | Shutdown, restart | | ✅ | From the Apple menu |
 | Sleep | | 🟡 | In the main entry. Sleeps from the Apple menu, by the power key and by closing the cover; the power key and opening the cover wake it and the desktop is there at once (build `988b144`). Going to sleep took half a minute while the display driver refused a frame at that moment; with that frame accepted it takes about 6 seconds from the menu to a dark screen, a third of a second of it in the kernel (build `adfba6d`). It also sleeps and wakes with the system disk on USB 3 (build `c4d1fff`). After a wake the picture covered only a part of the panel when a size other than the start's had been chosen; the display family names the starting size again as the display comes back on, and nothing in a frame says what macOS really draws (builds `95b39df`, `5c743e6`); the newest code does not follow a size named while the display is dark or in the first seconds after a sleep 🧪. With build `b17f284`: a touch on the screen wakes it; the picture fills the panel after a wake at another size; in the 5G entry the modem rests for the sleep (MHI M3) and its connection holds. With build `77363ed` the panel goes dark the moment a sleep is announced. The keyboard cover's controller is told of the sleep; a key or the pad did not end it, because this controller goes on sending the cover's reports and they wait in the serial port. Newest code 🧪: the wait of a sleep looks at that port too. Wi‑Fi's and the sound device's part of a sleep are written and not yet run 🧪. The battery's reading before and after each sleep is logged Round 84, written and not run yet: when macOS puts the display to sleep while the system stays awake, the panel's light goes out (until now it stayed at its least); `sudo sysctl kern.surface_display_off=0` switches that off. In build `93c9457` that light went out and was lit again a moment later by the driver's own look after a wake; fixed in round 85, not run yet. |
@@ -84,12 +84,12 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Whole-screen flashing with several windows | ✅ | Gone |
 | Cost of the sharp sizes | 🟡 | Every frame is reduced on the CPU (about 16 ms a frame for 2560×1706 on the build host); the GPU's direct path is not used for them |
 | Menu bar height | 🧪 | Changed to fit this panel; no report yet |
-| CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. No scaling |
+| CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. Branch `optim` 🧪: the speed follows the load over the cluster's own fast channel, levels learnt by measuring (`kern.surface_cpu_governor=0` stops it). Not built or run |
 | CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain |
 | Memory above 6 GiB | ❌ | A 14 GiB window was tried and is unreliable |
 | System disk speed | ✅ | USB 3 at 10 Gb/s with a cable that carries the fast lanes (build `9e014ea`): the plain start finds the disk on the fast port, on the firmware's settings. With a USB 2 cable it runs at about 18 MB/s and booting is slow; every trial before that build was made with such a cable. Moving the system to the internal disk is still the plan |
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
-| Touchscreen multi-touch | ⬜ | |
+| Touchscreen multi-touch | 🧪 | Branch `optim`: up to eight fingers to macOS as a built-in touch screen (`kern.surface_touch_fingers=0` gives the one pointer back). Not built or run |
 | Sleep power | ⬜ | After sleep works at all |
 | External display | ⬜ | USB-C DisplayPort |
 | Cameras | ⬜ | Not needed for now |

@@ -12,7 +12,7 @@ summary = "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (X2P-42-100, Ka
 id = "configuration"
 status = "planned"
 components = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
-paths = ["patches/xnu/series", "patches/xnu/yoga-macos-startup.patch", "board.toml", "feeds.toml", "configs/**", ".github/**", ".gitignore", "scripts/build-yoga-stage1-stubs.py", "patches/xnu/macos-4k-stack-alignment.patch"]
+paths = ["package/yoga-usb/surface_optim_ctl.c", "patches/xnu/series", "patches/xnu/yoga-macos-startup.patch", "board.toml", "feeds.toml", "configs/**", ".github/**", ".gitignore", "scripts/build-yoga-stage1-stubs.py", "patches/xnu/macos-4k-stack-alignment.patch"]
 inputs = [
   "Microsoft Surface Pro 12-inch 2nd Edition, model 2150 (5G for Business): Snapdragon X2 Plus X2P-42-100 (Kalambo, 6 Oryon cores), 16 GiB RAM, UFS, stock Surface UEFI with GOP.",
   "ACPI tables dumped from the running machine (APIC, FADT, GTDT, DSDT, SSDT), kept private by the owner.",
@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "Branch optim (2026-12-24, from dev bd6694d; the owner: a new branch for the optimisation items, merged after the basics are tested; written and simulated, not built or run on the device): board.toml adds perf:3 to the main entry's surface-on (the other three entries have none, so they run as before); surface_optim_ctl.c holds the two run-time switches kern.surface_touch_fingers and kern.surface_cpu_governor, both 1 at the start. tests/boot-args.py expects perf 3 in the main entry; the longest line is unchanged (plain, 1015 of 1023).",
   "Round 85, second part (2026-12-24, the owner: can both starts be one, without a key). board.toml: the main entry carries surface-on=wifi:4,5g:3,audio:9 (what the menu's third entry added), titled '1  Every day: 5G, Wi-Fi, sound, sleep (uses your data plan, not when roaming)'. boot-menu.toml: entry all takes that list out and puts in its own; the third entry is 'quiet', the main entry as it was (no list); 'plain' takes the list out too. wifi-ref is in no entry any more: only the reference board data is packed. Longest line: plain, 1015 of 1023. tests/boot-args.py: one surface-on in every entry's line.",
   "Round 83: entry 3 is 'every day with 5G, Wi-Fi and sound' (surface-on=wifi:4,5g:3,audio:9,wifi-ref; 1019 of 1023 characters, the longest). The switch for the reference board data is wifi-ref (surface-wifi-ref=1); round 82's surface-wifi-board=0 is gone before it ran in any menu entry.",
   "Round 82: boot-menu.toml: entry 3 is 'every day with 5G and sound' (surface-on=5g:3,audio:9). New switches, none in the menu: surface-audio-linger, surface-sleep-light=1, surface-cover-sleep=0, surface-wifi-board=0.",
@@ -153,7 +154,7 @@ evidence = [
 id = "cpu"
 status = "planned"
 components = ["ArmCpu", "ArmDTPlatform"]
-paths = ["package/yoga-usb/YogaTelemetry.h", "patches/xnu/yoga-launch-progress.patch", "board.toml", "feeds.toml", "dts/surface_pro_12in_2nd.dts", "configs/surface_pro_12in_2nd_macos_defconfig", "patches/xnu/hamoa*", "patches/armcpu/**", "package/yoga-usb/SurfacePerf.cpp", "package/yoga-usb/surface_scmi.*", "tests/surface-scmi.c"]
+paths = ["package/yoga-usb/SurfaceGovernor.h", "tests/surface-governor.cpp", "package/yoga-usb/YogaTelemetry.h", "patches/xnu/yoga-launch-progress.patch", "board.toml", "feeds.toml", "dts/surface_pro_12in_2nd.dts", "configs/surface_pro_12in_2nd_macos_defconfig", "patches/xnu/hamoa*", "patches/armcpu/**", "package/yoga-usb/SurfacePerf.cpp", "package/yoga-usb/surface_scmi.*", "tests/surface-scmi.c"]
 inputs = [
   "Board MADT: 18 GICC entries in three clusters, only MPIDR 0x10000..0x10500 enabled. GICD at 0x17000000, ITS at 0x17040000, redistributor frames of the enabled cores at 0x17200000..0x17340000 with a 0x40000 stride. FADT: PSCI compliant, HVC not required. GTDT: virtual timer PPI 27.",
   "Mainline kalambo.dtsi keeps cpu6..cpu11 of Glymur and re-adds them as cluster0 in the cpu-map.",
@@ -166,6 +167,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "Branch optim (2026-12-24, from dev bd6694d; the owner: a new branch for the optimisation items, merged after the basics are tested; written and simulated, not built or run on the device): the processor's speed follows the load (surface-perf=3, in the main entry's surface-on). The SCMI message route of round 37 was not free on this machine (round 38: -100) and is not used: the level number goes to the cluster's own fast channel (its controller's transmit block + 0x118, then 0xf to + 0x11c), the one route the firmware of this chip generation follows for the big cores (Snapintosh compat/cpu-dvfs.h, MIT, measured on an X2 Elite laptop); the cluster is read from MPIDR (this chip reports only cluster 1). The level table of the X2 Plus is not known, so SurfaceGovernor.h learns it: levels from 1 upwards are asked for and the clock measured until the speed the firmware had left is reached, which is the ceiling; nothing above it is ever asked for, level 0 is never written, and if the clock does not follow the first three levels nothing more is written. Policy every 0.1 s from each core's idle time (processor_cpu_load_info): the busiest core, averaged with the window before; a window without an idle moment or seven tenths busy asks for the ceiling; otherwise the lowest level a quarter faster than what is used; up at once, down after five windows; input (keys, pad, touch) holds a middle level for 0.3 s; above 90 C the floor until under 80 C. Logged once a minute: level, measured MHz, changes, windows at floor/between/ceiling, the firmware's own word for the level, temperature. Way back: sudo sysctl kern.surface_cpu_governor=0 (ceiling, at once), or surface-perf=0. Not known until run: whether the fast channel is followed on this machine at all, what the firmware does to the level over a sleep (the five cores are switched off and on by PSCI), and what it saves. tests/surface-governor.cpp.",
   "Round 85, second part: board.toml changed with the main entry taking 5G, Wi-Fi and sound, and the audio driver's log lines leaving the kernel's constant text (see configuration and packaging).",
   "board.toml (round 53): platform-sleep=1 is a default argument after boot 31; see power.",
   "board.toml: changed in round 51 after the owner's boots 23 to 27 (see diagnostics, gpu and power). Nothing else specific to this area changed.",
@@ -314,6 +316,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceGovernor.h: changed on branch optim for the touch screen and the processor's speed (see input and cpu). Nothing else specific to this area changed; not built or run.",
   "Round 85, second part: package/yoga-usb/SurfaceAudio.cpp changed with the main entry taking 5G, Wi-Fi and sound, and the audio driver's log lines leaving the kernel's constant text (see configuration and packaging).",
   "Round 85: package/yoga-usb/SurfaceAudio.cpp changed after boots 65 to 67 (see audio, power and network).",
   "Round 84: package/yoga-usb/SurfaceAudio.cpp changed with the microphones, the display's own sleep and the clock over a sleep (see audio and power).",
@@ -435,6 +438,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "board.toml: changed on branch optim for the touch screen and the processor's speed (see input and cpu). Nothing else specific to this area changed; not built or run.",
   "Round 85, second part: board.toml changed with the main entry taking 5G, Wi-Fi and sound, and the audio driver's log lines leaving the kernel's constant text (see configuration and packaging).",
   "tools/build-surface-gpu-addon-ci.py: round 78 (2026-12-23, host checks only): add_files writes files of a directory called MacOS as executable (the sound plug-in's program). The Metal plug-in's own files and the trust cache step are unchanged.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed in round 71 (see storage). Nothing else specific to this area changed.",
@@ -573,6 +577,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "board.toml: changed on branch optim for the touch screen and the processor's speed (see input and cpu). Nothing else specific to this area changed; not built or run.",
   "Round 85, second part: board.toml changed with the main entry taking 5G, Wi-Fi and sound, and the audio driver's log lines leaving the kernel's constant text (see configuration and packaging).",
   "Device, build 21f11f4, boots 41 to 43 (2026-12-23, owner and log). Safari opens pages over 5G (owner, boot 42). No reservation was refused in any of the three boots ('Surface VM' never printed) and no page process ended in the cage; the GPU carveout left out of the reserved regions is the cause's end. The three kernel patches of rounds 65 and 66 compiled on the owner's Mac.",
   "Device, build adfba6d, boots 38 to 40 (2026-12-23, owner and log). Boot 40 (entry all): Safari's page process again ends in Gigacage::ensureGigacage, and the kernel's line of round 62 says why: 'com.apple.WebKit was refused 131072 MiB (alignment mask 3fff, anywhere 1): 3; its map is 427375 MiB of 520184'. A process of this port has 512 GiB of addresses (three levels of 4 KiB tables); 384 GiB of them, 64 to 448 GiB, are the GPU carveout that every 64-bit map reserves (vm_reserved_regions, osfmk/arm64/machine_routines.c), so no piece of 128 GiB is left. This port's Metal driver (metal2vulkan and Turnip) does not use the carveout; the only mention of its lower bound in the pinned Metal sources is a crash probe. Round 65 (the patch applies in the series; nothing compiled or run): patches/xnu/surface-no-gpu-carveout.patch leaves the carveout out of the reserved regions (surface-carveout=1 keeps it) and adds the map's ranges to the refusal line. The launchd agent that set GIGACAGE_ENABLED=0 (tools/build-session-settings.py, round 62) changed nothing and is removed: the cage is part of WebKit's hardening and is wanted once it fits.",
@@ -627,7 +632,7 @@ evidence = [
 id = "input"
 status = "planned"
 components = []
-paths = ["package/yoga-usb/SurfaceCoverSleep.h", "tests/surface-cover-sleep.cpp", "package/*Input*", "tests/usb-hid.c", "tests/usb-hid.sh", "package/snap-i2c/**", "package/yoga-usb/surface_geni.*", "package/yoga-usb/surface_sam.*", "package/yoga-usb/surface_touch.*", "package/snap-touchpad/**", "package/yoga-usb/SurfaceTrackpad.cpp", "tests/surface-trackpad.*", "tests/surface-sam.c", "tests/surface-touch.c"]
+paths = ["package/yoga-usb/surface_screen.c", "package/yoga-usb/surface_screen.h", "tests/surface-screen.c", "package/yoga-usb/SurfaceCoverSleep.h", "tests/surface-cover-sleep.cpp", "package/*Input*", "tests/usb-hid.c", "tests/usb-hid.sh", "package/snap-i2c/**", "package/yoga-usb/surface_geni.*", "package/yoga-usb/surface_sam.*", "package/yoga-usb/surface_touch.*", "package/snap-touchpad/**", "package/yoga-usb/SurfaceTrackpad.cpp", "tests/surface-trackpad.*", "tests/surface-sam.c", "tests/surface-touch.c"]
 inputs = [
   "Type cover and Surface controller through the Surface Aggregator Module on a UART (ACPI SSH on UR23). Touchscreen HID over I2C (ACPI ITCH on I2C9).",
 ]
@@ -638,6 +643,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Branch optim (2026-12-24, from dev bd6694d; the owner: a new branch for the optimisation items, merged after the basics are tested; written and simulated, not built or run on the device): the touchscreen's fingers go to macOS as a touch screen. surface_touch.c hands whole frames (place numbers, x, y) to a taker (SurfaceInput.cpp touchWhole) before it makes its one pointer; surface_screen.c turns them into reports of a plain HID touch screen with eight fingers (49 bytes; a finger leaving is one report with only 'valid' at its last place; a switch back to the pointer gives all fingers up); SurfaceUsbInput.cpp publishes that device as built in and part of the display, with the panel's IOMFBUUID as displayUUID on the device and on macOS's event driver (surface_screen_publish waits up to 20 s for the display). After TouchScreenHid.h and TouchNative.h of lenzhang/UniXNU-xiaomipad8pro as carried in yzddmr6/onepluspad-2pro-macos (BSD-2-Clause-Patent). Ways back: boot argument surface-touch-fingers=0, and sudo sysctl kern.surface_touch_fingers=0 at once (the one pointer as before; it is also what happens when macOS's event driver does not come). Not known until run: whether this macOS takes the device as direct touch (scroll, pinch in applications), and whether the pointer still follows a finger. tests/surface-screen.c, tests/surface-touch.c (a taker of whole frames).",
   "Round 84: SurfaceInput.cpp calls surface_sleep_light(2) on every report from the keys, the pad and the touchscreen: nothing unless the display's own sleep put the panel's light out and no sleep of the system is under way (see power).",
   "package/yoga-usb/SurfaceInput.cpp: round 83 (2026-12-24, host checks only): see the audio, power and network areas for boots 62 to 64 and what was changed.",
   "package/yoga-usb/SurfaceCoverSleep.h: round 82 (2026-12-23, host checks only): see the audio, power, display and network areas for what boots 59 and 61 showed and what was changed.",
@@ -1012,6 +1018,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "Branch optim (2026-12-24, from dev bd6694d; the owner: a new branch for the optimisation items, merged after the basics are tested; written and simulated, not built or run on the device): scripts/build-yoga-usb-storage.py builds surface_screen.c with the kernel's C flags and surface_optim_ctl.c with the BSD side's. The three changed kernel files add about 1.4 KiB of constant text (measured on a host arm64 compile); after round 85's second part the kernel's text had about 6.8 KiB to spare in the prelink hole, by the two builds' numbers.",
   "Build dc43e50 on the owner's Mac (2026-12-24 15:01, his terminal's lines) stopped in the prelink step: 'No room for 0x1db290 bytes in __PRELINK_TEXT: 0x1db000 bytes of whole pages are free', 656 bytes over. The native kernel's __TEXT (header, constants, strings) has to fit a hole of fixed size, and every build since 0450821 was within a page of it (kernel __TEXT 1945600 in the record of each). Round 85, second part: SurfaceAudio.cpp's log lines, the most of any file here, go to __DATA,__data (a file-local IOLog macro: the words in a static array there, and the same call on the literal in a branch never run, which keeps the compiler's check of the arguments: a planted wrong argument was reported). Compiled for arm64 on a host: that file's __cstring goes from 8984 to 1444 bytes. The other files' lines are still constant text (about 14 KiB in all); the same macro is the way to move them when room is short again.",
   "Round 85: scripts/build-surface-wifi.py keeps the component's nw_wifi_htt_stats; tools/fetch-wireless-fw.py packs a board file of the owner's drivers only when SURFACE_WIFI_BOARD names one. Boots 65 to 67 are the log store's 62 to 64 in the export of 2026-12-24 (it keeps 64 and had dropped three).",
   "Round 84: scripts/build-yoga-usb-storage.py builds surface_va.c with the kernel's C flags and surface_clock_ctl.c with the BSD side's (as surface_audio_ctl.c). No boot argument added: the menu's longest line stays 1019 of 1023.",

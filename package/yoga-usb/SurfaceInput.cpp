@@ -12,6 +12,7 @@
 #include "surface_sam.h"
 #include "surface_touch.h"
 #include "usb_hid.h"
+#include "surface_screen.h"
 #include "../qbt/qbt_transport.h"
 #include "../snap-i2c/i2c-hid.h"
 #include <IOKit/IODeviceMemory.h>
@@ -28,6 +29,7 @@ uint32_t surface_sleep_count(void);
 void surface_sleep_held(int held);
 void surface_sleep_person(void);
 void surface_sleep_light(int on);                           // 2: a person is here; the panel's light on again if the display's own sleep put it out
+void surface_perf_person(void);                             // SurfacePerf.cpp: a person is here, for the processor's speed
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
 }
@@ -207,6 +209,7 @@ void coverInput(void *, void *client, const uint8_t *bytes, uint32_t length)
         IOLog("Surface cover: a report in the dark after a sleep: a person is here\n");
     }
     surface_sleep_light(2);
+    surface_perf_person();
     const bool pad = surface_trackpad_is(client);
     if (pad) surface_trackpad_input(bytes, length, microseconds());
     else surface_trackpad_key(microseconds());
@@ -325,8 +328,33 @@ struct Touch {
     i2c_hid_dev device;
     surface_touch pointer;
     void *client;
+    // Branch optim: the same fingers as a touch screen for macOS (surface_screen.h), beside the pointer; one of the two is fed.
+    surface_screen screen;
+    void *screenClient;
+    bool asScreen;
+    uint32_t screenRefused;
 };
 Touch *gTouch;
+extern "C" int surface_touch_fingers;                        // surface_optim_ctl.c: kern.surface_touch_fingers, 1 at the start
+// A whole frame of fingers: to the touch screen while macOS's driver is on it and the switch says so; otherwise the pointer has it.
+int touchWhole(void *, uint32_t n, const uint32_t *id, const int32_t *x, const int32_t *y)
+{
+    Touch &t = *gTouch;
+    const bool wanted = t.screenClient && surface_touch_fingers && (surface_screen_state() & 1u);
+    if (wanted != t.asScreen) {
+        if (t.asScreen) {                                   // switched off with fingers down: they are given up
+            uint8_t two[2][SURFACE_SCREEN_REPORT];
+            for (uint32_t k = 0, count = surface_screen_cancel(&t.screen, two); k < count; ++k) (void)surface_hid_report(t.screenClient, two[k], SURFACE_SCREEN_REPORT);
+        }
+        t.asScreen = wanted;
+        IOLog("Surface touch: fingers go to %s (touch screen: %u reports, %u down, %u up, most %u at once, %u crowded out, %u refused)\n", wanted ? "the touch screen" : "the pointer",
+              t.screen.reports, t.screen.downs, t.screen.ups, t.screen.most, t.screen.crowded, t.screenRefused);
+    }
+    if (!wanted) return 0;
+    uint8_t report[SURFACE_SCREEN_REPORT];
+    if (surface_screen_frame(&t.screen, n, id, x, y, report) && !surface_hid_report(t.screenClient, report, SURFACE_SCREEN_REPORT)) ++t.screenRefused;
+    return 1;
+}
 
 // The engine as Linux sets it up for 400 kHz from 19.2 MHz, where the firmware left something else.
 void touchEngine()
@@ -352,6 +380,7 @@ void touchEngine()
 void touchDeliver(void *, const uint8_t *report, uint32_t length)
 {
     surface_sleep_light(2);                                 // a finger on the screen: as a key (coverInput)
+    surface_perf_person();
     surface_touch_report(&gTouch->pointer, report, length, microseconds());
 }
 
@@ -420,6 +449,17 @@ int touchStart()
     gTouch->client = surface_hid_publish("Surface Touchscreen", gTouch->device.desc.vendor_id, gTouch->device.desc.product_id, 0x30000010u,
                                          surface_pointer_descriptor, surface_pointer_descriptor_length, SURFACE_POINTER_REPORT, nullptr, gTouch);
     if (!gTouch->client) return -11;
+    // The touch screen beside it (surface-touch-fingers=0: not published, the pointer as before). The panel is 12 inches at 3:2:
+    // 253.6 by 169.1 mm.
+    unsigned fingers = 1;
+    PE_parse_boot_argn("surface-touch-fingers", &fingers, sizeof(fingers));
+    static uint8_t descriptor[768];
+    const uint32_t length = fingers ? surface_screen_descriptor(descriptor, sizeof(descriptor), 2536, 1691) : 0;
+    if (length) gTouch->screenClient = surface_screen_publish("Surface Touch Screen", gTouch->device.desc.vendor_id, gTouch->device.desc.product_id, 0x30000011u, descriptor,
+                                                              length, SURFACE_SCREEN_REPORT, 20000);
+    if (gTouch->screenClient) p.whole = touchWhole;
+    IOLog("Surface touch: touch screen for macOS %s (%u-byte descriptor); sudo sysctl kern.surface_touch_fingers=0 goes back to the pointer\n",
+          gTouch->screenClient ? "published" : "not published", length);
     return i2c_hid_run(&gTouch->device) ? -12 : 0;
 }
 

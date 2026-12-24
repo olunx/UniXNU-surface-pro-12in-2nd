@@ -37,6 +37,18 @@ static void touch(unsigned count, unsigned tips, int x0, int y0, int x1, int y1,
 }
 static void begin(void) { struct surface_touch_layout l = t.layout; memset(&t, 0, sizeof(t)); t.layout = l; t.send = send; n = 0; }
 
+/* A taker of whole frames (the touch screen of surface_screen.h): what it was offered, and whether it takes. */
+static unsigned offered, lastN, takes;
+static uint32_t lastId[10];
+static int32_t lastX[10], lastY[10];
+static int whole(void *c, uint32_t k, const uint32_t *id, const int32_t *x, const int32_t *y)
+{
+    (void)c;
+    ++offered; lastN = k;
+    for (uint32_t i = 0; i < k && i < 10; ++i) { lastId[i] = id[i]; lastX[i] = x[i]; lastY[i] = y[i]; }
+    return (int)takes;
+}
+
 int main(void)
 {
     build();
@@ -83,6 +95,32 @@ int main(void)
             surface_touch_report(&u, body, bytes, k); surface_touch_tick(&u, k + 1000000);
         }
     }
-    puts("PASS: touch layout, tap, drag, two-finger scroll, right click, silence, turned panel, split frames");
+    /* The taker. Not taking: offered every frame, and the pointer works as before. */
+    begin(); t.whole = whole; offered = takes = 0;
+    touch(1, 1, 1000, 1000, 0, 0, 1000); touch(0, 0, 0, 0, 0, 0, 20000);
+    assert(offered == 2 && n == 3 && sent[1][0] == 1 && sent[2][0] == 0 && !t.taken);              /* there, click, let go */
+    /* Taking: the fingers with the device's numbers and their places, nothing for the pointer; all up when they leave. */
+    takes = 1; n = 0;
+    touch(2, 3, 1000, 1000, 3000, 1500, 30000);
+    assert(lastN == 2 && lastId[0] == 0 && lastId[1] == 1 && lastX[0] == 1000 * 32767 / 4095 && lastY[1] == 1500 * 32767 / 2048 && t.taken == 3 && !n);
+    touch(2, 2, 0, 0, 3100, 1500, 40000);                                                           /* the first left */
+    assert(lastN == 1 && lastId[0] == 1 && lastX[0] == 3100 * 32767 / 4095 && t.taken == 2);
+    surface_touch_tick(&t, 100000);                                                                 /* a pause is no lift */
+    assert(lastN == 1 && offered == 4);
+    surface_touch_tick(&t, 40000 + 250001);                                                         /* the device fell silent: up */
+    assert(lastN == 0 && offered == 5 && t.taken == 1 && !n);
+    surface_touch_tick(&t, 900000);
+    assert(offered == 5);
+    /* The taker comes while the pointer drags: the button is let go, without a click. */
+    takes = 0; n = 0;
+    touch(1, 1, 1000, 1000, 0, 0, 1000000); touch(1, 1, 2000, 1000, 0, 0, 1010000);
+    assert(n == 3 && sent[2][0] == 1);
+    takes = 1;
+    touch(1, 1, 2100, 1000, 0, 0, 1020000);
+    assert(n == 4 && sent[3][0] == 0 && t.taken == 2);
+    takes = 0;                                                                                      /* and goes: the pointer starts afresh */
+    touch(0, 0, 0, 0, 0, 0, 1030000);
+    assert(n == 4 && !t.taken);
+    puts("PASS: touch layout, tap, drag, two-finger scroll, right click, silence, turned panel, split frames, a taker of whole frames");
     return 0;
 }

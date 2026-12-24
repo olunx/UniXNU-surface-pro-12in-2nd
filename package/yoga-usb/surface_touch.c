@@ -199,6 +199,7 @@ void surface_touch_report(struct surface_touch *t, const uint8_t *report, uint32
             if (t->map & 1u) { const int32_t was = x; x = y; y = was; }
             if (t->map & 2u) x = RANGE - x;
             if (t->map & 4u) y = RANGE - y;
+            t->gatherId[t->gathered] = l->id[c].present ? field(report, &l->id[c]) : c;
             t->gatherX[t->gathered] = x;
             t->gatherY[t->gathered++] = y;
         }
@@ -208,11 +209,24 @@ void surface_touch_report(struct surface_touch *t, const uint8_t *report, uint32
     int64_t x = 0, y = 0;
     for (uint32_t c = 0; c < t->gathered; ++c) { x += t->gatherX[c]; y += t->gatherY[c]; }
     const uint32_t n = t->gathered;
+    if (t->whole && t->whole(t->ctx, n, t->gatherId, t->gatherX, t->gatherY)) {
+        if (t->buttons) emit(t, 0, 0, 0);                   /* the pointer was held when the taker came: let go, no click */
+        t->mode = IDLE;
+        t->fingers = 0;
+        t->taken = n + 1;
+        ++t->frames;
+        return;
+    }
+    t->taken = 0;
     frame(t, n, n ? (int32_t)(x / n) : 0, n ? (int32_t)(y / n) : 0, now);
 }
 
 void surface_touch_tick(struct surface_touch *t, uint64_t now)
 {
+    if (t->taken > 1 && now - t->last > SILENT_US) {        /* fingers down with the taker and the device fell silent: they are up */
+        t->left = 0;
+        t->taken = t->whole && t->whole(t->ctx, 0, t->gatherId, t->gatherX, t->gatherY) ? 1 : 0;
+    }
     if (t->mode == IDLE) return;
     if (now - t->last > SILENT_US && t->mode != RESTING) {
         t->left = 0;

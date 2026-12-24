@@ -62,6 +62,9 @@ class SurfaceUsbHid : public IOHIDDevice {
     char name[48] = {};
     bool gateAdded = false, stopping = false, reporting = false;
     hid_mt2 *apple = nullptr;                            // a touchpad shown as one of Apple's own (surface_trackpad_publish)
+public:
+    char screen[40] = {};                                // a touch screen of the display with this identifier (surface_screen_publish)
+protected:
     uint8_t query = 0;
     surface_hid_output_t output = nullptr;               // where output reports go; none: to the USB controller's thread
     void *outputContext = nullptr;
@@ -127,7 +130,7 @@ public:
                                       reinterpret_cast<void *>(uintptr_t(length))) : kIOReturnNotReady;
     }
     IOWorkLoop *getWorkLoop() const override { return inputLoop; }
-    OSString *newTransportString() const override { return OSString::withCString(apple ? "I2C" : "USB"); }
+    OSString *newTransportString() const override { return OSString::withCString(apple || screen[0] ? "I2C" : "USB"); }
     OSString *newProductString() const override { return OSString::withCString(name); }
     OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(vendor, 32); }
     OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(product, 32); }
@@ -188,6 +191,11 @@ public:
             setProperty("ReportInterval", 8000, 32);
             return inputReport && setProperty("Built-In", true) && IOHIDDevice::start(provider);
         }
+        // A touch screen of the built-in display (surface_screen.h): macOS 27 routes its fingers to the display named here. Not the
+        // generic pointer behaviour. After onepluspad-2pro-macos's ErhaiTouchHID::publishNative (BSD-2-Clause-Patent).
+        if (screen[0])
+            return inputReport && setProperty("Built-In", true) && setProperty("DisplayIntegrated", true) && setProperty("DigitizerCollectionDispatch", true) &&
+                   setProperty("displayUUID", screen) && IOHIDDevice::start(provider);
         // The generic HID event personality, as for any USB mouse or keyboard.
         return inputReport && setProperty("HIDDefaultBehavior", true) && IOHIDDevice::start(provider);
     }
@@ -398,6 +406,63 @@ extern "C" void *surface_hid_publish(const char *name, uint32_t vendor, uint32_t
                                       uint32_t length, uint32_t longest, surface_hid_output_t output, void *context)
 {
     return publish(name, vendor, product, [&](SurfaceUsbHid *d) { return d->describe(name, vendor, product, location, descriptor, length, longest, output, context); });
+}
+
+// ---- a touch screen of the built-in display -----------------------------------------------------------------------------------------
+static volatile uint32_t gScreenState;
+static SurfaceUsbHid *gScreen;
+// macOS's event driver on the touch screen, as it is first published: the display's identifier goes onto it before WindowServer
+// reads it, and what it says of itself is noted for the log.
+static bool screenDriver(void *, void *, IOService *service, IONotifier *)
+{
+    for (IOService *provider = service->getProvider(); provider; provider = provider->getProvider()) {
+        if (provider != gScreen || !gScreen) continue;
+        uint32_t bits = 1;
+        if (service->getProperty("DisplayIntegrated") == kOSBooleanTrue) bits |= 2;
+        if (service->getProperty("Built-In") == kOSBooleanTrue) bits |= 4;
+        const OSDictionary *digitizer = OSDynamicCast(OSDictionary, service->getProperty("Digitizer"));
+        if (digitizer && digitizer->getObject("collectionDispatch") == kOSBooleanTrue) bits |= 8;
+        if (service->setProperty("displayUUID", gScreen->screen) && OSDynamicCast(OSString, service->getProperty("displayUUID"))) bits |= 16;
+        __atomic_or_fetch(&gScreenState, bits, __ATOMIC_RELEASE);
+        IOLog("Surface input: touch screen: macOS's driver %s is on it: display integrated %u, built in %u, finger collections %u, the display's identifier on it %u\n",
+              service->getMetaClass()->getClassName(), unsigned(bits >> 1 & 1), unsigned(bits >> 2 & 1), unsigned(bits >> 3 & 1), unsigned(bits >> 4 & 1));
+        break;
+    }
+    return true;
+}
+extern "C" uint32_t surface_screen_state(void) { return __atomic_load_n(&gScreenState, __ATOMIC_ACQUIRE); }
+extern "C" void *surface_screen_publish(const char *name, uint32_t vendor, uint32_t product, uint32_t location, const uint8_t *descriptor, uint32_t length,
+                                         uint32_t longest, uint32_t wait_ms)
+{
+    // The display's driver gives the identifier WindowServer knows the panel by (IOMFBUUID; scripts/build-yoga-display.py).
+    char uuid[40] = {};
+    OSDictionary *match = IOService::serviceMatching("NativeLegacyDisplay");
+    IOService *display = match ? IOService::waitForMatchingService(match, uint64_t(wait_ms) * 1000000ull) : nullptr;
+    for (uint32_t waited = 0; display && !uuid[0] && waited <= 5000; waited += 100) {
+        OSObject *o = display->copyProperty("IOMFBUUID");
+        if (const OSString *text = OSDynamicCast(OSString, o)) strlcpy(uuid, text->getCStringNoCopy(), sizeof(uuid));
+        OSSafeReleaseNULL(o);
+        if (!uuid[0]) IOSleep(100);
+    }
+    OSSafeReleaseNULL(display);
+    OSSafeReleaseNULL(match);
+    if (strlen(uuid) != 36) {
+        IOLog("Surface input: touch screen: no display with an identifier (%u characters): not published\n", unsigned(strlen(uuid)));
+        return nullptr;
+    }
+    static IONotifier *watch;
+    if (!watch) {
+        OSDictionary *drivers = IOService::serviceMatching("IOHIDEventService");
+        watch = drivers ? IOService::addMatchingNotification(gIOFirstPublishNotification, drivers, &screenDriver, nullptr) : nullptr;
+        OSSafeReleaseNULL(drivers);
+    }
+    void *device = publish(name, vendor, product, [&](SurfaceUsbHid *d) {
+        strlcpy(d->screen, uuid, sizeof(d->screen));
+        gScreen = d;                                        // before its start: the driver's notification can come during it
+        return d->describe(name, vendor, product, location, descriptor, length, longest, nullptr, nullptr);
+    });
+    if (!device) gScreen = nullptr;
+    return device;
 }
 
 extern "C" void *surface_trackpad_publish(const hid_mt2 *geometry, uint32_t location)
