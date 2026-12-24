@@ -11,8 +11,9 @@
 // - A sleep is announced (the cores stop some seconds later): display off. An event that comes in those seconds (a finger leaving
 //   the pad) raises the line; it is let out at once, 60 ms of display on, so that the wait begins with the line low and its next
 //   rise means a new event. Twenty times at most.
-// - The cores are back and macOS is not fully awake ("in the dark"), each time anew: display on for two seconds, so that what raised
-//   the line can come. A report from the keys or the pad in that time is a person (the caller tells the sleep driver, which makes
+// - The cores are back and macOS is not fully awake ("in the dark"): display on for two seconds if the line is high, so that what raised
+//   it can come (round 87; until then at every return, which lit the keys each time macOS woke for itself. This controller sends the reports of
+//   its cover with the display off, too). A report from the keys or the pad in that time is a person (the caller tells the sleep driver, which makes
 //   the wake a full one); then it stays on. Nothing from a person: display off again, for the sleep macOS goes back to by itself,
 //   and on again whenever the line rises.
 #pragma once
@@ -38,7 +39,7 @@ inline Step step(Watch &w, uint32_t phase, uint32_t count, bool line, uint64_t n
         w.seen = count;
         return w.held ? On : Leave;
     }
-    if (phase == 1) {
+    if (phase == 1 || phase == 3) {                         // 3 (round 87): only the display sleeps; the keys' light goes out with it
         if (!w.held) return now >= w.again ? Off : Leave;
         if (line && w.turns < 20) { ++w.turns; w.again = now + 60; return On; }
         return Leave;
@@ -47,7 +48,7 @@ inline Step step(Watch &w, uint32_t phase, uint32_t count, bool line, uint64_t n
         w.seen = count;
         w.person = false;
         w.again = now + 2000;
-        return w.held ? On : Leave;
+        return w.held && line ? On : Leave;
     }
     if (w.held) {
         if (!line) return Leave;

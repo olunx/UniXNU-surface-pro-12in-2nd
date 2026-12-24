@@ -26,6 +26,7 @@
 extern "C" void _disable_preemption(void);
 extern "C" void _enable_preemption(void);
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);                 // WifiNet.cpp
+extern "C" void nw_wifi_tx_follow(uint32_t now, int allowed);                // surface_wifi_try.c: is what is sent acknowledged, and what to try if not
 extern "C" void nw_wifi_htt_stats(int type);                               // the component's nw_wifi.c: the firmware's statistics, logged as they come
 extern "C" void native_wifi_logf(int level, const char *format, ...) __attribute__((format(printf, 2, 3)));
 
@@ -429,6 +430,13 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
         if (__atomic_exchange_n(&gWake, 0u, __ATOMIC_ACQ_REL)) continue;
         if (!busy) { IOSleep(1); slice = nowNs(); }
         else if (nowNs() - slice >= 4000000) { thread_yield_to_preemption(); slice = nowNs(); }
+        static uint64_t follow;
+        static unsigned tries = 1;                          // surface-wifi-try=0: only watch, change nothing
+        if (nowMs() >= follow) {
+            if (!follow) PE_parse_boot_argn("surface-wifi-try", &tries, sizeof(tries));
+            follow = nowMs() + 1000;
+            nw_wifi_tx_follow(static_cast<uint32_t>(nowMs()), tries != 0);
+        }
         if (nowMs() >= next) {
             next = nowMs() + 30000;
             IOLog("Surface Wi-Fi stack: rounds=%u stage=%u frames=%u beacons=%u networks=%u error=%d memory=%lu peak=%lu of %lu failed=%u\n", gRounds, nw_wifi_stats.stage, nw_wifi_stats.frames,

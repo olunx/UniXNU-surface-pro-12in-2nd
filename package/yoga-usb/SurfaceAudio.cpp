@@ -1158,7 +1158,17 @@ int16_t *soundBuffer(unsigned slot) { return const_cast<int16_t *>(reinterpret_c
 // largest sample of each microphone.
 extern "C" int surface_rail_on(const char *name, unsigned millivolt);
 constexpr uint64_t kMicPins = 0x07760000ull + 6ull * 0x1000ull;     // the audio block's pins 6 (their clock) and 7 (their data)
-constexpr uint32_t kMicClockPin = 1u << 9 | 3u << 6 | 1u << 2, kMicDataPin = 3u << 6 | 1u << 2, kMicPinBits = 0x3ffu;   // function 1, 8 mA, no pull; the clock driven
+constexpr uint32_t kMicPinBits = 0x3ffu;                    // function 1 (bits 5:2), the current (8:6: 2 mA more a step, from 2), the clock driven (9), a pull (1:0)
+// Round 86: the owner hears a hiss in what is recorded, and build bd6694d's log shows it: no gap, no period lost, a floor of about 500
+// of 32768. What this driver chooses itself are the pins and the microphones' clock; 0 is how rounds 84 and 85 had them. The
+// Zenbook A16's Windows driver (snapdragon-hackintosh's record) drives the clock pin with 4 mA and pulls the data down.
+// kern.surface_mic_setting chooses one; kern.surface_sound_check=2 measures them all in one go. Measured on the machine (build e08db67): the hiss is
+// theirs, 299 and 202 in setting 1, 274 and 189 in setting 3, the least of the five, which is the start since round 87.
+struct MicSetting { uint8_t strength, pull, divider; const char *name; };
+constexpr MicSetting kMicSettings[] = {{3, 0, 2, "8 mA, no pull, 2.4 MHz"}, {1, 1, 2, "4 mA, data pulled down, 2.4 MHz"}, {1, 1, 0, "4 mA, data pulled down, 4.8 MHz"},
+                                       {1, 1, 1, "4 mA, data pulled down, 3.2 MHz"}, {0, 1, 2, "2 mA, data pulled down, 2.4 MHz"}};
+constexpr unsigned kMicSettingCount = sizeof kMicSettings / sizeof kMicSettings[0];
+constexpr uint32_t kMicQuietFrames = 3840;                  // the first 80 ms of a start are silence: the filters settle (the first period reached full scale)
 constexpr int32_t kUnread = 0x7fffffff;
 struct Mic {
     bool up, device, stream, started, path, pinned, fresh, railAsked, told;
@@ -1173,10 +1183,12 @@ struct Mic {
     int32_t behindLeast, behindMost;
     uint32_t pinWas[4];
     int rail, gain;
+    uint32_t hush;                                          // frames still to be silenced
+    surfaceSound::Quiet quiet;                              // the hiss between words
 };
 Mic gMic;
 Window gMicBlock, gMicPinWindow;
-volatile int32_t gMicMode = 1, gMicGain = 24;
+volatile int32_t gMicMode = 1, gMicGain = 24, gMicSetting = 3, gMicQuiet = 1;
 ShengAudioDiag *soundNotes(Sound *s) { return reinterpret_cast<ShengAudioDiag *>(reinterpret_cast<uint8_t *>(s->c) + SHENG_AUDIO_DIAG_OFFSET); }
 uint32_t micRead(void *, uint32_t at) { return gMicBlock.read(at); }
 void micWrite(void *, uint32_t at, uint32_t v) { gMicBlock.write(at, v); }
@@ -1255,7 +1267,10 @@ bool micStart(Sound *s, ArAnswer *a, uint32_t *token)
     const bool say = m.starts < 3;
     const uint64_t began = milliseconds();
     const ArFormat format = {48000, 16, kCapChannels};
+    const MicSetting &set = kMicSettings[static_cast<uint32_t>(__atomic_load_n(&gMicSetting, __ATOMIC_ACQUIRE)) % kMicSettingCount];
     ++m.starts;
+    m.hush = kMicQuietFrames;
+    m.quiet.reset();
     if (!m.railAsked) { m.railAsked = true; m.rail = surface_rail_on("L1B_E0", 1800); }     // their supply; stays on
     surface_va_words now = {};
     int path = -9;
@@ -1263,11 +1278,11 @@ bool micStart(Sound *s, ArAnswer *a, uint32_t *token)
     if (ok) {
         for (unsigned i = 0; i < 2; ++i) { m.pinWas[2 * i] = gMicPinWindow.read(i * 0x1000); m.pinWas[2 * i + 1] = gMicPinWindow.read(i * 0x1000 + 4); }
         gMicPinWindow.write(4, 2);
-        gMicPinWindow.write(0, (m.pinWas[0] & ~kMicPinBits) | kMicClockPin);
-        gMicPinWindow.write(0x1000, (m.pinWas[2] & ~kMicPinBits) | kMicDataPin);
+        gMicPinWindow.write(0, (m.pinWas[0] & ~kMicPinBits) | 1u << 9 | static_cast<uint32_t>(set.strength) << 6 | 1u << 2);
+        gMicPinWindow.write(0x1000, (m.pinWas[2] & ~kMicPinBits) | static_cast<uint32_t>(set.strength) << 6 | 1u << 2 | set.pull);
         m.pinned = true;
         m.gain = __atomic_load_n(&gMicGain, __ATOMIC_ACQUIRE);
-        path = surface_va_on(&kMicBlock, m.gain, &now);
+        path = surface_va_on(&kMicBlock, m.gain, set.divider, &now);
         m.path = path == 0;
         ok = m.path;
         if (s->running) soundFeed(s, token);
@@ -1327,8 +1342,13 @@ void micTake(Sound *s, uint32_t *token)
         unsigned first = kCapSlots;
         for (unsigned i = 0; i < kCapSlots; ++i) if (m.slot[i] == 2 && (first == kCapSlots || static_cast<int32_t>(m.order[i] - m.order[first]) < 0)) first = i;
         const uint32_t count = m.bytes[first] / (kCapChannels * 2);
-        captureStore(s->inRing, SHENG_AUDIO_RING_FRAMES, m.next, soundBuffer(kSlots + first), count, m.peak);
         if (count) checkNote(soundBuffer(kSlots + first), count);
+        if (m.hush) {
+            const uint32_t quiet = count < m.hush ? count : m.hush;
+            bzero(soundBuffer(kSlots + first), quiet * kCapChannels * 2);
+            m.hush -= quiet;
+        }
+        captureStore(s->inRing, SHENG_AUDIO_RING_FRAMES, m.next, soundBuffer(kSlots + first), count, m.peak, !m.hush && __atomic_load_n(&gMicQuiet, __ATOMIC_RELAXED) ? &m.quiet : nullptr);
         m.next += count;
         if (!count) ++m.empty;
         else { ++m.periods; if (count != kPeriod) ++m.shorts; m.lastPeriod = milliseconds(); }
@@ -1401,9 +1421,11 @@ void micFollow(Sound *s, ArAnswer *a, uint32_t *token, bool resting)
 constexpr unsigned kCheckPeriods = 240;
 struct Check { bool on; uint32_t count, marks, mark[8]; uint16_t peak[kCheckPeriods]; };
 Check gCheck;
+struct Hiss { bool on; surfaceSound::Octaves of[2]; } gHiss;    // the microphones compared, below
 volatile uint32_t gCheckAsked;
 void checkNote(const int16_t *both, uint32_t frames)
 {
+    if (gHiss.on) for (uint32_t i = 0; i < 2 * frames; ++i) gHiss.of[i & 1].add(both[i]);
     if (!gCheck.on || gCheck.count >= kCheckPeriods) return;
     int32_t most = 0;
     for (uint32_t i = 0; i < 2 * frames; ++i) { const int32_t v = both[i] < 0 ? -static_cast<int32_t>(both[i]) : both[i]; if (v > most) most = v; }
@@ -1458,6 +1480,33 @@ void soundCheck(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
         for (unsigned i = at; i < at + 20 && i < c.count && used < static_cast<int>(sizeof line) - 8; ++i) used += snprintf(line + used, sizeof line - static_cast<size_t>(used), " %u", c.peak[i]);
         IOLog("Surface audio: sound check: %3u:%s\n", at, line);
     }
+}
+// kern.surface_sound_check=2 (round 86): the microphones in each setting for half a second, in a quiet room, with the amplifiers off. For
+// each microphone: how loud what it gives is, whole and by octave. Loudness only, nothing of the sound.
+void micCompare(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
+{
+    const int32_t before = __atomic_load_n(&gMicSetting, __ATOMIC_ACQUIRE);
+    const uint32_t failures = gMic.failures;
+    gCheck = {};
+    if (!soundStart(s, a, token, r, false)) { IOLog("Surface audio: microphones compared: sound's graph did not start\n"); return; }
+    for (unsigned n = 0; n < kMicSettingCount; ++n) {
+        __atomic_store_n(&gMicSetting, static_cast<int32_t>(n), __ATOMIC_RELEASE);
+        if (!micStart(s, a, token)) { IOLog("Surface audio: microphones compared: setting %u did not start\n", n); break; }
+        checkRun(s, token, 250);
+        gHiss = {};
+        gHiss.on = true;
+        checkRun(s, token, 500);
+        gHiss.on = false;
+        micDown(s, a, token, "compared");
+        for (unsigned i = 0; i < 2; ++i) {
+            const surfaceSound::Octaves &o = gHiss.of[i];
+            IOLog("Surface audio: microphones compared: setting %u (%s), microphone %u: %u samples, level %u; from 12 kHz down by octaves %u %u %u %u %u %u %u, below 190 Hz %u\n", n, kMicSettings[n].name, i,
+                  o.samples, o.whole(), o.level(0), o.level(1), o.level(2), o.level(3), o.level(4), o.level(5), o.level(6), o.level(7));
+        }
+    }
+    __atomic_store_n(&gMicSetting, before, __ATOMIC_RELEASE);
+    gMic.failures = failures;                               // a setting that does not work says nothing about the usual one
+    soundStop(s, a, token, r);
 }
 
 bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r, bool stages = true)
@@ -1612,10 +1661,11 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
                 toneAgain(a, token, r, asked);
             } else IOLog("Surface audio: tone again: not now, sound is playing or the system goes to sleep\n");
         }
-        if (__atomic_exchange_n(&gCheckAsked, 0u, __ATOMIC_ACQ_REL)) {
+        if (const uint32_t asked = __atomic_exchange_n(&gCheckAsked, 0u, __ATOMIC_ACQ_REL)) {
             if (!want && !resting && gMic.failures < 3) {
                 if (s->running) soundStop(s, a, token, r);  // only staying up after a sound
-                soundCheck(s, a, token, r);
+                if (asked == 2) micCompare(s, a, token, r);
+                else soundCheck(s, a, token, r);
             } else IOLog("Surface audio: sound check: not now: sound is playing, the system goes to sleep, or the microphones are left alone\n");
         }
         if (milliseconds() - told > 60000) {
@@ -1941,10 +1991,25 @@ extern "C" int surface_mic_gain(int gain)
     if (gain >= 0 && gain <= SURFACE_VA_GAIN_MOST) __atomic_store_n(&gMicGain, gain, __ATOMIC_RELEASE);
     return __atomic_load_n(&gMicGain, __ATOMIC_ACQUIRE);
 }
-extern "C" int surface_sound_check(void)
+extern "C" int surface_mic_quiet(int on)
 {
-    if (!gSound || native_audio_service[0] != 1) return -1;
-    __atomic_store_n(&gCheckAsked, 1u, __ATOMIC_RELEASE);
+    if (!gSound) return -1;
+    if (on == 0 || on == 1) { __atomic_store_n(&gMicQuiet, on, __ATOMIC_RELAXED); IOLog("Surface audio: microphones: hiss between words %s\n", on ? "lowered" : "left alone"); }
+    return __atomic_load_n(&gMicQuiet, __ATOMIC_RELAXED);
+}
+extern "C" int surface_mic_setting(int setting)
+{
+    if (!gSound) return -1;
+    if (setting >= 0 && setting < static_cast<int>(kMicSettingCount)) {      // from the next start of the microphones
+        __atomic_store_n(&gMicSetting, setting, __ATOMIC_RELEASE);
+        IOLog("Surface audio: microphones: setting now %d (%s)\n", setting, kMicSettings[setting].name);
+    }
+    return __atomic_load_n(&gMicSetting, __ATOMIC_ACQUIRE);
+}
+extern "C" int surface_sound_check(int which)
+{
+    if (!gSound || native_audio_service[0] != 1 || which < 1 || which > 2) return -1;
+    __atomic_store_n(&gCheckAsked, static_cast<uint32_t>(which), __ATOMIC_RELEASE);
     return 0;
 }
 extern "C" int surface_tone_ask(int percent)

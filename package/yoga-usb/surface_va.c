@@ -47,9 +47,9 @@ static void decimator_up(const surface_va_io *io, unsigned d, uint32_t gain)
 	wr(io, SURFACE_VA_GAIN(d), gain);
 }
 
-int surface_va_on(const surface_va_io *io, int gain, surface_va_words *now)
+int surface_va_on(const surface_va_io *io, int gain, unsigned divider, surface_va_words *now)
 {
-	const uint32_t g = gain_word(gain), pair = 2u << 1 | 1u;
+	const uint32_t g = gain_word(gain), pair = (divider & 7u) << 1 | 1u;
 	int ok = 1;
 
 	if (!(rd(io, SURFACE_VA_MCLK) & 1u)) {

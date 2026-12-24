@@ -41,18 +41,20 @@ int main()
     // A sleep ended by the cover or the power key: awake before the two seconds are over, the display is on and stays on.
     assert(does(1, 1, false) == Off);
     now += 60000;
-    assert(does(2, 2, false) == On && does(0, 2, false) == Leave && !w.held);
+    assert(does(2, 2, false) == Leave && w.held && does(0, 2, false) == On && !w.held);
     // A sleep called off before the cores stopped: display on again.
     assert(does(1, 2, false) == Off && does(0, 2, false) == On && !w.held);
-    // Back in the dark by itself (count goes up) with nothing on the line, twice: on for two seconds each time, then off.
+    // Back in the dark by itself (count goes up) with nothing on the line, twice: the keys stay dark.
     assert(does(1, 2, false) == Off);
     for (uint32_t count = 3; count < 5; ++count) {
         now += 100000;
-        assert(does(2, count, false) == On);
+        assert(does(2, count, false) == Leave && w.held);
         now += 2000;
-        assert(does(2, count, false) == Off && w.held);
+        assert(does(2, count, false) == Leave && w.held);
     }
     assert(does(0, 4, false) == On);
+    // Only the display sleeps: off, and on again when it wakes.
+    assert(does(3, 4, false) == Off && does(3, 4, false) == Leave && does(0, 4, false) == On && !w.held);
     // The controller refuses the notice (held stays as it was): asked again every time, nothing else changes.
     Watch r = {};
     assert(step(r, 1, 0, false, now) == Off && step(r, 1, 0, false, now) == Off && !r.held && step(r, 0, 0, false, now) == Leave);

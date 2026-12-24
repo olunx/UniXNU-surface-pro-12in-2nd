@@ -52,6 +52,7 @@ struct xhci_stats {
     uint64_t commands, command_failures, transfers, transfer_failures, events;
     uint64_t rx_bytes, tx_bytes, port_changes, stalls;
     uint32_t last_completion, last_port, init_step;
+    uint32_t last_reaped;             /* the completion code of the last xhci_reap that found something */
 };
 
 /* An event pulled off the ring that the current waiter did not ask for. */
@@ -135,6 +136,8 @@ int xhci_post(struct xhci *x, struct xhci_device *d, uint32_t dci,
 int xhci_reap(struct xhci *x, struct xhci_device *d, uint32_t dci, uint32_t length);
 int xhci_send(struct xhci *x, struct xhci_device *d, uint32_t dci,
               uint8_t *buffer, uint32_t length, uint32_t timeout_ms);
+/* After a stall (completion 6) of a bulk endpoint: the controller's side and the device's (CLEAR_FEATURE) start over. 0 = done. */
+int xhci_clear_stall(struct xhci *x, struct xhci_device *d, uint32_t dci);
 
 /* A bulk OUT for a caller that must not wait (a P_CALL payload servicing the
  * link from its own timer). `xhci_send_start` queues one TRB and returns its

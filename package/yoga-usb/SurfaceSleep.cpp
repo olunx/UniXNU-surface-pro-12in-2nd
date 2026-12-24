@@ -25,7 +25,7 @@
 //   at once, but the keys and the pad did not end a sleep and the wake line was never high (some 700 looks in 16 s). The first thing
 //   after a wake by touch was a report from the cover, read before "display on" was told: this controller goes on sending the cover's
 //   reports with the display off, and they wait in the serial port while the cores are off. So the wait also looks at that port:
-//   more received words waiting than when it began end the sleep in the dark, the same way as the line (surface_cover_received,
+//   more received words waiting than when it began end the sleep in the dark, the same way as the line (surface_cover_received until round 87,
 //   SurfaceInput.cpp).
 // - Round 84: the display's own sleep. When the display sleeps with the system awake (idle), macOS asks the backlight to go dark;
 //   SurfaceBacklight.cpp answered with its least brightness, a hundredth, and the panel stayed lit. It now says so here, and the
@@ -36,6 +36,19 @@
 //   Boots 65 and 67 (2026-12-24, build 93c9457): the light went out when asked (after idling, and by pmset displaysleepnow) and was on again within a moment, at
 //   its least brightness: the look that follows a wake (afterWake) lights the panel whenever no sleep of the system is under way.
 //   Round 85: it leaves the panel alone while the display itself sleeps.
+//   Boot of build bd6694d (2026-12-24): out, and on again 69 ms later "by a key, the pad or a touch": the release of the Enter key that
+//   had given the command. Round 86: a report counts from a second and a half after the light went out, and only the first after a pause.
+// - Round 87 (boot of build e08db67, 2026-12-24): the machine slept, and was woken again after less than a second every time, by one word in the cover's serial
+//   port; the same single word had ended every sleep with the cover open since round 83, and lay there through 78 s with it closed. A line error leaves
+//   such a word and ends the receiver's command, so nothing after it was seen either. The wait now receives as the driver does and
+//   looks at what comes: only a report of the keys or the pad (sam_listen) ends the sleep. The controller sends it again when it is not
+//   acknowledged, so the driver gets it after the wake. And nobody tells the controller "display on" in the dark any more unless
+//   its line asks for it: that was the keys' light coming on every few seconds. While only the display sleeps the keys' light is out too.
+// - Round 86, the same boot: with Wi-Fi joined none of three sleeps came about before the owner touched the machine, 17 to 25 seconds after
+//   each was announced. The kernel had told its clients and waited for the power daemon, which itself waits up to 28 seconds for a
+//   client of its own that does not answer (boot 64: "PM response took 28012 ms (110, powerd)", after which the machine slept). The kernel has a
+//   setting for how long it waits, kern.pmtimeout, 30 seconds when 0; everybody else had answered within 1.2 seconds. It is set to 6
+//   here unless a boot argument did. sudo sysctl kern.pmtimeout=30: as before. Who did not answer is then in the log ("PM notification timeout").
 // Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
 // tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
 #include <IOKit/IODeviceMemory.h>
@@ -46,6 +59,11 @@
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#ifndef SURFACE_SLEEP_TEST
+// The words of the log lines stay out of the kernel's constant text, which is short of room (SurfaceAudio.cpp tells why).
+#pragma clang diagnostic ignored "-Wformat-security"
+#define IOLog(words, ...) do { if (0) (IOLog)(words, ##__VA_ARGS__); static char surface_words_[] __attribute__((section("__DATA,__data"))) = words; (IOLog)(surface_words_, ##__VA_ARGS__); } while (0)
+#endif
 
 // ArmCpuSleep.h of the CPU driver, whose headers are not in reach here; sizes as its own test has them.
 struct armcpu_sleep_board {
@@ -57,6 +75,7 @@ struct armcpu_sleep_board {
     void (*tick)(void);
     uint32_t tick_s;
 };
+extern uint32_t gSleepAckTimeout;                          // IOServicePM.cpp, kern.pmtimeout, seconds
 struct armcpu_sleep_stats {
     uint32_t phase, entries, spurious, last_intid, last_reason, cpu_off_failures;
     uint64_t asleep_ticks;
@@ -65,7 +84,7 @@ struct armcpu_sleep_stats {
 static_assert(sizeof(armcpu_sleep_board) == 56 && sizeof(armcpu_sleep_stats) == 48, "not the CPU driver's layout");
 
 extern "C" {
-uint32_t surface_cover_received(void);                      // SurfaceInput.cpp: words waiting in the cover's serial port; a register read, nothing else
+uint32_t surface_cover_listen(int begin, uint32_t heard[4]);   // SurfaceInput.cpp: reports of the cover's keys and pad heard on its serial port since `begin`; register access only
 extern int armcpu_sleep_register(const struct armcpu_sleep_board *board);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 extern volatile int32_t armcpu_sleep_last_cpu_off_rc;
@@ -118,7 +137,8 @@ uint32_t gKeyChannel;                                       // where the arbiter
 volatile uint32_t gReason, gLast;                           // what asks for the wake; what ended the last sleep
 bool gCoverClosed, gTouchReady, gKeyUp, gLightOff, gLineLow; // as the wait began, or since
 volatile uint32_t gHeld, gPerson;                           // the controller was told the display is off (the cover's driver says); a person is at the cover's keys or pad
-uint32_t gLightMode = 2, gLineLooks, gLineHigh, gWordsBegan, gWordsMost;
+uint32_t gLightMode = 2, gLineLooks, gLineHigh, gHeard[4];
+volatile bool gByReport;                                    // the last sleep was ended by a report of the cover's keys or pad
 bool gLineUsable;                                           // pin 71 is what the device tree says, a plain input
 uint32_t gLightWas;
 uint64_t gBegan;
@@ -196,9 +216,7 @@ void look()
         const bool waits = gLineUsable && high(kWakeLine);
         if (!waits) gLineLow = true;
         else { ++gLineHigh; if (gLineLow && !closed && !gReason) gReason = Keys; }
-        const uint32_t words = surface_cover_received();
-        if (words > gWordsMost) gWordsMost = words;
-        if (words > gWordsBegan && !closed && !gReason) gReason = Keys;      // more than waited as the cores stopped
+        if (surface_cover_listen(0, gHeard) && !closed && !gReason) gReason = Keys;      // a report of the keys or the pad
     }
 }
 void prepare()
@@ -209,7 +227,7 @@ void prepare()
     gKeyUp = powerKey() == 0;
     gBegan = ticks();
     gLineLow = gHeld && !(gLineUsable && high(kWakeLine));
-    gWordsBegan = gWordsMost = gHeld ? surface_cover_received() : 0;
+    if (gHeld) (void)surface_cover_listen(1, gHeard);
     lightOff();
 }
 int shouldWake(uint32_t) { return gReason != Nothing; }
@@ -218,7 +236,9 @@ void restore()
     // The light comes back at once only when a person ended the sleep. macOS also wakes by itself for a moment now and then ("Maintenance
     // Sleep" in the log) and draws nothing then: the lit panel showed the old picture (boot 32). For those the light waits for afterWake().
     // The same for the controller's line: whether a person is there is known only when its event has come (surface_sleep_person).
-    if (gReason != Nothing && gReason != Keys) lightOn();
+    // A report of the keys or the pad that was heard (round 87) is a person, not only a line.
+    gByReport = gReason == Keys && gHeard[1];
+    if (gReason != Nothing && (gReason != Keys || gByReport)) lightOn();
     gLast = gReason;
     gPerson = 0;
     gDark = 1;
@@ -288,7 +308,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         tell(1);
         break;
     case kIOMessageSystemWillPowerOn:
-        if (root && gLast && gLast != Keys) root->claimSystemWakeEvent(root, kWakeEvent, name(gLast));
+        if (root && gLast && (gLast != Keys || gByReport)) root->claimSystemWakeEvent(root, kWakeEvent, name(gLast));
         break;
     case kIOMessageSystemWillNotSleep:
     case kIOMessageSystemHasPoweredOn: {
@@ -301,8 +321,8 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         IOLog("Surface sleep: %s by %s%s after %llu s; phase %u, reason %u, looks %u, cores that would not go off %u (%d), light %u\n",
               gSleeps == before ? "did not get to sleep, stopped" : "woken", name(gLast), s.last_reason == 2 ? " (time limit)" : "", s.asleep_ticks / hz, s.phase,
               s.last_reason, s.ticks, s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, unsigned(gLightOff));
-        IOLog("Surface sleep: the controller's line: display told off %u, looked at %u times, high %u, low as the wait began %u; words waiting in the cover's serial port as it began %u, most %u\n",
-              unsigned(gHeld), gLineLooks, gLineHigh, unsigned(gLineLow), gWordsBegan, gWordsMost);
+        IOLog("Surface sleep: the controller's line: display told off %u, looked at %u times, high %u, low as the wait began %u; heard on the cover's serial port in the last wait: %u bytes, %u reports of keys or pad, %u other messages (last of category %x)\n",
+              unsigned(gHeld), gLineLooks, gLineHigh, unsigned(gLineLow), gHeard[0], gHeard[1], gHeard[2], gHeard[3]);
         gLineLooks = gLineHigh = 0;
         if (root && message == kIOMessageSystemHasPoweredOn) root->requestUserActive(root, "surface wake");
         if (message == kIOMessageSystemHasPoweredOn) surface_trackpad_woke();
@@ -344,7 +364,7 @@ void afterWake(uint64_t now)
 {
     After &d = gAfter;
     if (gSleeps != d.seen) {                                // the cores have been off since the last look
-        d = After{gSleeps, gLast == Keys ? uint32_t(Nothing) : uint32_t(gLast), 0, 0, 0, false, !high(kCover), false};
+        d = After{gSleeps, gLast == Keys && !gByReport ? uint32_t(Nothing) : uint32_t(gLast), 0, 0, 0, false, !high(kCover), false};
         if (d.why != Nothing) { d.until = now + 10000; d.next = now; }
     }
     if (!gSleeping) { if (!gDisplayDark) lightOn(); return; }      // round 85: not while the display itself sleeps (boots 65 and 67: this put it on again at once)
@@ -391,6 +411,7 @@ void body(void *, wait_result_t)
         if (IOService::getPMRootDomain()) notifier = registerSleepWakeInterest(sleepWake, nullptr, nullptr);
         if (!notifier) IOSleep(250);
     }
+    if (!gSleepAckTimeout) gSleepAckTimeout = 6;
     IOLog("Surface sleep: CPU driver %d, notifications %u, cover %s, touch pin %s\n", r, unsigned(notifier != nullptr), high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
     if (r || !notifier) thread_terminate(current_thread());
     IOSleep(60000);                                         // not while the desktop is still coming up
@@ -442,7 +463,7 @@ extern "C" void surface_sleep_report(void)
 extern "C" uint32_t surface_sleep_waking(void) { return (gSleeping && gDark) || (gWoke && milliseconds() - gWoke < 3000); }
 
 // For the keyboard cover's driver (SurfaceInput.cpp, round 82). Phase: 0 awake, 1 a sleep is announced and the cores have not stopped
-// yet, 2 the cores are back and macOS has not said it is fully awake ("in the dark"); the count of sleeps so far tells one dark
+// yet, 2 the cores are back and macOS has not said it is fully awake ("in the dark"), 3 only the display sleeps; the count of sleeps so far tells one dark
 // stretch from the next. The driver says whether the controller holds its events back (only then does the wait look at its line),
 // and when a report from the keys or the pad has come in the dark: a person is there.
 // From the backlight's service: macOS asked for no light (0) or for some again (1). From the cover's input: a person is at the keys
@@ -452,13 +473,22 @@ extern "C" void surface_sleep_light(int on)
 {
     if (!gPins.at || (!on && !surface_display_off) || (on == 2 && (gSleeping || !gLightDue))) return;
     static uint32_t told[3];
+    static uint64_t out, report;                            // ms: the light went out; the last report since
+    const uint64_t now = milliseconds();
+    if (on == 2) {
+        const uint64_t pause = now - report;
+        report = now;
+        // The key that gave the command goes up again, a finger leaves the pad: not a person asking for the screen. Reports that never pause
+        // count after four seconds: somebody is there after all.
+        if (now - out < 1500 || (pause < 400 && now - out < 4000)) return;
+    } else if (!on && !gDisplayDark) out = report = now;
     const unsigned how = on == 2 ? 2 : on ? 1 : 0;
     const bool was = gLightDue != 0;
     if (on) lightOn();
     else { lightOff(); gDisplayDark = gLightDue; }
     if (was != (gLightDue != 0) && ++told[how] <= 4) IOLog("Surface sleep: panel light %s for the display's own sleep (%u times)\n", how == 2 ? "on again, by a key, the pad or a touch," : how ? "on again" : "out", told[how]);
 }
-extern "C" uint32_t surface_sleep_phase(void) { return !gSleeping ? 0 : gDark ? 2 : 1; }
+extern "C" uint32_t surface_sleep_phase(void) { return !gSleeping ? (gDisplayDark ? 3 : 0) : gDark ? 2 : 1; }
 extern "C" uint32_t surface_sleep_count(void) { return gSleeps; }
 // The line counts only where it is what the device tree says: a plain input (function 0, not driven).
 extern "C" void surface_sleep_held(int held)

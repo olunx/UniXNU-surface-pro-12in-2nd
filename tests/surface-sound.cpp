@@ -84,6 +84,25 @@ int main()
         captureStore(ring, 8, 6, both, 4, peak);                             // around the ring's end: the mean of the two channels
         assert(ring[6] == 200 && ring[7] == -300 && ring[0] == 32767 && ring[1] == -16384 && ring[2] == 9 && peak[0] == 32768 && peak[1] == 32767);
     }
+    {   // The hiss between words: lowered to an eighth or so above 3 kHz; what is louder passes unchanged, and so does all of it in the first tenth of a second.
+        static Quiet quiet;
+        quiet.reset();
+        uint32_t seed = 1;
+        int32_t before = 0;
+        uint64_t in = 0, out = 0, changed = 0;
+        for (unsigned i = 0; i < 5 * 48000; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            const int32_t white = static_cast<int32_t>(seed >> 23) - 256, hiss = white - before;      // rises with the frequency, as the machine's does
+            before = white;
+            const bool loud = i >= 4 * 48000;                                 // then something loud at 6 kHz: a period of eight samples
+            static const int32_t wave[8] = {0, 7071, 10000, 7071, 0, -7071, -10000, -7071};
+            const int32_t v = hiss + (loud ? wave[i & 7] : 0), w = quiet.take(v);
+            if (i < 4800) changed += w != v;
+            if (i >= 2 * 48000 && i < 4 * 48000) { in += static_cast<uint64_t>(v * v); out += static_cast<uint64_t>(w * w); }
+            if (i >= 4 * 48000 + 480) changed += w != v;
+        }
+        assert(out * 16 < in && !changed);
+    }
     puts("PASS: sound device: the timeline, what to hand over (in step, held up, too far behind), a period out of the ring, the loudness ceiling");
     return 0;
 }

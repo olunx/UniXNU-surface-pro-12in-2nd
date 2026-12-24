@@ -198,6 +198,13 @@ int main(void)
     chip[0xe8][0x41] = 2;
     assert(surface_backlight_look(&light, &bus) == 0 && light.bits == 6 && light.most == 63 && light.least == 1 && light.clock_hz == 32768);
 
+    /* Full brightness asked for by a change of size is left aside; a person's own is not. */
+    machine(); assert(surface_backlight_look(&light, &bus) == 0);
+    assert(surface_backlight_stays(&light, light.most, 900, 90000, 90300) && surface_backlight_stays(&light, light.most, 900, 90000, 91499));
+    assert(!surface_backlight_stays(&light, light.most, 900, 90000, 91500) && !surface_backlight_stays(&light, light.most - 1u, 900, 90000, 90300));
+    assert(!surface_backlight_stays(&light, light.most, light.most, 90000, 90300) && !surface_backlight_stays(&light, light.most, 900, 25000, 25040));
+    assert(!surface_backlight_stays(&light, light.most, 900, 0, 300));
+
     version = 0x70000000u;
     assert(surface_spmi_open(&bus) == SURFACE_SPMI_VERSION);
     printf("PASS: backlight over the power chip's arbiter (%u transfers)\n", transfers);

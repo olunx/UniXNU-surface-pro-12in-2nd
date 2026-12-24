@@ -4,7 +4,8 @@
 made-up ones. What reaches the console: which Wi-Fi programs and stand-ins run and how the newest crashes ended; the services that
 ended, counted; launchd's state of the peer-to-peer service and its words about it, counted; the later lines that speak of a scan,
 power or a failure; the call graph of airportd's sample and nothing else of it. No address, no name of a network. Without Wi-Fi in
-the boot arguments nothing is written."""
+the boot arguments nothing is written. The Wi-Fi page's sample; the power service's lines, once for each wake; the store of app pictures
+thrown away once and never again, with nothing beside it touched."""
 import os, plistlib, stat, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -48,11 +49,20 @@ AUDIO = """2026-12-23 13:11:00.100 Df coreaudiod[310:4c] HALS_PlugInManager: loa
 2026-12-23 13:11:00.200 Df coreaudiod[310:4c] routine tick
 2026-12-23 13:11:01.000 E  Core-Audio-Driver-Service[322:5d] ShengAudio: open failed 0xe00002c7 from 10.0.0.7
 """
+POWER = '''2026-12-24 10:00:00 +0800 Notification\tDisplay is turned off
+2026-12-24 10:00:30 +0800 PM Client Acks\tDelays to Sleep notifications: [com.apple.example is slow(30000 ms)]
+2026-12-24 10:00:31 +0800 Sleep\tEntering Sleep state due to 'Software Sleep pid=108' path /Users/somebody/x
+2026-12-24 10:00:32 +0800 Assertions\tPID 1 Created
+'''
+ICONS = '''2026-12-24 10:01:00.100 E  iconservicesagent[467:1a] Failed to draw icon 0x7ff0 11111111-2222-3333-4444-555555555555
+2026-12-24 10:01:00.200 E  iconservicesagent[467:1b] Failed to draw icon 0x7ff1 11111111-2222-3333-4444-555555555556
+2026-12-24 10:01:01.200 Df iconservicesagent[467:1b] drew one
+'''
 REPORT = '{"app_name":"usermanagerd","timestamp":"2026-12-23 13:10:55.00 +0800"}\n{\n  "exception" : {"type":"EXC_CRASH","signal":"SIGABRT"},\n' \
          '  "termination" : {"code":6,"indicator":"Abort trap: 6"},\n  "asi" : {"libsystem_c.dylib":["abort() called"]},\n  "threads" : []\n}\n'
 
 
-def run(script, bootargs, sample=True):
+def run(script, bootargs, sample=True, wake=False, again=False):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / 'log.txt').write_text(LOG)
@@ -61,26 +71,41 @@ def run(script, bootargs, sample=True):
         (work / 'audio.txt').write_text(AUDIO)
         (work / 'HAL/ShengAudio.driver').mkdir(parents=True)
         (work / 'reports').mkdir()
+        (work / 'power.txt').write_text(POWER)
+        (work / 'icons.txt').write_text(ICONS)
+        stores = [work / 'Caches/com.apple.iconservices.store', work / 'folders/ab/cd/C/com.apple.iconservices', work / 'folders/ab/cd/C/com.apple.iconservices.store']
+        beside = [work / 'Caches/other', work / 'folders/ab/cd/C/com.apple.other', work / 'folders/zz/cd/C/com.apple.iconservices']
+        for folder in stores + beside:
+            folder.mkdir(parents=True)
+        (work / 'db').mkdir()
+        if again:
+            (work / 'db/org.surface.icons-anew-1').touch()
         (work / 'reports/usermanagerd-2026-12-23-131055.ips').write_text(REPORT)
-        tools = {'log': 'case "$*" in *coreaudiod*) cat "%s";; *xpcproxy*) cat "%s";; *launchd*) cat "%s";; *) cat "%s";; esac' % (work / 'audio.txt', work / 'proxy.txt', work / 'launchd.txt', work / 'log.txt'),
+        tools = {'log': 'case "$*" in *iconservices*) cat "%s";; *coreaudiod*) cat "%s";; *xpcproxy*) cat "%s";; *launchd*) cat "%s";; *) cat "%s";; esac' % (work / 'icons.txt', work / 'audio.txt', work / 'proxy.txt', work / 'launchd.txt', work / 'log.txt'),
                  'ps': 'echo "  205 01:11 /usr/libexec/airportd"; echo "  311 00:40 /private/var/ngpu/bin/unixnu-absentd"; echo "  9 00:01 /usr/sbin/other"; echo "  310 01:02 /usr/sbin/coreaudiod"',
                  'sample': ('while [ $# -gt 0 ]; do [ "$1" = -file ] && out=$2; shift; done; cat > "$out" <<\'EOF\'\n' + SAMPLE + 'EOF') if sample
                            else 'echo "sample: cannot examine process" >&2; exit 1',
                  'launchctl': 'echo "$2 = {"; echo "	path = /System/Library/LaunchDaemons/${2#system/}.plist"; echo "	state = spawn scheduled"; echo; echo "	username = _wifip2pd"; echo "	last exit code = 78: EX_CONFIG"; echo "}"',
-                 'sysctl': 'echo "%s"' % bootargs, 'sleep': 'echo "$1" >> "%s"' % (work / 'slept')}
+                 'sysctl': ('case "$*" in *waketime*) echo x >> "%s"; if [ %d = 1 ] && [ $(wc -l < "%s") -ge 3 ]; then echo "{ sec = 9 }"; else echo "{ sec = 1 }"; fi;; *) echo "%s";; esac'
+                            % (work / 'asked', wake, work / 'asked', bootargs)),
+                 'sleep': 'echo "$1" >> "%s"' % (work / 'slept'), 'pmset': 'cat "%s"' % (work / 'power.txt'), 'pkill': 'echo "$3" >> "%s"' % (work / 'killed')}
         for name, body in tools.items():
             (work / name).write_text('#!/bin/sh\n' + body + '\n')
             (work / name).chmod(stat.S_IRWXU)
-        for name in ('rm', 'grep', 'awk', 'head', 'tail', 'sed', 'cut', 'sort', 'uniq', 'tr', 'ls'):
+        for name in ('rm', 'grep', 'awk', 'head', 'tail', 'sed', 'cut', 'sort', 'uniq', 'tr', 'ls', 'touch'):
             (work / name).symlink_to(subprocess.run(['sh', '-c', 'command -v ' + name], capture_output=True, text=True, check=True).stdout.strip())
         here = script.replace('/usr/sbin/', str(work) + '/').replace('/usr/bin/', str(work) + '/').replace('/bin/sleep', str(work / 'sleep'))
         for name in ('ps', 'launchctl', 'ls'):
             here = here.replace('/bin/' + name + ' ', str(work / name) + ' ')
-        here = here.replace('/bin/rm', str(work / 'rm')).replace('/dev/console', str(work / 'console')).replace('/private/tmp/', str(work) + '/')
+        here = here.replace('/bin/rm', str(work / 'rm')).replace('/dev/console', str(work / 'console')).replace('/private/tmp/', str(work) + '/').replace('/private/var/folders', str(work / 'folders')).replace('/private/var/db', str(work / 'db')).replace('/Library/Caches', str(work / 'Caches'))
         here = here.replace('/Library/Logs/DiagnosticReports', str(work / 'reports')).replace('/Library/Audio/Plug-Ins/HAL', str(work / 'HAL'))
         here = here.replace('/Library/LaunchAgents/', str(work) + '/').replace('> ' + str(work / 'console'), '>> ' + str(work / 'console'))
         assert subprocess.run(['sh', '-c', here], env={'PATH': os.environ['PATH']}).returncode == 0
         console = (work / 'console').read_text() if (work / 'console').exists() else ''
+        thrown = 'wifi' in bootargs and not again
+        assert all(f.exists() != thrown for f in stores) and all(f.exists() for f in beside)
+        assert (work / 'db/org.surface.icons-anew-1').exists() == (thrown or again)
+        assert ((work / 'killed').read_text().split() if (work / 'killed').exists() else []) == (['iconservicesd', 'iconservicesagent'] if thrown else [])
         slept = (work / 'slept').read_text().split() if (work / 'slept').exists() else []
         return console.replace(str(work), '<work>'), slept
 
@@ -90,7 +115,7 @@ with tempfile.TemporaryDirectory() as work:
     job = plistlib.loads((Path(work) / 'Library/LaunchDaemons/org.surface.wifi-log.plist').read_bytes())
 script = job['ProgramArguments'][2]
 assert job['ProgramArguments'][:2] == ['/bin/sh', '-c'] and job['UserName'] == 'root' and job['RunAtLoad'] is True
-assert subprocess.run(['sh', '-n', '-c', script]).returncode == 0 and script.count('> /dev/console') == 6
+assert subprocess.run(['sh', '-n', '-c', script]).returncode == 0 and script.count('> /dev/console') == 11
 assert '/usr/libexec/wifip2pd' not in script and 'plutil' not in script and 'codesign' not in script     # no program of Apple's is named to be read or run
 
 out, slept = run(script, 'surface-on=wifi:4,bt:2 -v')
@@ -100,7 +125,13 @@ respawn = [l for l in lines if l.startswith('Surface respawn: ')]
 why = [l for l in lines if l.startswith('Surface wifi why: ')]
 later = [l for l in lines if l.startswith('Surface wifi log: ')]
 sample = [l for l in lines if l.startswith('Surface wifi sample: ')]
-assert slept == ['45', '60'] and len(p2p) + len(respawn) + len(why) + len(later) + len(sample) == len(lines)
+icons = [l[len('Surface icons: '):] for l in lines if l.startswith('Surface icons: ')]
+page = [l for l in lines if l.startswith('Surface settings sample: ')]
+assert [s for s in slept if s != '20'] == ['45', '60', '300'] and slept.count('20') == 90
+assert len(p2p) + len(respawn) + len(why) + len(later) + len(sample) + len(icons) + len(page) == len(lines)
+assert len(page) == 2 * len(sample) and 'mach_msg2_trap' in page[3]          # the page's, then airportd's
+assert icons[0] == 'the store of app pictures was thrown away once, to be made anew' and len(icons) == 3 and icons[1] == icons[2], icons
+assert icons[1].split()[0] == '2' and 'iconservicesagent[N] Failed to draw icon 0xN <id>' in icons[1], icons
 assert out.index('Surface wifi p2p: ') < out.index('Surface respawn: ') < out.index('Surface wifi why: ') < out.index('Surface wifi log: ') < out.index('Surface wifi sample: ')
 # Which run, the stand-in among them; the newest report's name, and how that program ended, with the library's own message.
 assert len(p2p) == 7 and 'airportd' in p2p[0] and 'unixnu-absentd' in p2p[1] and not any('other' in l for l in p2p), p2p
@@ -129,4 +160,8 @@ out, slept = run(script, 'surface-on=wifi:4', False)
 assert 'Surface wifi sample: no sample:' in out and 'cannot examine process' in out and 'Surface wifi log: ' in out
 out, slept = run(script, 'surface-on=5g:3 -v')
 assert out == '' and slept == []
-print('PASS: Wi-Fi service log job: who runs, how crashes ended, the peer-to-peer service\'s state, the later lines, the sample\'s call graph; the audio service\'s lines when the sound device is asked for; names and addresses out; nothing without Wi-Fi')
+out, slept = run(script, 'surface-on=wifi:4', wake=True, again=True)
+power = [l[len('Surface power log: '):] for l in out.splitlines() if l.startswith('Surface power log: ')]
+assert len(power) == 2 and 'com.apple.example is slow(30000 ms)' in power[0] and 'Entering Sleep' in power[1] and 'path /Users/<user>/x' in power[1], power
+assert 'somebody' not in out and 'thrown away' not in out
+print('PASS: Wi-Fi service log job: who runs, how crashes ended, the peer-to-peer service\'s state, the later lines, the sample\'s call graph; the audio service\'s lines when the sound device is asked for; the Wi-Fi page\'s sample; the power service\'s lines after a wake; the store of app pictures thrown away once; names and addresses out; nothing without Wi-Fi')

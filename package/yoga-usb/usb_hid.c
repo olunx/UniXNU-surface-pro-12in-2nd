@@ -109,6 +109,8 @@ static void drop_node(struct usb_hid *h, uint32_t index)
         if (node->interface[n].client) usb_hid_detach(node->interface[n].client);
         node->interface[n].client = NULL;
     }
+    if (node->storage.client) usb_storage_detach(node->storage.client);
+    node->storage.client = NULL;
     xhci_drop(&h->controller, &node->device);
     node->used = 0;
 }
@@ -228,6 +230,30 @@ static int start_hid(struct usb_hid *h, struct usb_hid_node *node, const uint8_t
     return 0;
 }
 
+/* 0 = in use, 1 = not a disk, negative = failed. */
+static int start_storage(struct usb_hid *h, struct usb_hid_node *node, const uint8_t *config, uint32_t bytes)
+{
+    struct usb_storage_endpoints e;
+    static const uint32_t type[2] = {2, 6};         /* bulk OUT, bulk IN */
+    if (!usb_storage_find(config, bytes, node->device.speed, &e) || h->broken >= 5) return 1;
+    if (control_out(h, node, 0x00, 9, e.configuration, 0) < 0) return -40;
+    if (xhci_configure_endpoints(&h->controller, &node->device, e.dci, type, e.packet, e.burst, 2)) return -41;
+    struct usb_storage *s = &node->storage;
+    memset(s, 0, sizeof(*s));
+    s->x = &h->controller;
+    s->device = &node->device;
+    s->out = e.dci[0];
+    s->in = e.dci[1];
+    s->buffer = h->bulk;
+    s->command = h->bulk + USB_STORAGE_BYTES;
+    s->status = h->bulk + USB_STORAGE_BYTES + 64;
+    const int opened = usb_storage_open(s);
+    usb_hid_log("disk: step, block size, blocks (thousands), write protected", (uint32_t)-opened, s->block, (uint32_t)(s->blocks / 1000), s->protected_);
+    if (opened) return opened == -2 || opened == -4 ? 1 : -50 + opened;
+    s->client = usb_storage_attach(s, node->vendor, node->product);
+    return s->client ? 0 : 1;
+}
+
 /* The device answers at its default address: find out what it is. 0 = in use, 1 = of no interest, negative = failed. */
 static int identify(struct usb_hid *h, struct usb_hid_node *node)
 {
@@ -256,7 +282,8 @@ static int identify(struct usb_hid *h, struct usb_hid_node *node)
     uint8_t *config = h->scratch + USB_HID_DESCRIPTOR;
     for (uint32_t n = 0; n < total; n++) ((volatile uint8_t *)config)[n] = ((const volatile uint8_t *)h->scratch)[n];
     read_name(h, node, device[15]);
-    return start_hid(h, node, config, total);
+    const int hid = start_hid(h, node, config, total);
+    return hid == 1 ? start_storage(h, node, config, total) : hid;
 }
 
 static void finish_node(struct usb_hid *h, struct usb_hid_node *node, int result, uint8_t *state)
@@ -279,12 +306,17 @@ static void add_root(struct usb_hid *h, uint32_t port)
     if (!node) return;
     h->root_port = port;
     int result = -1;
+    h->root_tries++;
+    /* Plugged in a moment ago: the contacts settle and the device starts up before it is reset (USB 2.0, 7.1.7.3: 100 ms; more each time).
+     * A stick failed at its address on the owner's machine without this (boot of 2026-12-24, build bd6694d). */
+    xhci_delay_us(150000 * h->root_tries);
     if (xhci_reset_usb2_port(&h->controller, port) && !(result = xhci_address_device(&h->controller, &node->device, port)))
         result = identify(h, node);
     finish_node(h, node, result, NULL);
     if (result) {
         h->root_port = 0;
-        h->rejected_port = port;
+        if (result < 0 && h->root_tries < 4) h->root_again = xhci_now_us() + 1000000;       /* once more, with the controller started anew */
+        else h->rejected_port = port;
     }
 }
 
@@ -348,9 +380,17 @@ static void stop_all(struct usb_hid *h)
 static void scan(struct usb_hid *h)
 {
     struct xhci *x = &h->controller;
-    if (h->rejected_port && !(xhci_portsc(x, h->rejected_port) & 1u)) h->rejected_port = 0;
+    if (h->rejected_port && !(xhci_portsc(x, h->rejected_port) & 1u)) { h->rejected_port = 0; h->root_tries = 0; }
+    if (h->root_again) {
+        if (xhci_now_us() < h->root_again) return;
+        h->root_again = 0;
+        h->running = 0;
+        return;
+    }
     if (h->root_port && !(xhci_portsc(x, h->root_port) & 1u)) {
         usb_hid_log("root port empty", h->root_port, 0, 0, 0);
+        h->root_tries = 0;
+        h->broken = 0;
         stop_all(h);
         h->running = 0;                                          /* a fresh arena for the next device */
         return;
@@ -361,8 +401,9 @@ static void scan(struct usb_hid *h)
             /* Speeds from 4 on are SuperSpeed ports; mice and keyboards are on the USB 2 side of any hub. */
             if (!(status & 1u) || ((status >> 10) & 15) >= 4 || port == h->rejected_port) continue;
             add_root(h, port);
-            break;
+            return;
         }
+        if (!h->rejected_port) h->root_tries = 0;                /* nothing is plugged in */
         return;
     }
     for (uint32_t n = 0; n < USB_HID_NODES; n++) {
@@ -415,7 +456,8 @@ uint32_t usb_hid_service(struct usb_hid *h)
         if (xhci_init(x, h->base, h->dma, h->bus, h->bytes)) return 0;
         h->step = 2;
         h->scratch = xhci_alloc(x, 2 * USB_HID_DESCRIPTOR, 4096);
-        if (!h->scratch) return 0;
+        h->bulk = xhci_alloc(x, USB_STORAGE_BYTES + 128, USB_STORAGE_BYTES);
+        if (!h->scratch || !h->bulk) return 0;
         h->running = 1;
         h->scanned = 0;
     }
@@ -435,6 +477,14 @@ uint32_t usb_hid_service(struct usb_hid *h)
     for (uint32_t n = 0; n < USB_HID_NODES; n++) {
         struct usb_hid_node *node = &h->node[n];
         if (!node->used || node->failed) continue;
+        if (node->storage.client && node->storage.broken) {
+            usb_hid_log("disk stopped answering (slot, completion)", node->device.slot, x->stats.last_completion, 0, 0);
+            h->errors++;
+            h->broken++;
+            node->failed = 1;
+            h->scanned = 0;
+            continue;
+        }
         for (uint32_t k = 0; k < node->interfaces; k++) {
             struct usb_hid_interface *i = &node->interface[k];
             if (!i->client) continue;

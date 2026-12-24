@@ -161,7 +161,6 @@ volatile int gCoverState, gTouchState, gBluetoothState;                      // 
 
 // ---- The keyboard cover -----------------------------------------------------------------------------------------------------------
 
-const volatile uint32_t *gCoverWords;                        // the port's count of received words, set once the port runs
 struct Cover {
     Registers gcc, uart, pins;
     surfaceCover::Watch sleep;                              // what the controller was told about the display (SurfaceCoverSleep.h)
@@ -245,7 +244,6 @@ int coverStart()
     if (!pinFunction("cover", pins, 90, 1, 0) || !pinFunction("cover", pins, 91, 1, 0)) return -3;
     if (!clocks(kCoverEngine, gCover->gcc)) return -3;
     if (!gCover->uart.open(kCoverEngine.registers, 0x4000)) return -4;
-    gCoverWords = gCover->uart.place(0x804);
     static const geni_uart_io io = {nullptr, [](void *, uint32_t at) { return gCover->uart.read(at); },
                                     [](void *, uint32_t at, uint32_t v) { gCover->uart.write(at, v); }, [](void *, uint32_t us) { IODelay(us); }};
     const int started = geni_uart_start(&gCover->line, &io, wrapperVersion(kCoverEngine), 1);
@@ -758,12 +756,19 @@ extern "C" int surface_camera_bus(unsigned device, const uint8_t *out, unsigned 
 
 // For the wait of a sleep (SurfaceSleep.cpp, round 83): how many received words wait in the cover's serial port (GENI RX FIFO status).
 // Called with the other cores off and interrupts masked: one register read.
-extern "C" uint32_t surface_cover_received(void)
+extern "C" uint32_t surface_cover_listen(int begin, uint32_t heard[4])
 {
-    uint32_t value = 0;
-    uint64_t esr = 0;
-    const volatile uint32_t *at = gCoverWords;
-    return at && yoga_safe_mmio_rd32(at, &value, &esr) ? value & 0x1ffffffu : 0;
+    static struct sam_listen ear;
+    if (gCoverState != 1 || !gCover || gCover->uart.faulted) return 0;
+    if (begin) bzero(&ear, sizeof(ear));
+    uint8_t bytes[64];
+    for (unsigned n = 0; n < 8; ++n) {
+        const uint32_t got = geni_uart_receive(&gCover->line, bytes, sizeof(bytes));
+        if (!got) break;
+        (void)sam_listen(&ear, bytes, got);
+    }
+    if (heard) { heard[0] = ear.bytes; heard[1] = ear.keys; heard[2] = ear.others; heard[3] = ear.last; }
+    return ear.keys;
 }
 
 extern "C" void surface_input_probe(void)

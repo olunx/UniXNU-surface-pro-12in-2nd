@@ -261,6 +261,7 @@ body = once(body, 'putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumbe
 # flicker this way. surface-fbwait=0: as before.
 body = once(body, 'class NativeLegacyDisplay;\nstatic NativeLegacyDisplay *gDirectDisplay=nullptr;', '''extern "C" bool surface_display_waits(void);
 extern "C" uint32_t surface_sleep_waking(void);
+extern "C" void surface_backlight_resized(void);          // SurfaceBacklight.cpp: macOS asks for full brightness right after a new size
 extern "C" volatile uint32_t surface_display_asked;       // package/yoga-usb/surface_backlight_ctl.c: pixels across, from the menu bar tool
 extern "C" void surface_display_gave_up(void);
 extern "C" bool surface_display_blank(void);
@@ -396,6 +397,7 @@ body = once(body, """        if(colorID!=kDisplayColorID || timingID!=kDisplayTi
                 timingID=(uint32_t)(kDisplayTimingID+gSurfaceModeNow);
             } else {
                 surfaceChoose(surfaceMode);
+                surface_backlight_resized();
                 IOLog("Yoga FB: macOS chose size %u of %u: it draws at %ux%u for the panel's %ux%u\\n",surfaceMode+1,gSurfaceModeCount,gSurfaceTold[0],gSurfaceTold[1],
                       gSurfacePanel[0],gSurfacePanel[1]);
             }

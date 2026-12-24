@@ -682,6 +682,7 @@ int xhci_reap(struct xhci *x, struct xhci_device *d, uint32_t dci, uint32_t leng
     struct xhci_event event;
     if (!await_event(x, TRB_TRANSFER_EVENT, d->pending[dci], &event, 0)) return 0;
     d->pending[dci] = 0;
+    x->stats.last_reaped = event.code;
     if (event.code != XHCI_SUCCESS && event.code != XHCI_SHORT_PACKET) {
         x->stats.transfer_failures++;
         if (event.code == 6) x->stats.stalls++;
@@ -690,6 +691,16 @@ int xhci_reap(struct xhci *x, struct xhci_device *d, uint32_t dci, uint32_t leng
     uint32_t moved = length - (event.status & 0xffffff);
     x->stats.rx_bytes += moved;
     return (int)moved;
+}
+
+int xhci_clear_stall(struct xhci *x, struct xhci_device *d, uint32_t dci)
+{
+    struct xhci_event event;
+    if (dci < 2 || dci >= XHCI_MAX_DCI || !d->ep[dci].base) return -1;
+    if (command(x, 0, (TRB_RESET_ENDPOINT << 10) | (dci << 16) | (d->slot << 24), &event, 500)) return -2;
+    if (xhci_control(x, d, 0x02, 1, 0, (dci >> 1) | (dci & 1 ? 0x80u : 0u), NULL, 0, 1000) < 0) return -3;
+    return command(x, (dma_address(x, d->ep[dci].base) + d->ep[dci].index * XHCI_TRB_SIZE) | d->ep[dci].cycle,
+                   (TRB_SET_TR_DEQUEUE << 10) | (dci << 16) | (d->slot << 24), &event, 500) ? -4 : 0;
 }
 
 int xhci_send(struct xhci *x, struct xhci_device *d, uint32_t dci,

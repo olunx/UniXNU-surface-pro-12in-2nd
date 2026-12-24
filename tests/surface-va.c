@@ -35,7 +35,7 @@ int main(void)
 	surface_va_words w;
 
 	fresh();
-	assert(surface_va_on(&io, 24, &w) == 0 && !clockWrites && slept == 18);
+	assert(surface_va_on(&io, 24, 2, &w) == 0 && !clockWrites && slept == 18);
 	assert(word[0x000 / 4] == 1 && word[0x004 / 4] == 1 && word[0x080 / 4] == 2);
 	assert(word[0x084 / 4] == 5 && word[0x094 / 4] == 0);                /* their clock on at a quarter; out of reset */
 	assert(word[0x100 / 4] == 0x10 && word[0x108 / 4] == 0x20 && !(word[0x104 / 4] & 1) && !(word[0x10c / 4] & 1));
@@ -61,11 +61,11 @@ int main(void)
 
 	fresh();                                                              /* the master clock is off: nothing is written */
 	word[0] = 0;
-	assert(surface_va_on(&io, 24, &w) == -1 && !writes && w.clock == 0);
+	assert(surface_va_on(&io, 24, 2, &w) == -1 && !writes && w.clock == 0);
 
 	fresh();                                                              /* the microphones' clock word takes nothing: off again */
 	deaf = 0x084;
-	assert(surface_va_on(&io, 24, &w) == -2 && !clockWrites);
+	assert(surface_va_on(&io, 24, 2, &w) == -2 && !clockWrites);
 	assert(word[0x100 / 4] == 0 && word[0x108 / 4] == 0 && (word[0x400 / 4] & 0x30) == 0x10 && (word[0x480 / 4] & 0x30) == 0x10);
 
 	puts("PASS: microphone part: both microphones on (inputs, rate, high-pass, gain, their clock), the block's clocks never written, gain held to 0..40, off, refusals");
