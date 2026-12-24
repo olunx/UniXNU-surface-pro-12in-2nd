@@ -2,8 +2,14 @@
 // surface-ufs=1: a read-only look at the internal storage, once, 50 s after the kernel: its size, whether its partition table can be read, and how fast
 // it reads. Windows and its files are not changed: surface_ufs.c sends no command that writes, and no macOS disk appears. Only what this port needs to
 // know is logged: no names, no serial numbers, no contents. If the firmware left the controller off, that is all there is to say; nothing is switched on.
+//
+// sudo sysctl kern.surface_inner=1 (branch optim): the same look, at once, and after it the question surface_inner.c answers: is there a
+// partition of this port's own types on the internal disk, and what does its first block say. This is the check that has to pass on the
+// real disk before the installer exists: both copies of the partition table read and agreeing, and today the answer "nothing of ours, nowhere
+// to write". It reads only. ufs_allow is called nowhere in this file, so ufs_write cannot write a block.
 #include "SurfaceSwitch.h"
 #include "surface_ufs.h"
+#include "surface_inner.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -28,8 +34,42 @@ uint32_t look(volatile uint32_t *at, uint32_t offset)
     return at && yoga_safe_mmio_rd32(at + offset / 4, &v, &esr) ? v : 0xffffffffu;
 }
 volatile uint32_t *gHost;
+volatile uint32_t gBusy;
 
-int storage()
+// Where this port may write, as the disk's own table says. Reads only.
+void places(ufs *u, uint32_t blocks)
+{
+    static const inner_io io = {nullptr, [](void *c, uint64_t block, uint32_t count, uint8_t *out) {
+        ufs *d = static_cast<ufs *>(c);
+        if (block > 0xffffffffu || count > INNER_PIECE || ufs_read(d, 0, static_cast<uint32_t>(block), static_cast<uint16_t>(count), INNER_BLOCK)) return 1;
+        memcpy(out, d->memory + UFS_DATA_AT, count * INNER_BLOCK);
+        return 0;
+    }, nullptr, nullptr};
+    inner_io mine = io;
+    mine.ctx = u;
+    uint8_t *scratch = static_cast<uint8_t *>(IOMallocData(5 * INNER_BLOCK));
+    if (!scratch) return;
+    inner_place place = {};
+    const int found = inner_find(&mine, blocks, scratch, &place);
+    static const char *const why[] = {"found", "the disk did not answer", "no partition table", "the partition table does not check out", "its two copies differ",
+                                      "no partition of this port's: there is nowhere to write", "a type of this port's is there twice", "a partition of this port's reaches into another"};
+    IOLog("Surface storage: places: %d, %s\n", found, -found < 8 && found <= 0 ? why[-found] : "?");
+    if (!found) {
+        IOLog("Surface storage: places: %u partitions in use; store %llu blocks (%llu GB) from block %llu; loader %llu blocks from block %llu\n", place.partitions,
+              place.store_blocks, place.store_blocks * INNER_BLOCK / 1000000000, place.store_first, place.loader_blocks, place.loader_first);
+        inner_store store = {};
+        const int opened = inner_open(&mine, &place, scratch, &store);
+        if (opened) IOLog("Surface storage: store: %d, %s\n", opened, opened == INNER_NO_STORE ? "not made yet" : "not read");
+        else
+            IOLog("Surface storage: store: system %llu of %llu blocks, state %u; logs %llu of %llu, state %u; data %llu of %llu, state %u (2: complete)\n",
+                  store.region[0].used, store.region[0].blocks, store.region[0].state, store.region[1].used, store.region[1].blocks, store.region[1].state,
+                  store.region[2].used, store.region[2].blocks, store.region[2].state);
+    }
+    IOLog("Surface storage: write commands sent %u, turned away %u (both are 0: this look only reads)\n", u->written, u->refused);
+    IOFreeData(scratch, 5 * INNER_BLOCK);
+}
+
+int storage(bool where)
 {
     // As the probe (SurfaceProbe.cpp): power domain on, the bus clocks running; a block without a clock is not touched.
     volatile uint32_t *gcc = map(0x00100000, 0x1f0000, kIOMapReadOnly);
@@ -87,16 +127,18 @@ int storage()
         const uint64_t us = (end - begin) / 1000 + 1;
         IOLog("Surface storage: read %u KiB in %llu us, %llu MB/s: %d\n", done * 256, us, uint64_t(done) * 262144 / us, r);
     }
+    if (!r && where) places(u, blocks);
     bzero(u->memory, bytes);
     ufs_leave(u);
     return r;
 }
 
-void body(void *, wait_result_t)
+void body(void *where, wait_result_t)
 {
-    IOSleep(50000);
-    const int result = storage();
+    if (!where) IOSleep(50000);
+    const int result = storage(where != nullptr);
     IOLog("Surface storage: %s (%d)\n", !result ? "the internal storage can be read" : result == UFS_NOT_RUNNING ? "left off by the firmware, not touched" : "stopped", result);
+    __atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);
     thread_terminate(current_thread());
 }
 }  // namespace
@@ -104,6 +146,23 @@ void body(void *, wait_result_t)
 extern "C" void surface_ufs_probe(void)
 {
     if (surfaceSwitch("ufs") != 1) return;
+    uint32_t idle = 0;
+    if (!__atomic_compare_exchange_n(&gBusy, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else __atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);
+}
+
+// kern.surface_inner=1 (surface_optim_ctl.c). 0: started; 1: a look is running already, or no thread.
+extern "C" int surface_inner_look(void)
+{
+    uint32_t idle = 0;
+    if (!__atomic_compare_exchange_n(&gBusy, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(body, reinterpret_cast<void *>(uintptr_t(1)), &thread) == KERN_SUCCESS) {
+        thread_deallocate(thread);
+        return 0;
+    }
+    __atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);
+    return 1;
 }
