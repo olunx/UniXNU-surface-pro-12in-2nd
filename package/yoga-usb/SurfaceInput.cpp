@@ -27,6 +27,7 @@ uint32_t surface_sleep_phase(void);                         // SurfaceSleep.cpp:
 uint32_t surface_sleep_count(void);
 void surface_sleep_held(int held);
 void surface_sleep_person(void);
+void surface_sleep_light(int on);                           // 2: a person is here; the panel's light on again if the display's own sleep put it out
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
 }
@@ -205,6 +206,7 @@ void coverInput(void *, void *client, const uint8_t *bytes, uint32_t length)
         surface_sleep_person();
         IOLog("Surface cover: a report in the dark after a sleep: a person is here\n");
     }
+    surface_sleep_light(2);
     const bool pad = surface_trackpad_is(client);
     if (pad) surface_trackpad_input(bytes, length, microseconds());
     else surface_trackpad_key(microseconds());
@@ -347,7 +349,11 @@ void touchEngine()
     for (const auto &s : set) r.write(s.at, s.value);
 }
 
-void touchDeliver(void *, const uint8_t *report, uint32_t length) { surface_touch_report(&gTouch->pointer, report, length, microseconds()); }
+void touchDeliver(void *, const uint8_t *report, uint32_t length)
+{
+    surface_sleep_light(2);                                 // a finger on the screen: as a key (coverInput)
+    surface_touch_report(&gTouch->pointer, report, length, microseconds());
+}
 
 int touchStart()
 {

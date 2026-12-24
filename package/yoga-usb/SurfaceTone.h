@@ -48,6 +48,22 @@ inline uint32_t configDevice(uint8_t *out, uint32_t capacity, uint32_t port, uin
     return ar_set_cfg(out, capacity, port, token, AR_APM_IID, params, 4);
 }
 
+// The microphones' device (round 84). UniXNU-sheng's request opens a source on a chip's own interface already
+// (ar_open_mic_device: MODULE_ID_CODEC_DMA_SOURCE); its settings name another machine's interface, so they are made here: the
+// microphone part's interface (type 3, "VA"), its first transmit pair (index 1), as many channels as the format has.
+inline uint32_t configMic(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f)
+{
+    const uint32_t interface[3] = {3, 1, (1u << f->channels) - 1}, factor = 1, power = 0;
+    uint8_t format[12];
+    const uint32_t one = 1;
+    memcpy(format, &f->rate, 4); memcpy(format + 4, &f->bits, 2); memcpy(format + 6, &f->channels, 2); memcpy(format + 8, &one, 4);
+    const ArParam params[4] = {{AR_IID_MIC_DMA, kFormat, sizeof format, format},
+                               {AR_IID_MIC_DMA, kFrameFactor, 4, reinterpret_cast<const uint8_t *>(&factor)},
+                               {AR_IID_MIC_DMA, kInterface, sizeof interface, reinterpret_cast<const uint8_t *>(interface)},
+                               {AR_IID_MIC_DMA, kPowerMode, 4, reinterpret_cast<const uint8_t *>(&power)}};
+    return ar_set_cfg(out, capacity, port, token, AR_APM_IID, params, 4);
+}
+
 // One period of 1 kHz at 48 kHz, a tenth of full scale (-20 dB). Round 74 began at a thirtieth (-30 dB) because the amplifiers' gain is
 // not known; that tone played (boot 57) and the owner did not notice it, so it is three times the amplitude now, still far from full.
 constexpr int16_t kWave[48] = {0, 428, 848, 1254, 1638, 1995, 2317, 2600, 2838, 3028, 3165, 3249, 3277, 3249, 3165, 3028, 2838, 2600, 2317, 1995, 1638, 1254, 848, 428, 0, -428, -848, -1254, -1638, -1995, -2317, -2600, -2838, -3028, -3165, -3249, -3277, -3249, -3165, -3028, -2838, -2600, -2317, -1995, -1639, -1254, -848, -428};

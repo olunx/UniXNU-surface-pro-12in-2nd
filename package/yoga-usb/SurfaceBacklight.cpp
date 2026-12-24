@@ -5,8 +5,9 @@
 //   3  and for macOS: a service CoreBrightness takes for the built-in display's backlight, so the slider and the keys work.
 // The output and the bus are in surface_backlight.c (host test tests/surface-backlight.c). The clock, divider, resolution and switches the
 // firmware set are kept; a brightness is the pulse width alone, never below a hundredth of the range, so the panel does not go dark here.
-// A request to turn the light off (macOS sends one when the display sleeps) is answered with the least brightness and counted: turning
-// the panel off and on again belongs to the display's sleep, which this board does not have yet.
+// A request to turn the light off (macOS sends one when the display sleeps) is answered with the least brightness and counted; since
+// round 84 the sleep driver is told as well, which puts the panel's light out by its pin and on again at the next brightness
+// (SurfaceSleep.cpp, surface_sleep_light; where that driver does not run nothing more happens).
 //
 // What macOS needs of the service is taken from UniXNU-sheng's package/AppleARMBacklight.cpp (BSD-2-Clause-Patent), which found it on its
 // own board: CoreBrightness looks for backlight-control = true and takes the service for the built-in display's only if it conforms to
@@ -39,6 +40,7 @@ extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, ui
 void surface_backlight_probe(void);
 int surface_backlight_get(void);
 int surface_backlight_ask(int percent);
+void surface_sleep_light(int on);                           // SurfaceSleep.cpp: the panel's light by its pin
 }
 
 namespace {
@@ -189,10 +191,12 @@ public:
         if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
             const int32_t wanted = int32_t(nits->unsigned32BitValue());
             if (wanted <= 0) __atomic_add_fetch(&gDark, 1, __ATOMIC_RELAXED);
+            surface_sleep_light(wanted > 0);
             width = surface_backlight_for_nits(&gLight, wanted, kTopNits);
         } else if (OSNumber *level = OSDynamicCast(OSNumber, dictionary->getObject("brightness"))) {
             const int32_t wanted = int32_t(level->unsigned32BitValue());
             if (wanted <= 0) __atomic_add_fetch(&gDark, 1, __ATOMIC_RELAXED);
+            surface_sleep_light(wanted > 0);
             width = wanted < int32_t(gLight.least) ? gLight.least : wanted > int32_t(gLight.most) ? gLight.most : uint32_t(wanted);
         } else {
             return kIOReturnSuccess;

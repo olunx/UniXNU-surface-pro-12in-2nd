@@ -57,6 +57,7 @@ extern "C" { void surface_trackpad_woke(void) { ++padWoke; } void surface_sleep_
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
 static uint32_t coverWords;                                 // words waiting in the cover's serial port
 extern "C" uint32_t surface_cover_received(void) { return coverWords; }
+extern "C" { int surface_display_off = 1; }
 
 void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }
 void press(bool down) { regs[key + 0x18] = down ? 0x80 : 0; }
@@ -169,6 +170,16 @@ int main()
     gLast = Key; sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.size() == 1 && claims[0] == "power key");
     sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); assert(active == 1 && strstr(lines, "woken by power key"));
     sleepNow("cover"); assert(!asleepCalls); now += 6 * second; sleepNow("cover"); assert(asleepCalls == 1);                                // not right after waking
+    // Round 84: the display's own sleep. The backlight's service says macOS asked for no light, and for some again.
+    assert(lit()); surface_sleep_light(0); assert(!lit()); surface_sleep_light(0); assert(!lit()); surface_sleep_light(1); assert(lit()); surface_sleep_light(1); assert(lit());
+    surface_sleep_light(0); sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); assert(!lit());     // dark already when the system's sleep comes
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit());
+    assert(strstr(lines, "panel light out for the display's own sleep (1 times)") && strstr(lines, "panel light on again for the display's own sleep (1 times)"));
+    surface_sleep_light(2); assert(lit());                                                              // a key while it is lit: nothing
+    surface_sleep_light(0); assert(!lit()); surface_sleep_light(2); assert(lit() && strstr(lines, "on again, by a key, the pad or a touch,"));    // the brightness did not come: a key does it
+    surface_sleep_light(0); sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); surface_sleep_light(2); assert(!lit());     // not while the system goes to sleep
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit());
+    surface_display_off = 0; surface_sleep_light(0); assert(lit()); surface_display_off = 1;           // switched off: the light stays
     // A sleep called off: the light that went out at the announcement is on again.
     assert(lit()); sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); assert(!lit());
     sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit() && surface_sleep_phase() == 0 && strstr(lines, "the controller's line: display told off 0"));

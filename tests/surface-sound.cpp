@@ -58,6 +58,32 @@ int main()
     assert(same == loud);
     quieter(loud.data(), ceilingQ15(20));
     assert(loud[0] == -6553 && loud[1] == 6552 && loud[4] == 0 && loud[5] == 0 && loud[6] == 0 && loud[2 * kPeriod - 1] == 6552);
+    {   // The microphones: where a captured period goes (lead of one period: the ring is written two periods ahead of now).
+        Place q = capturePlace(5000, 100000, 480, 480, true);                 // the first after a start: placed afresh
+        assert(q.moved && q.at == 100000 + 960 - 480);
+        uint64_t next = q.at + 480, now = 100000;
+        for (unsigned n = 0; n < 2000; ++n) {                                // in step, and late by up to 12 ms now and then: one behind the other
+            now += 480;
+            q = capturePlace(next, now + (n % 7 == 3 ? 576 : 0), 480, 480, false);
+            assert(!q.moved && q.at == next);
+            next += 480;
+        }
+        q = capturePlace(next, now + 480 + 800, 480, 480, false);              // 26 ms late: the plug-in has read past it; afresh
+        assert(q.moved && q.at == now + 480 + 800 + 480);
+        next = q.at + 480; now += 480 + 800;
+        q = capturePlace(next, now + 480 * 5, 480, 5 * 480, false);                // five come back at once after a hold-up of 50 ms: still in step
+        assert(!q.moved && q.at == next);
+        q = capturePlace(next, now, 480, 4 * 480, false);                          // four at once without the time having passed: too far ahead
+        assert(q.moved && q.at == now + 960 - 4 * 480);
+        assert(capturePlace(0, 100, 1920, 480, true).at == 0);                 // never before the timeline's beginning
+        q = capturePlace(7000, 7000 - 480 + 1440 - 720, 1920, 480, false);     // a lead of four periods: the band lies three periods lower
+        assert(!q.moved);
+        int16_t ring[8] = {9, 9, 9, 9, 9, 9, 9, 9};
+        const int16_t both[8] = {100, 300, -200, -400, 32767, 32767, -32768, 0};
+        int32_t peak[2] = {};
+        captureStore(ring, 8, 6, both, 4, peak);                             // around the ring's end: the mean of the two channels
+        assert(ring[6] == 200 && ring[7] == -300 && ring[0] == 32767 && ring[1] == -16384 && ring[2] == 9 && peak[0] == 32768 && peak[1] == 32767);
+    }
     puts("PASS: sound device: the timeline, what to hand over (in step, held up, too far behind), a period out of the ring, the loudness ceiling");
     return 0;
 }

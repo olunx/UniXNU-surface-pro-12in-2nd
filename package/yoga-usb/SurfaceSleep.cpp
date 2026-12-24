@@ -27,6 +27,12 @@
 //   reports with the display off, and they wait in the serial port while the cores are off. So the wait also looks at that port:
 //   more received words waiting than when it began end the sleep in the dark, the same way as the line (surface_cover_received,
 //   SurfaceInput.cpp).
+// - Round 84: the display's own sleep. When the display sleeps with the system awake (idle), macOS asks the backlight to go dark;
+//   SurfaceBacklight.cpp answered with its least brightness, a hundredth, and the panel stayed lit. It now says so here, and the
+//   panel's light goes out by the same pin as for a sleep; the next brightness above nothing puts it on again
+//   (surface_sleep_light). Should that brightness not come, a report from the keys, the pad or the touchscreen while the system is awake puts it on
+//   as well (SurfaceInput.cpp), and so does every wake from a sleep. sudo sysctl kern.surface_display_off=0 (surface_backlight_ctl.c):
+//   as before, from then on. Only where this driver runs (platform-sleep=1).
 // Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
 // tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
 #include <IOKit/IODeviceMemory.h>
@@ -435,6 +441,19 @@ extern "C" uint32_t surface_sleep_waking(void) { return (gSleeping && gDark) || 
 // yet, 2 the cores are back and macOS has not said it is fully awake ("in the dark"); the count of sleeps so far tells one dark
 // stretch from the next. The driver says whether the controller holds its events back (only then does the wait look at its line),
 // and when a report from the keys or the pad has come in the dark: a person is there.
+// From the backlight's service: macOS asked for no light (0) or for some again (1). From the cover's input: a person is at the keys
+// or the pad or touches the screen (2), which counts only while no sleep of the system is under way (that has its own way back).
+extern "C" int surface_display_off;                         // surface_backlight_ctl.c: 1 unless switched off while the system runs
+extern "C" void surface_sleep_light(int on)
+{
+    if (!gPins.at || (!on && !surface_display_off) || (on == 2 && (gSleeping || !gLightDue))) return;
+    static uint32_t told[3];
+    const unsigned how = on == 2 ? 2 : on ? 1 : 0;
+    const bool was = gLightDue != 0;
+    if (on) lightOn();
+    else lightOff();
+    if (was != (gLightDue != 0) && ++told[how] <= 4) IOLog("Surface sleep: panel light %s for the display's own sleep (%u times)\n", how == 2 ? "on again, by a key, the pad or a touch," : how ? "on again" : "out", told[how]);
+}
 extern "C" uint32_t surface_sleep_phase(void) { return !gSleeping ? 0 : gDark ? 2 : 1; }
 extern "C" uint32_t surface_sleep_count(void) { return gSleeps; }
 // The line counts only where it is what the device tree says: a plain input (function 0, not driven).

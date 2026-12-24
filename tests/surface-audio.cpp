@@ -157,6 +157,13 @@ static unsigned toneBuffers;                                // buffers of the to
 static int tonePeak;
 static std::vector<int16_t> played;                                     // the sound device's periods as the processor got them, in order
 static std::vector<uint32_t> playedAt;                                  // and the buffer each came in
+// The microphones: empty buffers the processor was handed, in order; it fills one every 10 ms with both channels (the left a
+// count of frames folded, the right four more), and gives back what it still holds, empty, when the stream is stopped.
+struct Asked { uint32_t token, low; uint16_t from, to; };
+static std::vector<Asked> reads;
+static uint64_t captured, captureDue;
+static bool micTest, micDeaf;                                // somebody records in the middle of the first sound; the processor never fills a buffer
+static int16_t heardWave(uint64_t k) { return static_cast<int16_t>(k % 15000 + 10); }
 static struct Peer {
     QcomSmem memory; QcomSmemPartition part; QcomGlink link; QcomQrtr names; QcomGlinkChannel *router, *audio; bool up, linked, asked, told, open; uint32_t queries;
     uint8_t a[8 * 1200], b[20 * 512]; std::vector<std::vector<uint8_t>> out; std::vector<uint32_t> clocks;
@@ -194,7 +201,22 @@ static void audioIn(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t n)
         else if (p.opcode == AR_OP_WRITE && !refused) { op = AR_OP_WRITE_DONE; memcpy(body, p.payload, 8); body[8] = 0x44; bytes = 16; }
         else { op = GPR_OP_BASIC_RESULT; memcpy(body, &p.opcode, 4); body[4] = refused ? 2 : 0; bytes = 8; }
     }
+    else if (p.opcode == AR_OP_READ) {                      // an empty buffer for the microphones: answered when it is filled (processor())
+        uint32_t low, high, handle, count; memcpy(&low, p.payload, 4); memcpy(&high, p.payload + 4, 4); memcpy(&handle, p.payload + 8, 4); memcpy(&count, p.payload + 12, 4);
+        assert(high == 1 && handle == 0x44 && count == 1920 && p.dst_port == AR_IID_CAP_SHMEM && low >= kLowBuffer + 8 * 4096 && (low - kLowBuffer) % 4096 == 0 && (low - kLowBuffer) / 4096 < 12);
+        for (auto &r : reads) assert(r.low != low);
+        if (reads.empty()) captureDue = now + 10000000ull;
+        reads.push_back({p.token, low, static_cast<uint16_t>(p.src_port), static_cast<uint16_t>(p.dst_port)});
+        return;
+    }
     else assert(!"unexpected request");
+    if (p.opcode == AR_OP_GRAPH_STOP) for (; !reads.empty(); reads.erase(reads.begin())) {     // what it holds comes back empty, before the stop's answer
+        uint8_t done[36] = {}, o2[512];
+        memcpy(done + 4, &reads[0].low, 4); done[8] = 1; done[12] = 0x44;
+        const GprPacket r2 = {0, 0, 0, p.src_domain, p.dst_domain, reads[0].to, reads[0].from, reads[0].token, AR_OP_READ_DONE, nullptr, 0};
+        const uint32_t k2 = gpr_encode(o2, sizeof o2, &r2, done, sizeof done);
+        assert(k2); dsp.out.push_back({o2, o2 + k2});
+    }
     const GprPacket r = {0, 0, 0, p.src_domain, p.dst_domain, p.dst_port, p.src_port, p.token, op, nullptr, 0};
     const uint32_t k = gpr_encode(out, sizeof out, &r, body, bytes);
     assert(k); dsp.out.push_back({out, out + k});
@@ -203,6 +225,18 @@ static std::vector<std::vector<uint8_t>> routerQueue;
 static void processor()
 {
     if (!started || silent) return;
+    while (!micDeaf && !reads.empty() && now >= captureDue) {             // a period heard: the oldest buffer filled and given back
+        int16_t *to = reinterpret_cast<int16_t *>(chip[kLowBuffer].data() + (reads[0].low - kLowBuffer));
+        for (unsigned i = 0; i < 480; ++i, ++captured) { to[2 * i] = heardWave(captured); to[2 * i + 1] = static_cast<int16_t>(heardWave(captured) + 4); }
+        uint8_t done[36] = {}, o2[512];
+        const uint32_t bytes = 1920;
+        memcpy(done + 4, &reads[0].low, 4); done[8] = 1; done[12] = 0x44; memcpy(done + 16, &bytes, 4);
+        const GprPacket r2 = {0, 0, 0, 2, 1, reads[0].to, reads[0].from, reads[0].token, AR_OP_READ_DONE, nullptr, 0};
+        const uint32_t k2 = gpr_encode(o2, sizeof o2, &r2, done, sizeof done);
+        assert(k2); dsp.out.push_back({o2, o2 + k2});
+        reads.erase(reads.begin());
+        captureDue += 10000000ull;
+    }
     if (!dsp.up) {
         dsp.memory = {chip[kSmem].data(), uint32_t(kSmemBytes)};
         assert(!qcom_smem_partition(&dsp.memory, 2, 0, &dsp.part));
@@ -250,6 +284,8 @@ extern "C" int surface_sound_ceiling(int percent);
 extern "C" int surface_tone_ask(int percent);
 
 static bool noTone;
+static std::vector<int16_t> heard;                          // what the audio server read from the input ring, frame by frame; 0 where nothing was there
+static uint64_t serverRead;
 static bool sleepTest;                                      // the system sleeps in the middle of the first sound and comes back
 static size_t playedAsleep[2];
 static void audioServer()
@@ -276,6 +312,19 @@ static void audioServer()
         toneBuffers = 0; tonePeak = 0;
     }
     if (turn == 600 && !sleepTest) assert(surface_tone_ask(10) == 0);       // while sound plays: refused with a line
+    if (micTest && turn >= 400 && turn < 1000) {            // somebody records: the plug-in reads the input ring up to its safety offset behind now, and notes it
+        ShengAudioDiag *d = reinterpret_cast<ShengAudioDiag *>(reinterpret_cast<uint8_t *>(c) + SHENG_AUDIO_DIAG_OFFSET);
+        const uint64_t t = surfaceSound::framesAt(now, c->out_anchor_host, c->ticks_per_frame_q32), to = t - c->in_lead_frames;
+        uint64_t from = serverRead > to - 512 ? serverRead : to - 512;
+        const int32_t behind = static_cast<int32_t>(t - from);
+        if (!d->behind_max || behind < d->behind_min) d->behind_min = behind;
+        if (behind > d->behind_max) d->behind_max = behind;
+        const int16_t *ring = static_cast<const int16_t *>(gSound->in->getBytesNoCopy());
+        const bool ready = c->state & ShengAudioInputReady;
+        if (!ready || to > c->in_written) d->in_misses = d->in_misses + 1;
+        for (; from < to; ++from) heard.push_back(ready && from < c->in_written ? ring[from % 65536] : 0);
+        serverRead = to;
+    }
     const bool playing = (turn >= 5 && turn < 1505) || (turn >= 2600 && turn < 3100);
     if (turn == 5 || turn == 2600) { assert(!sheng_audio_request(ShengAudioStartOutput)); serverWritten = 0; }
     if (turn == 1505 || turn == 3100) assert(!sheng_audio_request(ShengAudioStopOutput));
@@ -333,8 +382,8 @@ extern "C" int surface_rail_on(const char *name, unsigned millivolt) { calls.pus
 static void reset()
 {
     chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0; gTranslated = nullptr; gSound = nullptr; gTonePlayed = false; gGraphQuiet = false;
-    played.clear(); playedAt.clear(); serverTurns = 0; serverWritten = 0; classesRegistered = 0; for (auto &word : native_audio_service) word = 0;
-    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {0x07660000ull, 0x1000}, {kLowBuffer, 0x10000}})
+    played.clear(); playedAt.clear(); serverTurns = 0; serverWritten = 0; reads.clear(); captured = 0; captureDue = 0; heard.clear(); serverRead = 0; classesRegistered = 0; for (auto &word : native_audio_service) word = 0;
+    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {kMicPins, 0x2000}, {0x07660000ull, 0x1000}, {kLowBuffer, 0x10000}})
         chip[r.first].assign(r.second, r.first == kCode || r.first == kTree ? 0xee : 0);
     uint32_t *m = words(kSmem); const uint32_t toc = (kSmemBytes - 0x1000) / 4;
     m[toc] = 0x434f5424; m[toc + 1] = 1; m[toc + 2] = 2;
@@ -343,6 +392,8 @@ static void reset()
     uint32_t *a = words(kAoss); a[0] = 0x4d41494c; a[1] = 1; a[13] = 0x80; a[14] = 0x100;
     words(kSpeakerLink)[0] = linkVersion; words(kResetPin)[0] = 0x1c3; words(kResetPin)[1] = 0; words(kResetPin)[0x400] = 0x1c1; words(kResetPin)[0x401] = 1;
     words(kBusPins)[0] = 0x1c5; words(kBusPins)[0x400] = 0x3c1;
+    words(kMicPins)[0] = 0x101; words(kMicPins)[1] = 0; words(kMicPins)[0x400] = 0x001; words(kMicPins)[0x401] = 1;
+    words(0x07660000ull)[0x094 / 4] = 0x80; words(0x07660000ull)[0x400 / 4] = 0x10; words(0x07660000ull)[0x480 / 4] = 0x10;
     if (twoThere) { uint32_t *l = words(kSpeakerLink); l[0x5064 / 4] = 1; l[0x1090 / 4] = 1u << 2 | 2u << 4; l[0x5050 / 4] = 1u << 16; l[0x5040 / 4] = 0xf45;
                     l[0x538 / 4] = 0x02170221; l[0x540 / 4] = 0x02170220; }
     dsp.graph.clear(); dsp.mapped = 0;
@@ -526,6 +577,55 @@ int main()
         for (; at < played.size() / 2; ++at) assert(!played[2 * at]);                     // silence for the half minute it stays up, then down
         assert(said("sound: stays up 30 s, found up 1 times, starts not waited out 0"));
     }
+    // Round 84, the microphones. Somebody records from 0.8 s to 2 s into the first sound: reads of the input ring that go on start
+    // them (supply, pins, the block's path, the device and the stream, four buffers out), what the processor fills is read in order,
+    // each frame once, the mean of both; sound goes on undisturbed meanwhile; three seconds after the last read they are down again
+    // (stream and device stopped and closed, path off, pins as they were), with sound's graph still up.
+    micTest = true;
+    assert(run(8) == 1);
+    assert(gSound->starts == 1 && gSound->kept == 1 && !gSound->failures && !gSound->refused && !gSound->leftOut && !gSound->busy);
+    assert(gMic.starts == 1 && !gMic.failures && !gMic.up && !gMic.refused && !gMic.moved && !gMic.shorts && gMic.periods > 100 && gMic.peak[0] > 5000 && gMic.peak[1] == gMic.peak[0] + 4);
+    assert(said("microphones: start 1: supply 0, pins 101/0 1/1 now 2c4 c4, part 0 at 24 dB (clock 1, their clock 5, inputs 10 20, paths 24 24)") && said("microphones: device opened: answer 2001005, status 0"));
+    assert(said("microphones: start 1: listening after") && said("microphones: after 2 s: ") && said("microphones: stop 1 (nobody reads): ") && said("part off 0 (0 14 14)") && said("microphones: stream closed: answer 2001005, status 0"));
+    assert(calls.end() != std::find(calls.begin(), calls.end(), "rail L1B_E0 1800"));
+    assert(words(kMicPins)[0] == 0x101 && words(kMicPins)[1] == 0 && words(kMicPins)[0x400] == 0x001 && words(0x07660000ull)[0x084 / 4] == 0);
+    assert(!(gSound->c->state & (ShengAudioInputRunning | ShengAudioInputReady)) && reads.empty());
+    {
+        size_t at = 0, most = 0, run_ = 0, gaps = 0;
+        while (at < heard.size() && !heard[at]) ++at;                               // until they listen: silence
+        assert(at > 100 * 48 / 10 && at < heard.size() - 30000);                    // started within a third of a second of reads going on (the first comes 0.8 s in)
+        const size_t first = at;
+        for (; at + 1 < heard.size(); ++at) {
+            if (!heard[at] || !heard[at + 1]) { ++gaps; run_ = 0; continue; }
+            const int next = heard[at] == 15011 ? 12 : heard[at] + 1;                          // the mean of n and n + 4 is n + 2; n runs from 10 to 15009
+            assert(heard[at + 1] == next);
+            if (++run_ > most) most = run_;
+        }
+        assert(!gaps && most > 30000 && heard[first] >= 12);                        // every frame once and in order, to the last read
+    }
+    {
+        size_t at = 0;
+        for (unsigned session = 0; session < 2; ++session) {                        // and sound as without them
+            while (at < played.size() / 2 && !played[2 * at]) ++at;
+            assert(at < played.size() / 2 && played[2 * at] == tune(firstWritten[session]));
+            uint64_t t = firstWritten[session];
+            for (; at < played.size() / 2 && played[2 * at]; ++at, ++t) assert(played[2 * at] == tune(t) && played[2 * at + 1] == tune(t));
+            assert(t - firstWritten[session] > (session ? 20000u : 60000u));
+        }
+    }
+    assert(surface_mic_mode(-1) == 1 && surface_mic_mode(7) == 1 && surface_mic_gain(-1) == 24 && surface_mic_gain(41) == 24);
+    lingerSeconds = 0;                                      // sound stops while they listen: down first, then sound's graph
+    assert(run(8) == 1 && gMic.starts == 1 && !gMic.up && said("microphones: stop 1 (nobody reads): ") == false && said("microphones: stop 1 (sound stops): ") && !gSound->failures);
+    {
+        const auto closed = std::find(dsp.graph.rbegin(), dsp.graph.rend(), AR_OP_MEM_UNMAP);
+        assert(closed != dsp.graph.rend() && reads.empty());
+    }
+    micDeaf = true;                                         // the processor never fills a buffer: down after a second and counted as a failure; sound as before
+    assert(run(8) == 1 && gMic.starts >= 1 && gMic.failures == gMic.starts && !gMic.up && said("microphones: nothing for ") && said("microphones: stop 1 (nothing came): ") && !gSound->failures && !gSound->leftOut && gSound->done > 200);
+    micDeaf = false;
+    refuseAt = 0;
+    micTest = false;
+    lingerSeconds = 30;
     // Level 9, for every day: the tone's four seconds go through the graph as silence, and the device is there as at level 8.
     toneBuffers = 0; tonePeak = 0;
     assert(run(9) == 1 && said("buffer 12 taken after") && said("sound: device for macOS published (service state 1)") && toneBuffers == 12 && tonePeak == 0 && gSound->starts == 1);
@@ -566,6 +666,6 @@ int main()
     crash = true;       assert(run(2) == -80 && calls.back() == "bus off" && calls[calls.size() - 2] == "stop 36"); crash = false;   // stopped, and the bus voter taken back
     silent = true;      assert(run(2) == -80); silent = false;
     std::swap(file[0], file[1]); assert(run(2) == -45 && calls.empty()); std::swap(file[0], file[1]);      // made for other memory
-    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a sleep in the middle, a failed start, the ceiling\n");
+    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a sleep in the middle, a failed start, the ceiling; the microphones: started by reads that go on, every frame once and in order, down when nobody reads or sound stops, left alone when nothing comes\n");
     return 0;
 }

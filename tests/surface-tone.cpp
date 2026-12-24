@@ -29,6 +29,14 @@ int main()
     assert(after(packet, set, surfaceTone::kInterface, 3) == 2 && after(packet, set, surfaceTone::kInterface, 4) == 1 && after(packet, set, surfaceTone::kInterface, 5) == 3);
     assert(after(packet, set, surfaceTone::kFormat, 3) == 48000 && after(packet, set, surfaceTone::kFormat, 4) == (16u | 2u << 16) && after(packet, set, surfaceTone::kFormat, 5) == 1);
     assert(after(packet, set, surfaceTone::kFrameFactor, 3) == 1 && after(packet, set, surfaceTone::kPowerMode, 3) == 0 && count(packet, set, AR_IID_SPEAKER_I2S) == 4);
+    // The microphones' device: the same request as UniXNU-sheng's but for the interface, which is the microphone part's own first pair.
+    const uint32_t mic = surfaceTone::configMic(packet, sizeof packet, 0x2001, 79, &f), other = ar_config_mic_device(plain, sizeof plain, 0x2001, 79, &f, 3);
+    assert(mic && mic == other && gpr_decode(packet, mic, &g) == GprOk && g.opcode == AR_OP_SET_CFG && g.token == 79 && count(packet, mic, AR_IID_MIC_DMA) == 4);
+    assert(after(packet, mic, surfaceTone::kInterface, 3) == 3 && after(packet, mic, surfaceTone::kInterface, 4) == 1 && after(packet, mic, surfaceTone::kInterface, 5) == 3);
+    assert(after(packet, mic, surfaceTone::kFormat, 3) == 48000 && after(packet, mic, surfaceTone::kFormat, 4) == (16u | 2u << 16) && after(packet, mic, surfaceTone::kFrameFactor, 3) == 1);
+    differ = 0;
+    for (uint32_t i = 0; i < mic; ++i) differ += packet[i] != plain[i];
+    assert(differ == 6 && !surfaceTone::configMic(packet, 16, 0x2001, 79, &f));     // the interface's type and index; and four sizes, which theirs rounds up to eight bytes
     int16_t samples[2 * 100];
     uint32_t phase = 0;
     surfaceTone::fill(samples, 60, &phase);
@@ -40,6 +48,6 @@ int main()
         if (i && samples[2 * i - 2] < 0 && samples[2 * i] >= 0) ++crossings;
     }
     assert(most == 3277 && crossings == 2 && phase == 100 % 48 && surfaceTone::kWave[12] == 3277 && surfaceTone::kWave[36] == -3277);   // a tenth of full scale
-    puts("PASS: test tone: the device's request with the speaker block's module, its four settings, 1 kHz at a tenth of full scale without a jump");
+    puts("PASS: test tone: the device's request with the speaker block's module, its four settings, the microphones' device on the microphone part's interface, 1 kHz at a tenth of full scale without a jump");
     return 0;
 }

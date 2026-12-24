@@ -10,7 +10,11 @@
  *     sysctl kern.surface_display_draws=3512
  * After a sleep macOS can change the size it draws at without naming it to the driver: on waking it names the first size, which the
  * driver does not follow (round 77), and a later choice of that first size is then no news to macOS's display side, so no naming
- * comes. Boot 61 of 2026-12-23: 100% in use, a sleep, 125% chosen, and the panel showed the upper left of the larger picture. */
+ * comes. Boot 61 of 2026-12-23: 100% in use, a sleep, 125% chosen, and the panel showed the upper left of the larger picture.
+ *
+ * Round 84: whether the panel's light goes out when macOS puts the display to sleep (SurfaceSleep.cpp, surface_sleep_light), 1 at
+ * the start:
+ *     sudo sysctl kern.surface_display_off=0   as before round 84: the light stays at its least */
 #include <sys/param.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
@@ -20,6 +24,7 @@ extern int surface_backlight_get(void);
 extern int surface_backlight_ask(int percent);
 volatile uint32_t surface_display_asked;                   /* pixels across; taken and cleared by the display driver */
 static uint32_t surface_display_last;
+int surface_display_off = 1;
 
 static int
 surface_display_draws SYSCTL_HANDLER_ARGS
@@ -55,3 +60,4 @@ surface_brightness SYSCTL_HANDLER_ARGS
 
 SYSCTL_PROC(_kern, OID_AUTO, surface_display_draws, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_display_draws, "I", "Pixels across that macOS draws at, as the menu bar tool knows it");
 SYSCTL_PROC(_kern, OID_AUTO, surface_brightness, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_brightness, "I", "Panel brightness, 0 to 100");
+SYSCTL_INT(_kern, OID_AUTO, surface_display_off, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_display_off, 0, "Panel light out when macOS puts the display to sleep (1) or kept at its least (0)");

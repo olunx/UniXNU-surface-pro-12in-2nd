@@ -15,6 +15,7 @@
 #include "surface_swr.h"
 #include "surface_wsa884x.h"
 #include "surface_wsa_macro.h"
+#include "surface_va.h"
 #include "SurfaceTone.h"
 #include "ArmSmmu4KProgram.h"    // UniXNU's kit (MIT); in the kernel with the GPU driver, which uses it for the GPU's unit
 #include "SurfaceSound.h"
@@ -1023,7 +1024,7 @@ struct Speakers { surface_swr_io *link; uint8_t *counters; const surface_swr_por
 struct Sound {
     IOBufferMemoryDescriptor *control, *out, *in;
     ShengAudioControl *c;
-    int16_t *ring;
+    int16_t *ring, *inRing;
     volatile uint32_t want;                                 // ShengAudioOutputRunning: the audio server plays
     volatile uint32_t sleeping;                             // the system's sleep is announced (surface_audio_sleep): nothing plays until it is over
     volatile bool running;
@@ -1035,6 +1036,7 @@ struct Sound {
     uint32_t ceiling;                                       // the loudest macOS may play, Q15 (SurfaceSound.h)
 };
 Sound *gSound;
+bool micAnswer(const GprPacket &p);
 
 bool soundAnswer(const uint8_t *bytes, uint32_t length)
 {
@@ -1049,7 +1051,7 @@ bool soundAnswer(const uint8_t *bytes, uint32_t length)
         if (status) ++s->refused; else ++s->done;
         return true;
     }
-    return false;
+    return micAnswer(p);
 }
 
 Sound *soundSetup()
@@ -1066,6 +1068,7 @@ Sound *soundSetup()
     if (!s->control || !s->out || !s->in) return nullptr;   // what was made stays: nothing else has seen it
     s->c = static_cast<ShengAudioControl *>(s->control->getBytesNoCopy());
     s->ring = static_cast<int16_t *>(s->out->getBytesNoCopy());
+    s->inRing = static_cast<int16_t *>(s->in->getBytesNoCopy());
     bzero(s->c, kPage);
     bzero(s->ring, outBytes);
     bzero(s->in->getBytesNoCopy(), inBytes);
@@ -1088,13 +1091,16 @@ Sound *soundSetup()
     ShengAudioControl *c = s->c;
     c->rate = SHENG_AUDIO_RATE; c->out_channels = SHENG_AUDIO_OUT_CHANNELS; c->in_channels = SHENG_AUDIO_IN_CHANNELS;
     c->period_frames = surfaceSound::kPeriod; c->ring_frames = SHENG_AUDIO_RING_FRAMES;
-    c->lead_frames = leadMs * (SHENG_AUDIO_RATE / 1000); c->in_lead_frames = 2 * surfaceSound::kPeriod;
+    c->lead_frames = leadMs * (SHENG_AUDIO_RATE / 1000);
+    c->in_lead_frames = surfaceSound::kPeriod;                // what the plug-in says before it has this page, so that the audio server hears one number (SurfaceSound.h)
     c->zero_period_frames = SHENG_AUDIO_RING_FRAMES;       // as it ran in boot 59 (UniXNU-sheng's choice on macOS for a lead above 4096 frames)
     c->ticks_per_frame_q32 = surfaceSound::ticksPerFrameQ32(base.numer, base.denom);
     const uint64_t anchored = mach_absolute_time();
     c->out_anchor_host = anchored;
     c->in_anchor_host = anchored;
     c->volume_gain_q24 = 1u << 24;
+    ShengAudioDiag *notes = reinterpret_cast<ShengAudioDiag *>(reinterpret_cast<uint8_t *>(c) + SHENG_AUDIO_DIAG_OFFSET);
+    notes->behind_min = 0x7fffffff;                          // no read of the input ring yet (the microphones, below)
     c->version = SHENG_AUDIO_VERSION;
     c->magic = SHENG_AUDIO_MAGIC;                           // last: the page is complete
     return c->ticks_per_frame_q32 ? s : nullptr;
@@ -1126,6 +1132,246 @@ bool soundSend(Sound *s, uint32_t *token, unsigned slot)
     return true;
 }
 int16_t *soundBuffer(unsigned slot) { return const_cast<int16_t *>(reinterpret_cast<volatile int16_t *>(gLow.at + slot * surfaceSound::kSlotBytes)); }
+
+// ---- the microphones (round 84) -------------------------------------------------------------------------------------------------------
+// Two digital microphones on the audio block's microphone part (surface_va.h), heard through the audio processor: a device that
+// reads that part's interface and a stream that fills this driver's buffers (UniXNU-sheng's requests; SurfaceTone.h for the
+// interface), four buffers of a period each in the low memory behind the eight sound plays from, under the mapping sound made.
+// What comes back goes into the plug-in's input ring (SurfaceSound.h for where).
+// When: the plug-in asks for the microphone at every start of sound, whether anybody records or not, so that request is not what
+// is followed. While somebody records, the audio server reads the input ring every cycle, and the plug-in notes each read in its
+// page of counts (reads that found nothing, and how far behind now it read); those notes are watched: reads that go on for a
+// tenth of a second start the microphones, three seconds without one stop them. kern.surface_mic (surface_audio_ctl.c) changes
+// that: 0 never, 1 so (the start), 2 whenever sound plays. Only while sound's graph is up (the audio server starts both together),
+// and down before it. Three failed starts in a boot and it is left alone. Nothing of what is heard is logged: counts, and the
+// largest sample of each microphone.
+extern "C" int surface_rail_on(const char *name, unsigned millivolt);
+constexpr uint64_t kMicPins = 0x07760000ull + 6ull * 0x1000ull;     // the audio block's pins 6 (their clock) and 7 (their data)
+constexpr uint32_t kMicClockPin = 1u << 9 | 3u << 6 | 1u << 2, kMicDataPin = 3u << 6 | 1u << 2, kMicPinBits = 0x3ffu;   // function 1, 8 mA, no pull; the clock driven
+constexpr int32_t kUnread = 0x7fffffff;
+struct Mic {
+    bool up, device, stream, started, path, pinned, fresh, railAsked, told;
+    uint8_t slot[surfaceSound::kCapSlots];                  // 0 free, 1 out with the processor, 2 filled
+    uint32_t token[surfaceSound::kCapSlots], bytes[surfaceSound::kCapSlots], order[surfaceSound::kCapSlots];
+    uint32_t asked;
+    uint64_t next;                                          // the sample time after the last frame stored
+    uint32_t starts, failures, periods, refused, moved, shorts, busy, empty;
+    int32_t peak[2];
+    uint64_t began, lastPeriod, lastRead, readSince, idle, retry;
+    uint32_t misses, reads;
+    int32_t behindLeast, behindMost;
+    uint32_t pinWas[4];
+    int rail, gain;
+};
+Mic gMic;
+Window gMicBlock, gMicPinWindow;
+volatile int32_t gMicMode = 1, gMicGain = 24;
+ShengAudioDiag *soundNotes(Sound *s) { return reinterpret_cast<ShengAudioDiag *>(reinterpret_cast<uint8_t *>(s->c) + SHENG_AUDIO_DIAG_OFFSET); }
+uint32_t micRead(void *, uint32_t at) { return gMicBlock.read(at); }
+void micWrite(void *, uint32_t at, uint32_t v) { gMicBlock.write(at, v); }
+void micNap(void *, uint32_t ms) { IOSleep(ms); }
+const surface_va_io kMicBlock = {nullptr, micRead, micWrite, micNap};
+void soundFeed(Sound *s, uint32_t *token);
+
+// The answer to a buffer that was out: filled, or refused. Every other "buffer filled" is one of a stop's, which nobody waits for.
+bool micAnswer(const GprPacket &p)
+{
+    Mic &m = gMic;
+    for (unsigned i = 0; i < surfaceSound::kCapSlots; ++i) {
+        if (m.slot[i] != 1 || m.token[i] != p.token) continue;
+        uint32_t status = 1, bytes = 0;
+        if (p.opcode == AR_OP_READ_DONE && p.payload_bytes >= 20) { memcpy(&status, p.payload, 4); memcpy(&bytes, p.payload + 16, 4); }
+        m.token[i] = 0;
+        if (status || bytes > surfaceSound::kCapBytes) { m.slot[i] = 0; ++m.refused; }
+        else { m.slot[i] = 2; m.bytes[i] = bytes; }
+        return true;
+    }
+    return p.opcode == AR_OP_READ_DONE;
+}
+// One empty buffer to the processor, not waited for: its answer marks it filled (soundAnswer).
+bool micAsk(Sound *s, uint32_t *token, unsigned i)
+{
+    using namespace surfaceSound;
+    const uint32_t length = ar_read(gPacket, sizeof gPacket, kGraphPort, ++*token, (kLow + (kSlots + i) * kSlotBytes) | 1ull << 32, s->graph.handle, kCapBytes);
+    if (!length || qcom_glink_send(&g->link, g->packets, gPacket, length) != QcomGlinkOk) return false;
+    gMic.token[i] = *token;
+    gMic.slot[i] = 1;
+    gMic.order[i] = ++gMic.asked;
+    return true;
+}
+bool micStep(Sound *s, uint32_t *token, const char *what, uint32_t length, uint32_t expected, ArAnswer *a)
+{
+    const bool done = graphStep("microphones", what, length, expected, a);
+    if (s->running) soundFeed(s, token);                    // sound goes on meanwhile
+    return done;
+}
+void micDown(Sound *s, ArAnswer *a, uint32_t *token, const char *why)
+{
+    Mic &m = gMic;
+    const bool say = m.starts <= 3 || m.failures;
+    __atomic_and_fetch(&s->c->state, ~static_cast<uint32_t>(ShengAudioInputRunning | ShengAudioInputReady), __ATOMIC_ACQ_REL);
+    gGraphQuiet = !say;
+    // The buffers still out come back while these are answered, and are dropped (their slots stay marked until the end).
+    if (m.started) {
+        (void)micStep(s, token, "stream stopped", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_CAPTURE), GPR_OP_BASIC_RESULT, a);
+        (void)micStep(s, token, "device stopped", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_STOP, AR_SG_MIC), GPR_OP_BASIC_RESULT, a);
+    }
+    if (m.stream) (void)micStep(s, token, "stream closed", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_CLOSE, AR_SG_CAPTURE), GPR_OP_BASIC_RESULT, a);
+    if (m.device) (void)micStep(s, token, "device closed", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_CLOSE, AR_SG_MIC), GPR_OP_BASIC_RESULT, a);
+    gGraphQuiet = false;
+    surface_va_words now = {};
+    int off = 0;
+    if (m.path) off = surface_va_off(&kMicBlock, &now);
+    if (m.pinned) for (unsigned i = 0; i < 2; ++i) {         // the pins as they were
+        gMicPinWindow.write(i * 0x1000 + 4, m.pinWas[2 * i + 1] & 2u);
+        gMicPinWindow.write(i * 0x1000, m.pinWas[2 * i]);
+    }
+    if (say || off) IOLog("Surface audio: microphones: stop %u (%s): %u periods stored, %u placed afresh, %u short, %u empty, %u refused, link busy %u; largest samples %d %d; part off %d (%x %x %x)\n", m.starts,
+                          why, m.periods, m.moved, m.shorts, m.empty, m.refused, m.busy, m.peak[0], m.peak[1], off, now.pair, now.path[0], now.path[1]);
+    gMicBlock.close();
+    gMicPinWindow.close();
+    m.up = m.device = m.stream = m.started = m.path = m.pinned = false;
+    memset(m.slot, 0, sizeof m.slot);
+    memset(m.token, 0, sizeof m.token);
+    m.idle = 0;
+    m.lastRead = m.readSince = 0;                           // whoever still reads has to be seen reading again
+}
+bool micStart(Sound *s, ArAnswer *a, uint32_t *token)
+{
+    using namespace surfaceSound;
+    Mic &m = gMic;
+    const bool say = m.starts < 3;
+    const uint64_t began = milliseconds();
+    const ArFormat format = {48000, 16, kCapChannels};
+    ++m.starts;
+    if (!m.railAsked) { m.railAsked = true; m.rail = surface_rail_on("L1B_E0", 1800); }     // their supply; stays on
+    surface_va_words now = {};
+    int path = -9;
+    bool ok = gMicBlock.open(kFrameBlock, 0x1000) && gMicPinWindow.open(kMicPins, 0x2000);
+    if (ok) {
+        for (unsigned i = 0; i < 2; ++i) { m.pinWas[2 * i] = gMicPinWindow.read(i * 0x1000); m.pinWas[2 * i + 1] = gMicPinWindow.read(i * 0x1000 + 4); }
+        gMicPinWindow.write(4, 2);
+        gMicPinWindow.write(0, (m.pinWas[0] & ~kMicPinBits) | kMicClockPin);
+        gMicPinWindow.write(0x1000, (m.pinWas[2] & ~kMicPinBits) | kMicDataPin);
+        m.pinned = true;
+        m.gain = __atomic_load_n(&gMicGain, __ATOMIC_ACQUIRE);
+        path = surface_va_on(&kMicBlock, m.gain, &now);
+        m.path = path == 0;
+        ok = m.path;
+        if (s->running) soundFeed(s, token);
+    }
+    if (say || !ok) IOLog("Surface audio: microphones: start %u: supply %d, pins %x/%x %x/%x now %x %x, part %d at %d dB (clock %x, their clock %x, inputs %x %x, paths %x %x)\n", m.starts, m.rail,
+                          m.pinWas[0], m.pinWas[1], m.pinWas[2], m.pinWas[3], m.pinned ? gMicPinWindow.read(0) : 0, m.pinned ? gMicPinWindow.read(0x1000) : 0, path, m.gain, now.clock, now.pair,
+                          now.mux[0], now.mux[1], now.path[0], now.path[1]);
+    gGraphQuiet = !say;
+    ok = ok && (m.device = micStep(s, token, "device opened", ar_open_mic_device(gPacket, sizeof gPacket, kGraphPort, ++*token), GPR_OP_BASIC_RESULT, a));
+    ok = ok && micStep(s, token, "device set", surfaceTone::configMic(gPacket, sizeof gPacket, kGraphPort, ++*token, &format), GPR_OP_BASIC_RESULT, a);
+    ok = ok && (m.stream = micStep(s, token, "stream opened", ar_open_capture_stream(gPacket, sizeof gPacket, kGraphPort, ++*token), GPR_OP_BASIC_RESULT, a));
+    ok = ok && micStep(s, token, "stream set", ar_config_capture_stream(gPacket, sizeof gPacket, kGraphPort, ++*token, &format), GPR_OP_BASIC_RESULT, a);
+    ok = ok && micStep(s, token, "device prepared", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_MIC), GPR_OP_BASIC_RESULT, a);
+    ok = ok && micStep(s, token, "stream prepared", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_PREPARE, AR_SG_CAPTURE), GPR_OP_BASIC_RESULT, a);
+    if (ok) {
+        m.started = true;                                   // from here on a stop is owed
+        ok = micStep(s, token, "device started", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_START, AR_SG_MIC), GPR_OP_BASIC_RESULT, a);
+        ok = ok && micStep(s, token, "stream started", ar_graph_command(gPacket, sizeof gPacket, kGraphPort, ++*token, AR_OP_GRAPH_START, AR_SG_CAPTURE), GPR_OP_BASIC_RESULT, a);
+    }
+    gGraphQuiet = false;
+    m.asked = 0;
+    for (unsigned i = 0; ok && i < kCapSlots; ++i) ok = micAsk(s, token, i);
+    if (!ok) {
+        ++m.failures;
+        IOLog("Surface audio: microphones: start %u failed after %llu ms; %u failures so far%s\n", m.starts, milliseconds() - began, m.failures, m.failures >= 3 ? ": left alone from now on" : "");
+        micDown(s, a, token, "the start failed");
+        m.retry = milliseconds() + 2000;
+        return false;
+    }
+    m.up = true;
+    m.fresh = true;
+    m.told = false;
+    m.periods = m.moved = m.shorts = m.empty = m.refused = m.busy = 0;
+    m.peak[0] = m.peak[1] = 0;
+    m.reads = 0;
+    m.behindLeast = m.behindMost = 0;
+    m.began = m.lastPeriod = milliseconds();
+    __atomic_or_fetch(&s->c->state, ShengAudioInputRunning | ShengAudioInputReady, __ATOMIC_ACQ_REL);
+    if (say) IOLog("Surface audio: microphones: start %u: listening after %llu ms\n", m.starts, m.began - began);
+    return true;
+}
+// What came back, into the input ring in the order it was asked for; then every free buffer out again.
+void micTake(Sound *s, uint32_t *token)
+{
+    using namespace surfaceSound;
+    Mic &m = gMic;
+    uint32_t frames = 0, filled = 0;
+    for (unsigned i = 0; i < kCapSlots; ++i) if (m.slot[i] == 2) { ++filled; frames += m.bytes[i] / (kCapChannels * 2); }
+    if (frames) {
+        const uint64_t now = framesAt(mach_absolute_time(), s->c->out_anchor_host, s->c->ticks_per_frame_q32);
+        const Place q = capturePlace(m.next, now, s->c->in_lead_frames, frames, m.fresh);
+        if (q.moved && !m.fresh) ++m.moved;
+        m.fresh = false;
+        m.next = q.at;
+    }
+    for (uint32_t n = 0; n < filled; ++n) {
+        unsigned first = kCapSlots;
+        for (unsigned i = 0; i < kCapSlots; ++i) if (m.slot[i] == 2 && (first == kCapSlots || static_cast<int32_t>(m.order[i] - m.order[first]) < 0)) first = i;
+        const uint32_t count = m.bytes[first] / (kCapChannels * 2);
+        captureStore(s->inRing, SHENG_AUDIO_RING_FRAMES, m.next, soundBuffer(kSlots + first), count, m.peak);
+        m.next += count;
+        if (!count) ++m.empty;
+        else { ++m.periods; if (count != kPeriod) ++m.shorts; m.lastPeriod = milliseconds(); }
+        m.slot[first] = 0;
+    }
+    if (frames) {
+        __atomic_store_n(&s->c->in_written, m.next, __ATOMIC_RELEASE);
+        s->c->in_frames = s->c->in_frames + frames;
+    }
+    for (unsigned i = 0; i < kCapSlots; ++i) if (!m.slot[i] && !micAsk(s, token, i)) { ++m.busy; break; }
+}
+// Every turn of the driver's thread while sound's graph may be up.
+void micFollow(Sound *s, ArAnswer *a, uint32_t *token, bool resting)
+{
+    Mic &m = gMic;
+    ShengAudioDiag *d = soundNotes(s);
+    const uint64_t ms = milliseconds();
+    bool read = d->in_misses != m.misses;                   // a read that found nothing: the plug-in counts it
+    m.misses = d->in_misses;
+    const int32_t least = d->behind_min, most = d->behind_max;
+    if (least != kUnread) {                                 // a read since these were last taken: the plug-in notes how far behind now
+        if (!m.reads || least < m.behindLeast) m.behindLeast = least;
+        if (!m.reads || most > m.behindMost) m.behindMost = most;
+        ++m.reads;
+        d->behind_min = kUnread;
+        d->behind_max = 0;
+        read = true;
+    }
+    if (read) {
+        if (!m.lastRead || ms - m.lastRead > 500) m.readSince = ms;
+        m.lastRead = ms;
+    }
+    const int32_t mode = __atomic_load_n(&gMicMode, __ATOMIC_ACQUIRE);
+    const bool reading = m.lastRead && ms - m.lastRead < 1000 && m.lastRead - m.readSince >= 100;
+    const bool wanted = s->running && !resting && (mode == 2 ? !s->stopAsked : mode == 1 && reading);
+    if (wanted) m.idle = 0;
+    else if (!m.idle) m.idle = ms;
+    if (!m.up) {
+        if (wanted && m.failures < 3 && ms >= m.retry) (void)micStart(s, a, token);
+        return;
+    }
+    micTake(s, token);
+    const int32_t gain = __atomic_load_n(&gMicGain, __ATOMIC_ACQUIRE);
+    if (gain != m.gain) { surface_va_gain(&kMicBlock, gain); m.gain = gain; IOLog("Surface audio: microphones: gain now %d dB\n", gain); }
+    if (!m.told && ms - m.began >= 2000) {
+        m.told = true;
+        if (m.starts <= 3) IOLog("Surface audio: microphones: after 2 s: %u periods stored, %u placed afresh, %u short, %u empty, %u refused; largest samples %d %d; read %u times, %d to %d frames behind now, "
+                                 "%u reads found nothing\n", m.periods, m.moved, m.shorts, m.empty, m.refused, m.peak[0], m.peak[1], m.reads, m.behindLeast, m.behindMost, m.misses);
+    }
+    if (ms - m.lastPeriod > 1000 || m.refused > 8) {        // nothing comes: down, and counted as a failed start
+        ++m.failures;
+        IOLog("Surface audio: microphones: nothing for %llu ms (%u refused): down; %u failures so far\n", ms - m.lastPeriod, m.refused, m.failures);
+        micDown(s, a, token, "nothing came");
+        m.retry = ms + 2000;
+    } else if (m.idle && ms - m.idle >= 3000) micDown(s, a, token, mode == 0 ? "switched off" : "nobody reads");
+}
 
 bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
 {
@@ -1167,6 +1413,7 @@ bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
 void soundStop(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
 {
     const bool say = s->starts <= 3;
+    if (gMic.up) micDown(s, a, token, "sound stops");       // first: its buffers lie in the memory sound's graph made known
     s->running = false;
     s->stopAsked = 0;
     __atomic_and_fetch(&s->c->state, ~static_cast<uint32_t>(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
@@ -1247,6 +1494,12 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
     Sound *s = soundSetup();
     if (!s) { IOLog("Surface audio: sound: no memory for the device\n"); return; }
     gSound = s;
+    gMic = {};
+    unsigned micMode = 1, micGain = 24;
+    PE_parse_boot_argn("surface-mic", &micMode, sizeof(micMode));
+    PE_parse_boot_argn("surface-mic-gain", &micGain, sizeof(micGain));
+    gMicMode = micMode > 2 ? 1 : static_cast<int32_t>(micMode);
+    gMicGain = micGain > SURFACE_VA_GAIN_MOST ? SURFACE_VA_GAIN_MOST : static_cast<int32_t>(micGain);
     const bool published = soundPublish();
     IOLog("Surface audio: sound: device for macOS %s (service state %d): ring of %u frames, %u ms ahead, period %u frames, %llu ticks a frame, loudest %u%% of full scale\n", published ? "published" : "NOT published",
           native_audio_service[0], s->c->ring_frames, s->c->lead_frames / (SHENG_AUDIO_RATE / 1000), s->c->period_frames, s->c->ticks_per_frame_q32 >> 32, (s->ceiling * 100 + 16384) / 32768);
@@ -1265,6 +1518,7 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
             if (resting || (handed && since >= s->linger)) soundStop(s, a, token, r);     // for a sleep: at once
         }
         if (s->running) soundFeed(s, token);
+        micFollow(s, a, token, resting);
         if (const uint32_t asked = __atomic_exchange_n(&gToneAsked, 0u, __ATOMIC_ACQ_REL)) {
             if (!want && !resting) {
                 if (s->running) soundStop(s, a, token, r);  // only staying up after a sound: down, the tone has its own graph
@@ -1282,14 +1536,16 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
             IOLog("Surface audio: sound: stays up %u s, found up %u times, starts not waited out %u; plug-in: time between writes <15 ms %u, <25 %u, <40 %u, <80 %u, <160 %u, more %u; skipped %u times (%u frames), "
                   "overlapping %u; its thread: priority %d (lowest %d), time constraint %d\n", s->linger / 1000, s->kept, s->unready, d->interval[0], d->interval[1], d->interval[2], d->interval[3],
                   d->interval[4], d->interval[5], d->gaps, d->gap_frames, d->overlaps, d->io_pri, d->io_pri_min, d->io_tc);
+            if (gMic.starts || gMic.lastRead) IOLog("Surface audio: microphones: mode %d, on %u, starts %u (%u failed), periods %u, placed afresh %u, refused %u; largest samples %d %d; reads found nothing %u\n",
+                                                    gMicMode, unsigned(gMic.up), gMic.starts, gMic.failures, gMic.periods, gMic.moved, gMic.refused, gMic.peak[0], gMic.peak[1], gMic.misses);
         }
         IOSleep(s->running ? 2 : 20);
     }
     s->running = false;
-    __atomic_and_fetch(&s->c->state, ~static_cast<uint32_t>(ShengAudioOutputRunning | ShengAudioOutputReady), __ATOMIC_ACQ_REL);
+    gMic.up = false;                                        // the processor is gone: nothing to take down
+    __atomic_and_fetch(&s->c->state, ~static_cast<uint32_t>(ShengAudioOutputRunning | ShengAudioOutputReady | ShengAudioInputRunning | ShengAudioInputReady), __ATOMIC_ACQ_REL);
 }
 
-extern "C" int surface_rail_on(const char *name, unsigned millivolt);
 void speakerBus(unsigned level, ArAnswer *answer, uint32_t *token)
 {
     constexpr uint64_t kPin204 = 0x0f100000ull + 204ull * 0x1000ull, kBusPins = 0x07760000ull + 10ull * 0x1000ull;
@@ -1578,6 +1834,19 @@ extern "C" int surface_sound_ceiling(int percent)
         IOLog("Surface audio: sound: loudest now %u%% of full scale\n", (s->ceiling * 100 + 16384) / 32768);
     }
     return static_cast<int>((s->ceiling * 100 + 16384) / 32768);
+}
+// The microphones (surface_audio_ctl.c: kern.surface_mic and kern.surface_mic_gain). Below 0 reads; -1 without the sound device.
+extern "C" int surface_mic_mode(int mode)
+{
+    if (!gSound) return -1;
+    if (mode >= 0 && mode <= 2) { __atomic_store_n(&gMicMode, mode, __ATOMIC_RELEASE); IOLog("Surface audio: microphones: mode now %d\n", mode); }
+    return __atomic_load_n(&gMicMode, __ATOMIC_ACQUIRE);
+}
+extern "C" int surface_mic_gain(int gain)
+{
+    if (!gSound) return -1;
+    if (gain >= 0 && gain <= SURFACE_VA_GAIN_MOST) __atomic_store_n(&gMicGain, gain, __ATOMIC_RELEASE);
+    return __atomic_load_n(&gMicGain, __ATOMIC_ACQUIRE);
 }
 extern "C" int surface_tone_ask(int percent)
 {

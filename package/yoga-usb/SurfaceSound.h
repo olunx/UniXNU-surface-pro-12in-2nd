@@ -88,4 +88,40 @@ inline void quieter(int16_t *period, uint32_t q15)
     if (q15 >= 1u << 15) return;
     for (uint32_t i = 0; i < kPeriod * kChannels; ++i) period[i] = static_cast<int16_t>(period[i] * static_cast<int32_t>(q15) / 32768);
 }
+
+// ---- the microphones (round 84) -----------------------------------------------------------------------------------------------------
+// The audio processor fills one buffer a period with both microphones' frames; four are out at a time, in the low memory behind the
+// eight that sound is played from. What comes back is put into the plug-in's input ring as one channel, the mean of the two, under
+// sample times of the same timeline sound is played on.
+//
+// Which sample times: the plug-in reads the frames up to "now minus its safety offset" (`lead` here; the driver publishes one period,
+// the same the plug-in uses before it has the driver's page), and it reads silence where nothing was written yet. A period comes
+// back a period after its first frame was heard, so written to the ring under its own time it would always be late. It is written
+// ahead instead: after a period is stored, the ring is to be written up to `now + kPeriod - lead + 2 periods`, which leaves two
+// periods (20 ms) for the next one to be late in. The processor's clock is not this machine's, so that distance drifts; while it stays
+// between half a period and three and a half the periods are stored one behind the other, outside of that (and for the first one
+// after a start) the next is placed afresh: a moment repeated or left out, counted.
+constexpr uint32_t kCapSlots = 4, kCapChannels = 2, kCapBytes = kPeriod * kCapChannels * 2;
+struct Place {
+    uint64_t at;                                            // the sample time of the first of the `count` frames to store
+    bool moved;                                             // not where the one before ended
+};
+inline Place capturePlace(uint64_t next, uint64_t now, uint32_t lead, uint32_t count, bool fresh)
+{
+    const int64_t floor = static_cast<int64_t>(kPeriod) - static_cast<int64_t>(lead), frames = static_cast<int64_t>(count);
+    const int64_t ahead = static_cast<int64_t>(next) + frames - static_cast<int64_t>(now);
+    if (!fresh && ahead >= floor + kPeriod / 2 && ahead <= floor + 7 * kPeriod / 2) return {next, false};
+    const int64_t at = static_cast<int64_t>(now) + floor + 2 * kPeriod - frames;
+    return {at > 0 ? static_cast<uint64_t>(at) : 0, true};
+}
+// `frames` frames of two channels into the one-channel ring at sample time `at`; peak[0..1]: the largest sample of each channel so far.
+inline void captureStore(int16_t *ring, uint32_t ringFrames, uint64_t at, const int16_t *both, uint32_t frames, int32_t *peak)
+{
+    for (uint32_t i = 0; i < frames; ++i) {
+        const int32_t a = both[2 * i], b = both[2 * i + 1];
+        if ((a < 0 ? -a : a) > peak[0]) peak[0] = a < 0 ? -a : a;
+        if ((b < 0 ? -b : b) > peak[1]) peak[1] = b < 0 ? -b : b;
+        ring[(at + i) % ringFrames] = static_cast<int16_t>((a + b) / 2);
+    }
+}
 }  // namespace surfaceSound

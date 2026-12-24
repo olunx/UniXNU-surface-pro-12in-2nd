@@ -14,6 +14,7 @@ for f in QcomGlink QcomMdt QcomQmp QcomQrtr QcomRpmh QcomSmem QcomSmp2p ShengGpr
 ${CC:-cc} $S -Ipackage/yoga-usb -c package/yoga-usb/surface_swr.c -o "$T/surface_swr.o"; O="$O $T/surface_swr.o"
 ${CC:-cc} $S -Ipackage/yoga-usb -c package/yoga-usb/surface_wsa884x.c -o "$T/surface_wsa884x.o"; O="$O $T/surface_wsa884x.o"
 ${CC:-cc} $S -Ipackage/yoga-usb -c package/yoga-usb/surface_wsa_macro.c -o "$T/surface_wsa_macro.o"; O="$O $T/surface_wsa_macro.o"
+${CC:-cc} $S -Ipackage/yoga-usb -c package/yoga-usb/surface_va.c -o "$T/surface_va.o"; O="$O $T/surface_va.o"
 for f in ArmSmmu4K ArmSmmu4KContext ArmSmmu4KProgram; do ${CC:-cc} $S -c "$K/$f.c" -o "$T/$f.o"; O="$O $T/$f.o"; done
 ${CXX:-c++} -std=gnu++17 $S -DSURFACE_AUDIO_TEST -I"$T" -Itests -I"$R" -I"$K" -Ipackage/yoga-usb tests/surface-audio.cpp $O -o "$T/t"
 ASAN_OPTIONS=detect_leaks=0 "$T/t"
