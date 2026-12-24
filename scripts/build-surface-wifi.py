@@ -16,6 +16,20 @@ raw = out / 'raw'
 raw.mkdir(exist_ok=True)
 subprocess.run(['bash', str(module / 'tools/fetch-sources.sh')], check=True, stdout=subprocess.DEVNULL)
 subprocess.run(['bash', str(module / 'tools/prepare.sh')], check=True, stdout=subprocess.DEVNULL)
+# Linux's fdea4d44e4b9 ("wifi: ath12k: fix EAPOL TX failure caused by stale tcl_metadata bits", 2026-06-09), not yet in the pinned source: what
+# every data frame's descriptor says of the virtual device it belongs to was added to what an earlier connection had left there,
+# so frames could go to a device that is not the connection's. One word, and a line when it would have mattered.
+dp = module / 'out/ath12k-src/dp.c'
+text = dp.read_text()
+stale = 'dp_link_vif->tcl_metadata |= u32_encode_bits(1, HTT_TCL_META_DATA_TYPE) |'
+after = 'dp_link_vif->tcl_metadata &= ~HTT_TCL_META_DATA_VALID_HTT;\n'
+if 'const u16 left = dp_link_vif->tcl_metadata;' not in text:
+    if text.count(stale) != 1 or text.count(after) != 1 or dp.is_symlink():
+        raise SystemExit('the Wi-Fi component changed: look at the fix for its descriptor data again')
+    text = text.replace(stale, 'const u16 left = dp_link_vif->tcl_metadata;\n\tdp_link_vif->tcl_metadata = ' + stale.partition('|= ')[2])
+    text = text.replace(after, after + '\tif ((left | dp_link_vif->tcl_metadata) != dp_link_vif->tcl_metadata)\n'
+                        '\t\tath12k_info(ab, "sending: descriptor data %x, would have been %x\\n", dp_link_vif->tcl_metadata, left | dp_link_vif->tcl_metadata);\n')
+    dp.write_text(text)
 clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
 resource = subprocess.run([clang, '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip() + '/include'
 flags = ['-target', TRIPLE, '-mkernel', '-Os', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing', '-fwrapv',
@@ -50,6 +64,8 @@ for line in (module / 'tools/sources.txt').read_text().splitlines():
         src = module / 'out' / name
     else:
         src = module / name
+    if name == 'src/nw_wifi.c':                             # the same file with this machine's addition behind it
+        src = Path(__file__).resolve().parents[1] / 'package/yoga-usb/surface_wifi_try.c'
     obj = out / (('w7_' if '/wifi7/' in str(src) else tree + '_' if tree else '') + src.stem + '.o')
     extra = trees.get(tree, trees['ath12k'] if name.startswith('src/') else [])
     if name.startswith('src/nw_cfg80211_') or name == 'src/nw_awdl_bridge.c': extra = trees['cfg80211']
@@ -98,7 +114,7 @@ keep.update({'_nw_wifi_control_transport_set', '_nw_wifi_control_attach', '_nw_w
 keep.update({'_nw_wifi_awdl_set_events', '_nw_wifi_awdl_configure', '_nw_wifi_awdl_tx',
              '_nw_wifi_awdl_status_get', '_nw_wifi_awdl_set_chanseq', '_nw_wifi_awdl_sleep_quiesce',
              '_nw_wifi_awdl_tx_action', '_nw_wifi_awdl_set_service_tlvs', '_nw_awdl_diag_rxcfg'})
-keep.add('_nw_wifi_set_platform')
+keep.update({'_nw_wifi_set_platform', '_nw_wifi_tx_follow'})
 objs = [o for _, o, _ in jobs]
 names = set()
 for o in raw_objects:

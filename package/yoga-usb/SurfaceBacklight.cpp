@@ -40,6 +40,7 @@ extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, ui
 void surface_backlight_probe(void);
 int surface_backlight_get(void);
 int surface_backlight_ask(int percent);
+void surface_backlight_resized(void);                       // the display driver (scripts/build-yoga-display.py): a size has just been chosen
 void surface_sleep_light(int on);                           // SurfaceSleep.cpp: the panel's light by its pin
 }
 
@@ -62,7 +63,8 @@ surface_backlight gLight;                                   // after the look: t
 IOLock *gLock;
 uint64_t gPending;                                          // under gLock: bit 63 until taken, the asker above the pulse width
 unsigned gLevel;
-volatile uint32_t gReady, gShown, gDark, gAsked;
+volatile uint32_t gReady, gShown, gDark, gAsked, gStayed;
+volatile uint64_t gResized;                                 // when a size was chosen last, ms
 
 uint32_t windowRead(void *, unsigned window, uint32_t offset) { return gAt[window][offset / 4]; }
 void windowWrite(void *, unsigned window, uint32_t offset, uint32_t value)
@@ -201,6 +203,11 @@ public:
         } else {
             return kIOReturnSuccess;
         }
+        const uint32_t set = __atomic_load_n(&gShown, __ATOMIC_ACQUIRE);
+        if (surface_backlight_stays(&gLight, width, set, __atomic_load_n(&gResized, __ATOMIC_ACQUIRE), microseconds(nullptr) / 1000)) {
+            if (__atomic_add_fetch(&gStayed, 1, __ATOMIC_RELAXED) <= 8) IOLog("Surface backlight: full brightness asked for by a change of size: stays at %u of %u\n", set, gLight.most);
+            width = set;
+        }
         ask(width, System);
         state(width);
         return kIOReturnSuccess;
@@ -283,6 +290,8 @@ extern "C" int surface_backlight_ask(int percent)
     ask(surface_backlight_for_percent(&gLight, percent < 0 ? 0u : uint32_t(percent)), Terminal);
     return 0;
 }
+
+extern "C" void surface_backlight_resized(void) { __atomic_store_n(&gResized, microseconds(nullptr) / 1000, __ATOMIC_RELEASE); }
 
 extern "C" void surface_backlight_probe(void)
 {

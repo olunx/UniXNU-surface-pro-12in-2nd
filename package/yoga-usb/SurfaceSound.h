@@ -124,4 +124,33 @@ inline void captureStore(int16_t *ring, uint32_t ringFrames, uint64_t at, const 
         ring[(at + i) % ringFrames] = static_cast<int16_t>((a + b) / 2);
     }
 }
+// How loud a noise is and where it lies: the mean square of a signal, octave by octave (Haar's filter pair: half the sum goes on to
+// the next octave at half the rate, half the difference counts for this one). At 48 kHz: 12 to 24 kHz, 6 to 12, 3 to 6, 1.5 to 3,
+// 750 Hz to 1.5 kHz, 375 to 750, 190 to 375, and what is below. Coarse, whole numbers only, and nothing of the sound can be had back.
+constexpr unsigned kOctaves = 8;
+struct Octaves {
+    int32_t held[kOctaves];
+    bool has[kOctaves];
+    uint64_t sum[kOctaves], all;
+    uint32_t count[kOctaves], samples;
+    void add(int32_t sample)
+    {
+        all += static_cast<uint64_t>(static_cast<int64_t>(sample) * sample);
+        ++samples;
+        int32_t v = sample * 64;                            // six bits below the point
+        for (unsigned k = 0; k + 1 < kOctaves; ++k) {
+            if (!has[k]) { has[k] = true; held[k] = v; return; }
+            has[k] = false;
+            const int64_t high = (static_cast<int64_t>(held[k]) - v) / 2;
+            sum[k] += static_cast<uint64_t>(high * high) >> 12;
+            ++count[k];
+            v = static_cast<int32_t>((static_cast<int64_t>(held[k]) + v) / 2);
+        }
+        sum[kOctaves - 1] += static_cast<uint64_t>(static_cast<int64_t>(v) * v) >> 12;
+        ++count[kOctaves - 1];
+    }
+    static uint32_t root(uint64_t v) { uint64_t r = 0; for (uint64_t b = 1ull << 31; b; b >>= 1) if ((r | b) * (r | b) <= v) r |= b; return static_cast<uint32_t>(r); }
+    uint32_t level(unsigned k) const { return count[k] ? root(sum[k] / count[k]) : 0; }     // root mean square, in steps of the 16-bit sample
+    uint32_t whole() const { return samples ? root(all / samples) : 0; }
+};
 }  // namespace surfaceSound

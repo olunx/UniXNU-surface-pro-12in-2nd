@@ -36,6 +36,13 @@
 //   Boots 65 and 67 (2026-12-24, build 93c9457): the light went out when asked (after idling, and by pmset displaysleepnow) and was on again within a moment, at
 //   its least brightness: the look that follows a wake (afterWake) lights the panel whenever no sleep of the system is under way.
 //   Round 85: it leaves the panel alone while the display itself sleeps.
+//   Boot of build bd6694d (2026-12-24): out, and on again 69 ms later "by a key, the pad or a touch": the release of the Enter key that
+//   had given the command. Round 86: a report counts from a second and a half after the light went out, and only the first after a pause.
+// - Round 86, the same boot: with Wi-Fi joined none of three sleeps came about before the owner touched the machine, 17 to 25 seconds after
+//   each was announced. The kernel had told its clients and waited for the power daemon, which itself waits up to 28 seconds for a
+//   client of its own that does not answer (boot 64: "PM response took 28012 ms (110, powerd)", after which the machine slept). The kernel has a
+//   setting for how long it waits, kern.pmtimeout, 30 seconds when 0; everybody else had answered within 1.2 seconds. It is set to 6
+//   here unless a boot argument did. sudo sysctl kern.pmtimeout=30: as before. Who did not answer is then in the log ("PM notification timeout").
 // Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
 // tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
 #include <IOKit/IODeviceMemory.h>
@@ -57,6 +64,7 @@ struct armcpu_sleep_board {
     void (*tick)(void);
     uint32_t tick_s;
 };
+extern uint32_t gSleepAckTimeout;                          // IOServicePM.cpp, kern.pmtimeout, seconds
 struct armcpu_sleep_stats {
     uint32_t phase, entries, spurious, last_intid, last_reason, cpu_off_failures;
     uint64_t asleep_ticks;
@@ -391,6 +399,7 @@ void body(void *, wait_result_t)
         if (IOService::getPMRootDomain()) notifier = registerSleepWakeInterest(sleepWake, nullptr, nullptr);
         if (!notifier) IOSleep(250);
     }
+    if (!gSleepAckTimeout) gSleepAckTimeout = 6;
     IOLog("Surface sleep: CPU driver %d, notifications %u, cover %s, touch pin %s\n", r, unsigned(notifier != nullptr), high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
     if (r || !notifier) thread_terminate(current_thread());
     IOSleep(60000);                                         // not while the desktop is still coming up
@@ -452,6 +461,15 @@ extern "C" void surface_sleep_light(int on)
 {
     if (!gPins.at || (!on && !surface_display_off) || (on == 2 && (gSleeping || !gLightDue))) return;
     static uint32_t told[3];
+    static uint64_t out, report;                            // ms: the light went out; the last report since
+    const uint64_t now = milliseconds();
+    if (on == 2) {
+        const uint64_t pause = now - report;
+        report = now;
+        // The key that gave the command goes up again, a finger leaves the pad: not a person asking for the screen. Reports that never pause
+        // count after four seconds: somebody is there after all.
+        if (now - out < 1500 || (pause < 400 && now - out < 4000)) return;
+    } else if (!on && !gDisplayDark) out = report = now;
     const unsigned how = on == 2 ? 2 : on ? 1 : 0;
     const bool was = gLightDue != 0;
     if (on) lightOn();

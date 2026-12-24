@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* usb_hid.c and xhci.c against a small model of an xHCI controller with a USB topology behind it: a high-speed dock hub, a second
- * hub behind it, a low-speed mouse, a full-speed keyboard with a wheel interface, and a high-speed disk that is not ours.
+ * hub behind it, a low-speed mouse, a full-speed keyboard with a wheel interface, and a high-speed USB stick (usb_storage.c).
  * The model reads rings and contexts from "DMA" memory as the specification lays them out, and checks what the driver wrote. */
 #include "../package/yoga-usb/usb_hid.h"
 #include <assert.h>
@@ -37,7 +37,7 @@ static struct dev d[DEVS] = {
     [DISK] = {.name="disk", .speed=3, .parent=DOCK, .port=4, .present=1, .config=disk_cfg, .config_len=32},
 };
 static uint64_t dequeue[64][32]; static int cycle[64][32], halted[64][32]; static uint64_t cmdptr; static int cmdcycle;
-static uint32_t evi, evc; static int root_changed;
+static uint32_t evi, evc; static int root_changed, bad_address;
 static int slot_used[64];
 
 static int visible(int i) { for (; i >= 0; i = d[i].parent) { if (!d[i].present) return 0; } return 1; }
@@ -67,6 +67,7 @@ static void commands(void)
         const uint32_t type = (t[3] >> 10) & 63; int slot = t[3] >> 24, code = 1; const uint64_t par = (uint64_t)t[0] | (uint64_t)t[1] << 32;
         if (type == 9) { for (slot = 1; slot < 64 && slot_used[slot]; slot++) {} assert(slot < 64); slot_used[slot] = 1; }
         else if (type == 10) { int i = by_slot(slot); if (i >= 0) d[i].slot = 0; slot_used[slot] = 0; }
+        else if (type == 11 && bad_address) { bad_address--; code = 4; }
         else if (type == 11) {
             uint8_t *in = mem(par); uint32_t *sc = (uint32_t *)(in + CTX), *ep = (uint32_t *)(in + 2 * CTX);
             /* Find the device the route names. */
@@ -88,7 +89,7 @@ static void commands(void)
                 memcpy(out + e * CTX, in + (e + 1) * CTX, 32);
                 uint32_t *ep = (uint32_t *)(in + (e + 1) * CTX);
                 if (type == 12) { dequeue[slot][e] = r64(ep + 2) & ~15ull; cycle[slot][e] = ep[2] & 1; halted[slot][e] = 0;
-                    assert(((ep[1] >> 3) & 7) == 7 && (ep[0] >> 16 & 255) >= 3 && ep[4] >> 16 == ep[1] >> 16); assert((((uint32_t *)out)[0] >> 27) >= (uint32_t)e); }
+                    if (by_slot(slot) == DISK) assert(((ep[1] >> 3) & 7) == (e & 1 ? 6u : 2u) && ep[1] >> 16 == 512); else assert(((ep[1] >> 3) & 7) == 7 && (ep[0] >> 16 & 255) >= 3 && ep[4] >> 16 == ep[1] >> 16); assert((((uint32_t *)out)[0] >> 27) >= (uint32_t)e); }
                 else assert(ep[1] >> 16 == 64);
             }
         } else if (type == 14) { int e = t[3] >> 16 & 31; if (!halted[slot][e]) code = 19; halted[slot][e] = 2; }
@@ -105,6 +106,7 @@ static int setup(int i, const uint8_t *s, uint8_t *data)   /* bytes answered, or
     else if (type == 0x80 && req == 6 && val >> 8 == 2) { from = d[i].config; n = d[i].config_len; }
     else if (type == 0x80 && req == 6 && val >> 8 == 3) { uint8_t s2[] = {12,3,'M',0,'o',0,'u',0,'s',0,'e',0}; memcpy(b, s2, n = 12); }
     else if (type == 0x00 && req == 9) d[i].configured = val;
+    else if (type == 0x02 && req == 1) { const int e = (idx & 15) * 2 + (idx >> 7); assert(!val && halted[d[i].slot][e] == 2); }
     else if (type == 0xa0 && req == 6 && d[i].cls == 9) { uint8_t h[9] = {9,0x29,(uint8_t)d[i].ports,0x20,0,50,0,0,0xff}; memcpy(b, h, n = 9); }
     else if (type == 0x23 && d[i].cls == 9) { for (int c = 0; c < DEVS; c++) if (d[c].parent == i && d[c].port == idx) { if (req == 3 && val == 4 && d[c].present) { d[c].enabled = 1; d[c].changed |= 16; } if (req == 1) d[c].changed &= ~(1 << (val - 16)); } }
     else if (type == 0xa3 && d[i].cls == 9) { memset(b, 0, 4); b[1] = 1; n = 4; for (int c = 0; c < DEVS; c++) if (d[c].parent == i && d[c].port == idx) { if (d[c].present) b[0] |= 1; if (d[c].enabled && d[c].present) { b[0] |= 2; b[1] |= d[c].speed == 2 ? 2 : d[c].speed == 3 ? 4 : 0; } b[2] = d[c].changed; } }
@@ -117,11 +119,56 @@ static int setup(int i, const uint8_t *s, uint8_t *data)   /* bytes answered, or
     if (n) memcpy(data, from, n);
     return n;
 }
+/* The stick: 3 TiB in the model's eyes when `huge`, 64 MiB of memory otherwise; one command at a time, as the bulk-only specification says. */
+#define FLASH (64u << 20)
+static uint8_t flash[FLASH + 65536]; static int huge, not_ready, refuse, sensed, mute, wprot, silent_mode; static uint32_t synced;
+static int stalls;   /* the stick stalls a data stage it has nothing for, instead of ending it empty */
+static struct { int stage; uint32_t tag, length, left; int in, status; uint8_t cdb[16], reply[256]; uint32_t reply_len; uint64_t at; } bot;
+static uint32_t b32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static void w32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+static void scsi(const uint8_t *c)
+{
+    const uint8_t *cdb = c + 15; uint8_t *r = bot.reply; const uint32_t blocks = FLASH / 512;
+    assert(c[0] == 'U' && c[1] == 'S' && c[2] == 'B' && c[3] == 'C' && !c[13]);
+    memcpy(&bot.tag, c + 4, 4); memcpy(&bot.length, c + 8, 4); bot.in = c[12] >> 7; bot.status = 0; memset(r, 0, 256); bot.reply_len = 0; memcpy(bot.cdb, cdb, 16); bot.at = 0;
+    if (refuse && (cdb[0] == 0x28 || cdb[0] == 0x2a)) { refuse--; sensed = 1; bot.status = 1; }
+    else switch (cdb[0]) {
+    case 0x12: assert(c[14] == 6 && cdb[4] == 36); r[1] = 0x80; memcpy(r + 8, "ACME    Stick \1 X       1.0 ", 28); bot.reply_len = 36; break;
+    case 0x00: if (not_ready) { not_ready--; sensed = 1; bot.status = 1; } break;
+    case 0x03: assert(sensed); sensed = 0; bot.reply_len = 18; break;
+    case 0x25: w32(r, huge ? 0xffffffffu : blocks - 1); w32(r + 4, 512); bot.reply_len = 8; break;
+    case 0x9e: assert(huge && cdb[1] == 0x10 && c[14] == 16); w32(r, 1); w32(r + 4, 0x7fffffff); w32(r + 8, 512); bot.reply_len = 32; break;
+    case 0x1a: if (silent_mode) { sensed = 1; bot.status = 1; } else { r[0] = 3; r[2] = wprot ? 0x80 : 0; bot.reply_len = 4; } break;
+    case 0x28: case 0x2a: { uint32_t lba = b32(cdb + 2), n = cdb[7] << 8 | cdb[8]; assert(n && n * 512 == bot.length && lba + n <= (huge ? 0xffffffffu : blocks)); bot.at = 1 + (uint64_t)lba * 512 % FLASH; bot.reply_len = n * 512; break; }
+    case 0x88: case 0x8a: { uint32_t n = cdb[12] << 8 | cdb[13]; uint64_t lba = (uint64_t)b32(cdb + 2) << 32 | b32(cdb + 6); assert(huge && c[14] == 16 && n * 512 == bot.length && lba + n <= 0x180000000ull && lba + n > 0xffffffffull); bot.at = 1 + lba * 512 % FLASH; bot.reply_len = n * 512; break; }
+    case 0x35: synced++; break;
+    default: printf("scsi %02x\n", cdb[0]); abort();
+    }
+    bot.stage = bot.length ? 1 : 2;
+}
+static void stick(int slot, int e)
+{
+    uint64_t where; uint32_t *t; const int in = e & 1;
+    if (mute) return;
+    if (bot.stage == 0 && in) return;
+    if (!(t = next(&dequeue[slot][e], &cycle[slot][e], &where))) return;
+    const uint32_t length = t[2] & 0x1ffff; uint8_t *data = mem(r64(t)); uint32_t moved = length;
+    if (bot.stage == 0) { assert(length == 31); scsi(data); }
+    else if (bot.stage == 1) {
+        assert(in == bot.in && length == bot.length); moved = bot.reply_len < length ? bot.reply_len : length;
+        if (bot.at) { if (in) memcpy(data, flash + bot.at - 1, moved); else memcpy(flash + bot.at - 1, data, moved); }
+        else if (in) memcpy(data, bot.reply, moved);
+        bot.left = bot.length - moved; bot.stage = 2;
+        if (!moved && stalls) { halted[slot][e] = 1; bot.left = bot.length; event(where, 6u << 24 | length, 32 << 10 | (uint32_t)e << 16 | (uint32_t)slot << 24); return; }
+    } else { assert(in && length == 13); memcpy(data, "USBS", 4); memcpy(data + 4, &bot.tag, 4); const uint32_t left = bot.length ? bot.left : 0; memcpy(data + 8, &left, 4); data[12] = bot.status; bot.stage = 0; }
+    event(where, (moved == length ? 1u : 13u) << 24 | (length - moved), 32 << 10 | (uint32_t)e << 16 | (uint32_t)slot << 24);
+}
 static void endpoint(int slot, int e)
 {
     int i = by_slot(slot); if (i < 0) return;
     uint64_t where; uint32_t *t;
     if (halted[slot][e]) return;
+    if (i == DISK && e != 1 && visible(i)) { stick(slot, e); return; }
     if (e == 1) {
         while ((t = next(&dequeue[slot][1], &cycle[slot][1], &where))) {
             assert(((t[3] >> 10) & 63) == 2); uint8_t s[8]; memcpy(s, t, 8);
@@ -176,15 +223,21 @@ void usb_hid_input(void *c, const uint8_t *b, uint32_t n) { (void)c; inputs++; l
 void usb_hid_detach(void *c) { (void)c; detached++; }
 void usb_hid_log(const char *w, uint32_t a, uint32_t b, uint32_t c, uint32_t e) { if (!quiet) printf("  log: %s: %u %u %u %u\n", w, a, b, c, e); }
 
-static struct usb_hid h;
+static struct usb_storage *stick_now; static int sticks, gone;
+void *usb_storage_attach(struct usb_storage *s, uint32_t vendor, uint32_t product)
+{ if (!quiet) printf("  stick %04x:%04x '%s' '%s' '%s' %llu blocks of %u, protected %u\n", vendor, product, s->vendor, s->product, s->revision, (unsigned long long)s->blocks, s->block, s->protected_); sticks++; stick_now = s; return s; }
+void usb_storage_detach(void *client) { assert(client == stick_now); stick_now = NULL; gone++; }
+static struct usb_hid h; static void spin(int n);
+static void replug(int i) { d[i].present = 0; d[i].enabled = 0; d[i].changed |= 1; bot.stage = 0; spin(400); assert(!stick_now || i != DISK); d[i].present = 1; d[i].changed |= 1; spin(1200); }
 static void spin(int n) { while (n--) { uint32_t us = usb_hid_service(&h); assert(us); now += us; } }
 static void send(int i, int k, const uint8_t *r, int n) { memcpy(d[i].report[k], r, n); d[i].report_len[k] = n; endpoint(d[i].slot, k ? 5 : 3); }
 int main(void)
 {
     assert(usb_hid_input_length(mouse_hid, sizeof mouse_hid) == 4 && usb_hid_input_length(kbd_hid, sizeof kbd_hid) == 8 && usb_hid_input_length(media_hid, sizeof media_hid) == 16);
     usb_hid_prepare(&h, 0, arena, BUS, sizeof arena);
+    not_ready = 3;
     spin(20);
-    assert(attached == 3 && !detached && !d[DISK].slot);
+    assert(attached == 3 && !detached && sticks == 1 && stick_now && stick_now->blocks == FLASH / 512 && !strcmp(stick_now->product, "Stick   X") && !stick_now->protected_ && stick_now->removable);
     /* Low speed, 10 ms: 2^(6)*125 us = 8 ms. */
     assert((((uint32_t *)(outctx(d[MOUSE].slot) + 3 * CTX))[0] >> 16 & 255) == 6);
     const uint8_t move[4] = {1, 5, 0xfb, 0}, key[8] = {2, 0, 4}, media[3] = {1, 0xe9, 0};
@@ -200,6 +253,25 @@ int main(void)
     inputs = 0; send(MOUSE, 0, move, 4); spin(1); assert(inputs == 1 && h.starts > 1);
     quiet = 0; puts("dock unplugged and plugged"); attached = detached = 0;
     d[DOCK].present = 0; d[DOCK].enabled = 0; spin(400); assert(detached == 3 && !h.root_port);
-    d[DOCK].present = 1; for (int i = 0; i < DEVS; i++) d[i].enabled = 0; spin(400); assert(attached == 3);
+    /* Just plugged in, it does not answer at first (as the owner's stick on 2026-12-24): tried again. */
+    bad_address = 3; d[DOCK].present = 1; for (int i = 0; i < DEVS; i++) d[i].enabled = 0; spin(400); assert(attached == 3 && !bad_address);
+    puts("the stick");
+    struct usb_storage *s = stick_now; assert(s);
+    for (uint32_t n = 0; n < USB_STORAGE_BYTES; n++) s->buffer[n] = (uint8_t)(n * 7 + (n >> 8));
+    assert(!usb_storage_move(s, 1000, 128, 0) && flash[1000 * 512 + 777] == (uint8_t)(777 * 7 + 3) && !usb_storage_sync(s) && synced == 1);
+    memset(s->buffer, 0, USB_STORAGE_BYTES);
+    assert(!usb_storage_move(s, 1001, 1, 1) && s->buffer[5] == (uint8_t)(517 * 7 + 2) && !s->buffer[512]);
+    assert(!usb_storage_move(s, s->blocks - 1, 1, 1));
+    assert(usb_storage_move(s, s->blocks, 1, 1) == 1 && usb_storage_move(s, s->blocks - 1, 2, 1) == 1 && usb_storage_move(s, 0, 129, 1) == 1 && usb_storage_move(s, 0, 0, 1) == 1);
+    /* Refused once: reported, its reason fetched, and the next command works. The mouse goes on meanwhile. */
+    refuse = 1; const uint32_t refused = s->refused; assert(usb_storage_move(s, 5, 8, 1) == 1 && !sensed && s->refused == refused + 1 && !usb_storage_move(s, 5, 8, 1));
+    inputs = 0; send(MOUSE, 0, move, 4); spin(1); assert(inputs == 1);
+    stalls = 1; for (int n = 0; n < 200; n++) { refuse = 1; assert(usb_storage_move(s, 5, 8, 1) == 1 && !usb_storage_move(s, 5, 8, 1)); }
+    /* Stops answering: given up in time, started anew, then works again. */
+    { const uint64_t before = now; mute = 1; assert(usb_storage_move(s, 5, 8, 1) == -1 && now - before < 10000000); mute = 0; bot.stage = 0; s->broken = 1; const int had = sticks; spin(800); assert(sticks == had + 1 && gone && stick_now && !usb_storage_move(stick_now, 1000, 1, 1)); }
+    huge = 1; silent_mode = 1; replug(DISK); s = stick_now; assert(s && s->blocks == 0x180000000ull && !s->protected_ && !sensed);
+    assert(!usb_storage_move(s, 0x100000000ull, 16, 0) && !usb_storage_move(s, 0xfffffffeull, 1, 1) && !usb_storage_move(s, 0xfffffff8ull, 16, 1));
+    huge = silent_mode = 0; wprot = 1; replug(DISK); assert(stick_now && stick_now->protected_); wprot = 0;
+    { const int had = sticks; not_ready = 100; replug(DISK); assert(sticks == had && !stick_now); not_ready = 0; sensed = 0; }      /* a reader without a card */
     printf("PASS: %u starts, %llu reports, %llu errors\n", h.starts, (unsigned long long)h.reports, (unsigned long long)h.errors);
 }

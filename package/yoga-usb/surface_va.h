@@ -42,9 +42,9 @@ typedef struct {
 
 /* The words as they are. */
 void surface_va_read(const surface_va_io *io, surface_va_words *w);
-/* Both microphones on at gain dB (0 to 40). 0: on, and *now is what reads back. -1: the master clock is off, nothing was written.
+/* Both microphones on at gain dB (0 to 40), their clock 9.6 MHz over 2, 3, 4 or 6 for a divider of 0 to 3 (2: 2.4 MHz). 0: on, and *now is what reads back. -1: the master clock is off, nothing was written.
  * -2: something did not read back as written; the path is off again. */
-int surface_va_on(const surface_va_io *io, int gain, surface_va_words *now);
+int surface_va_on(const surface_va_io *io, int gain, unsigned divider, surface_va_words *now);
 /* Off: muted, the microphones' clock, the decimators' clocks, their inputs. 0 if it reads back so. */
 int surface_va_off(const surface_va_io *io, surface_va_words *now);
 /* The gain of both, while they run. */

@@ -57,7 +57,7 @@ extern "C" { void surface_trackpad_woke(void) { ++padWoke; } void surface_sleep_
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
 static uint32_t coverWords;                                 // words waiting in the cover's serial port
 extern "C" uint32_t surface_cover_received(void) { return coverWords; }
-extern "C" { int surface_display_off = 1; }
+extern "C" { int surface_display_off = 1; uint32_t gSleepAckTimeout = 0; }
 
 void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }
 void press(bool down) { regs[key + 0x18] = down ? 0x80 : 0; }
@@ -178,7 +178,11 @@ int main()
     sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit());
     assert(strstr(lines, "panel light out for the display's own sleep (1 times)") && strstr(lines, "panel light on again for the display's own sleep (1 times)"));
     surface_sleep_light(2); assert(lit());                                                              // a key while it is lit: nothing
-    surface_sleep_light(0); assert(!lit()); surface_sleep_light(2); assert(lit() && strstr(lines, "on again, by a key, the pad or a touch,"));    // the brightness did not come: a key does it
+    surface_sleep_light(0); assert(!lit());
+    now += second / 15; surface_sleep_light(2); assert(!lit());                                         // the key that gave the command goes up (boot of build bd6694d)
+    for (unsigned n = 0; n < 18; ++n) { now += second / 10; surface_sleep_light(2); assert(!lit()); }   // a finger still leaving the pad
+    now += second; surface_sleep_light(2); assert(lit() && strstr(lines, "on again, by a key, the pad or a touch,"));    // the brightness did not come: a key does it
+    surface_sleep_light(0); for (unsigned n = 0; n < 45; ++n) { now += second / 10; surface_sleep_light(2); } assert(lit());     // somebody who does not stop is there
     surface_sleep_light(0); sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); surface_sleep_light(2); assert(!lit());     // not while the system goes to sleep
     sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit());
     surface_display_off = 0; surface_sleep_light(0); assert(lit()); surface_display_off = 1;           // switched off: the light stays

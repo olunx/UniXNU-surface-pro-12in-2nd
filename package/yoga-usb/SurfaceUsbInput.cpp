@@ -22,6 +22,9 @@
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 
+extern "C" bool surface_usb_disk_serve(void);
+extern "C" void surface_usb_disk_wait(uint32_t milliseconds);
+extern "C" void surface_usb_disk_report(void);
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -363,8 +366,10 @@ void worker(void *, wait_result_t)
             continue;
         }
         sendOutput();
-        IOSleep(pause / 1000 ? pause / 1000 : 1);
+        // Sticks and disks (SurfaceUsbDisk.cpp): with requests waiting, no rest between two looks at the port.
+        if (!surface_usb_disk_serve()) surface_usb_disk_wait(pause / 1000 ? pause / 1000 : 1);
     }
+    while (surface_usb_disk_serve()) {}                      // whoever still waits for a stick hears that it is gone
     gState = -6;
     IOLog("Surface input: the controller does not start, given up\n");
     thread_terminate(current_thread());
@@ -492,6 +497,7 @@ extern "C" void usb_hid_log(const char *what, uint32_t a, uint32_t b, uint32_t c
 
 extern "C" void surface_usb_input_report(void)
 {
+    surface_usb_disk_report();
     if (!gState || !gUsbState) return;
     IOLog("Surface input: state=%d devices=%u reports=%llu errors=%llu starts=%u port=%u transfers_failed=%llu\n", gState, gAttached,
           static_cast<unsigned long long>(gUsb.reports), static_cast<unsigned long long>(gUsb.errors), gUsb.starts, gUsb.root_port,

@@ -72,6 +72,10 @@ uint32_t surface_backlight_percent(const struct surface_backlight *light);
 uint32_t surface_backlight_for_percent(const struct surface_backlight *light, uint32_t percent);
 /* Luminance, as signed 16.16, taking `top` for the whole range; the light is linear in the pulse width. */
 uint32_t surface_backlight_for_nits(const struct surface_backlight *light, int32_t nits, uint32_t top);
+/* Whether a request for the whole width is left aside: one that comes within 1.5 s of a change of the display's size while less is set. macOS
+ * then asks once for the top of the scale, whatever the slider says (Surface, boots 33 to 61: 0.03 to 0.35 s after 'macOS chose size'). The
+ * size named during the start (its first minute) does not count. All in milliseconds since the start; changed 0: no change yet. */
+int surface_backlight_stays(const struct surface_backlight *light, uint32_t wanted, uint32_t now_set, uint64_t changed, uint64_t now);
 uint32_t surface_backlight_millinits(const struct surface_backlight *light, uint32_t value, uint32_t top);
 
 #ifdef __cplusplus

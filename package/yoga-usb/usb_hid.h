@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* USB 2 hubs and HID devices (mice, keyboards) on one polled xHCI controller. Surface Pro 12-inch 2nd Edition: the USB-C port
+/* USB 2 hubs, HID devices (mice, keyboards) and disks (usb_storage.h) on one polled xHCI controller. Surface Pro 12-inch 2nd Edition: the USB-C port
  * that does not carry the system disk. Everything runs on the caller's thread; nothing here waits for an interrupt. */
 #pragma once
 #include "xhci.h"
+#include "usb_storage.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,16 +28,20 @@ struct usb_hid_node {
     uint8_t connected[16];                  /* hub: 1 a node was made for the port, 2 tried and given up until it is unplugged */
     struct usb_hid_interface interface[USB_HID_INTERFACES];
     char name[48];
+    struct usb_storage storage;             /* its client is set while the node is a disk */
 };
 
 struct usb_hid {
     struct xhci controller;
     struct usb_hid_node node[USB_HID_NODES];
     uintptr_t base;
-    uint8_t *dma, *scratch;
+    uint8_t *dma, *scratch, *bulk;          /* bulk: the disks' buffer, with their command and status behind it */
     uint64_t bus, bytes, scanned;
     uint32_t running, root_port, step, starts;
     uint32_t rejected_port;                 /* root port whose device was given up, until it is unplugged */
+    uint32_t root_tries;                    /* how often the device there now was started; a stick just plugged in may fail at first */
+    uint64_t root_again;
+    uint32_t broken;                        /* disks that stopped answering since something was last plugged in */
     uint64_t reports, errors;
     uint8_t report[USB_HID_REPORT];
 };

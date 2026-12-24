@@ -212,3 +212,8 @@ uint32_t surface_backlight_millinits(const struct surface_backlight *light, uint
     if (value > light->most) value = light->most;
     return (uint32_t)(((uint64_t)value * top * 1000u + light->most / 2u) / light->most);
 }
+
+int surface_backlight_stays(const struct surface_backlight *light, uint32_t wanted, uint32_t now_set, uint64_t changed, uint64_t now)
+{
+    return changed >= 60000 && now >= changed && now - changed < 1500 && wanted >= light->most && now_set < light->most;
+}
