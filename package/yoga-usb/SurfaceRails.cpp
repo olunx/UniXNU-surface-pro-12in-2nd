@@ -86,8 +86,10 @@ extern "C" int surface_rail_on(const char *name, unsigned millivolt)
     QcomRpmhResource r = {};
     if (millivolt > 3400 || !gController.open(kController, 0x10000)) return -1;
     if (!resourceOf(name, &r)) return -2;
-    const uint32_t addresses[3] = {r.address + 4, r.address, r.address + 8}, values[3] = {1, millivolt, 7};      // on, voltage, full strength
-    return ask(addresses, values, millivolt ? 3 : 1);
+    const uint32_t addresses[3] = {r.address + 4, r.address, r.address + 8}, values[3] = {1, millivolt, name[0] == 'B' ? 6u : 7u};   // on, voltage, full strength (a buck-boost: by itself)
+    // The database marks a rail this board can only switch, not set (type 2; Linux, RPMH_REGULATOR_AUX_TYPE_XOB): the other two words would never be answered.
+    const bool switchOnly = r.level_count && (r.levels[0] & 0xf) == 2;
+    return ask(addresses, values, millivolt && !switchOnly ? 3 : 1);
 }
 
 extern "C" int surface_rail_off(const char *name)

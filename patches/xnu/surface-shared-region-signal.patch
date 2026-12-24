@@ -1,0 +1,66 @@
+A signal during the paging in of the shared cache is no memory error.
+
+The framework slides 16 KiB pages of the shared cache on 4 KiB pages, and for that reads earlier parts of a page. When a signal broke
+such a read off, or another thread was at the page, the pager said "memory error" and the process died of SIGBUS: rare, under memory
+pressure, and most often in programs that get many signals (Go's scheduler). Both answers now go through, as they do for the page
+itself a few lines above, and the read works on its own copy of the fault's record. Found and fixed by NEORUAA for the OPPO Pad Mini
+port (github.com/GuangYiDing/UniXNU, 67d8112); this follows it. APSL-2.0, as the file.
+
+diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
+index 5371c32..e3c00f3 100644
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -494,26 +494,39 @@ shared_region_pager_peek(
+ 	vm_prot_t prot;
+ 	kern_return_t error_code;
+ 	vm_fault_return_t vmfr;
++	struct vm_object_fault_info local_fault;
+ 
+ retry:
++	/* Its own copy, for this one page: vm_fault_page() moves the offsets in it on the way down a shadow chain. */
++	local_fault = *fault_info;
++	local_fault.lo_offset = backing_offset;
++	local_fault.hi_offset = backing_offset + PAGE_SIZE;
+ 	vm_page_grab_prime();
+ 	vm_object_lock(object);
+ 	vm_object_paging_begin(object);
+ 	error_code = 0;
+ 	prot = VM_PROT_READ;
+ 	page = VM_PAGE_NULL;
++	top_page = VM_PAGE_NULL;
+ 	vmfr = vm_fault_page(object, backing_offset, VM_PROT_READ, FALSE, FALSE, &prot, &page, &top_page, NULL,
+-	    &error_code, FALSE, fault_info, NULL);
++	    &error_code, FALSE, &local_fault, NULL);
+ 	switch (vmfr) {
+ 	case VM_FAULT_SUCCESS:
+ 		break;
+ 	case VM_FAULT_RETRY:
+ 		goto retry;
+ 	case VM_FAULT_MEMORY_SHORTAGE:
+-		if (vm_page_wait(fault_info->interruptible)) {
++		if (vm_page_wait(local_fault.interruptible)) {
+ 			goto retry;
+ 		}
+-		return KERN_RESOURCE_SHORTAGE;
++		OS_FALLTHROUGH;
++	case VM_FAULT_INTERRUPTED:
++		/* A signal, not a broken page: the thread takes it and faults again. */
++		return MACH_SEND_INTERRUPTED;
++	case VM_FAULT_BUSY:
++		return KERN_ALREADY_WAITING;
++	case VM_FAULT_MEMORY_ERROR:
++		return error_code ? error_code : KERN_MEMORY_ERROR;
+ 	case VM_FAULT_SUCCESS_NO_VM_PAGE:
+ 		vm_object_paging_end(object);
+ 		vm_object_unlock(object);
+@@ -930,6 +943,10 @@ retry_src_fault:
+ 					top_page = VM_PAGE_NULL;
+ 				}
+ 				kr = shared_region_pager_slide_part(pager, dst_vaddr, offset_in_backing_object, slide_start_address, &fault_info);
++				if (kr == MACH_SEND_INTERRUPTED || kr == KERN_ALREADY_WAITING) {
++					retval = kr;    /* as the fault on the page itself does above */
++					goto done;
++				}
+ 				if (kr != KERN_SUCCESS) {
+ 					if (panic_on_dyld_issue) {
+ 						panic("%s(): shared region 4 KiB part slide error %d", __func__, kr);

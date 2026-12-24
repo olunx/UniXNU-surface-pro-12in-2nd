@@ -418,13 +418,19 @@ static const struct { const struct cam_source *source; uint32_t branch; } clocks
     {&cam_source_mclk4, CAM_BRANCH_MCLK4},
 };
 #define PIN(n) (CAM_AT_PINS + 0x1000u * (n))
+/* The outputs of the cameras' power chip that the two colour cameras use here, and the one voltage each may have. */
+CAM_TABLE uint16_t ldo_millivolt[8] = {0, 1200, 0, 1800, 0, 2800, 1800, 0};
 static int plausible(unsigned which, const struct cam_wiring *w)
 {
     if (which >= CAM_COUNT || !w) return CAM_ARGUMENT;
     if (!w->known) return CAM_NO_WIRING;
-    int rails = 0;
-    for (unsigned i = 0; i < 7 && w->rail[i].name; ++i) { if (w->rail[i].millivolt < 850 || w->rail[i].millivolt > 3000) return CAM_ARGUMENT; ++rails; }
-    return !rails || !w->reset_pin || w->reset_pin > 249 || w->light_pin > 249 || w->bus > 1 || w->master > 1 || !w->address || w->address > 0x7f || w->clock > 4 ||
+    int own = 0;
+    for (unsigned i = 0; i < CAM_RAILS && w->rail[i].name; ++i) {
+        const unsigned n = w->rail[i].ldo, mv = w->rail[i].millivolt;
+        if (n ? n > 7 || ldo_millivolt[n] != mv : mv < 850 || mv > (w->rail[i].shared ? 3400u : 3000u)) return CAM_ARGUMENT;
+        own += !w->rail[i].shared;
+    }
+    return !own || !w->reset_pin || w->reset_pin > 249 || w->light_pin > 249 || w->enable_pin > 249 || w->bus > 1 || w->master > 1 || !w->address || w->address > 0x7f || w->clock > 4 ||
            (w->link != 0 && w->link != 4) || !(w->lanes == 2 || w->lanes == (which == CAM_FRONT ? 1u : 4u)) ? CAM_ARGUMENT : CAM_OK;
 }
 /* A pin that the low-power island can own as well says so in bit 11; bit 12 claims it. */
@@ -436,39 +442,108 @@ static int table(struct cam_io *io, const struct cam_wiring *w, const struct cam
     return CAM_OK;
 }
 
-void cam_sensor_off(struct cam_io *io, unsigned which, const struct cam_wiring *w)
+/* The cameras' own power chip: a PM8010 (Linux: qcom-pm8008.c and qcom-pm8008-regulator.c, with linux-msm's additions for the PM8010), 16-bit
+ * registers, its outputs behind the second of its two addresses. An output takes exactly the voltage this board's own tables give it. */
+enum { PM_MAIN = 0x08, PM_OUTPUTS = 0x09, PM_WHAT = 0x0104, PM_VOLTAGE = 0x40, PM_MODE = 0x45, PM_ENABLE = 0x46 };
+static int pm(struct cam_io *io, unsigned device, unsigned at, const uint8_t *v, unsigned n, uint8_t *in, unsigned got)
+{
+    uint8_t out[4] = {(uint8_t)(at >> 8), (uint8_t)at};
+    for (unsigned i = 0; i < n && i < 2; ++i) out[2 + i] = v[i];
+    if (io->supply && !io->supply(io->context, device, out, 2 + n, in, got)) return CAM_OK;
+    io->failed_at = at;
+    return CAM_SUPPLY;
+}
+static int supply_open(struct cam_io *io, struct cam_wiring *w)
+{
+    for (unsigned n = 0; n < (w->enable_pin ? 2u : 1u); ++n) {
+        const int high = n ? !w->enable_high : w->enable_high;
+        if (w->enable_pin) pin(io, w->enable_pin, high);
+        io->wait_us(io->context, 2000);
+        w->chip[0] = w->chip[1] = 0;
+        if (pm(io, PM_MAIN, PM_WHAT, 0, 0, w->chip, 2)) continue;
+        w->enable_high = high;
+        w->supplied = w->chip[0] == 0x51 && w->chip[1] == 0x41;
+        break;                                                                         /* somebody answered: the pin is right, whoever it is */
+    }
+    return w->supplied ? CAM_OK : CAM_SUPPLY;
+}
+static int ldo(struct cam_io *io, unsigned n, unsigned millivolt, int on)
+{
+    const unsigned at = 0x4000 + 0x100 * (n - 1);
+    uint8_t v[2] = {(uint8_t)millivolt, (uint8_t)(millivolt >> 8)}, now[2] = {0, 0};
+    int r;
+    if (n < 1 || n > 7 || !ldo_millivolt[n] || ldo_millivolt[n] != millivolt) return CAM_ARGUMENT;
+    if (on) {
+        if ((r = pm(io, PM_OUTPUTS, at + PM_VOLTAGE, v, 2, 0, 0)) || (r = pm(io, PM_OUTPUTS, at + PM_VOLTAGE, 0, 0, now, 2))) return r;
+        if (now[0] != v[0] || now[1] != v[1]) { io->failed_at = at + PM_VOLTAGE; return CAM_SUPPLY; }   /* not taken: it is not switched on */
+        if ((r = pm(io, PM_OUTPUTS, at + PM_MODE, 0, 0, now, 1))) return r;
+        now[0] = (uint8_t)((now[0] & ~7u) | 7u);                                       /* full strength */
+        if ((r = pm(io, PM_OUTPUTS, at + PM_MODE, now, 1, 0, 0))) return r;
+    }
+    if ((r = pm(io, PM_OUTPUTS, at + PM_ENABLE, 0, 0, now, 1))) return r;
+    now[0] = (uint8_t)((now[0] & 0x7f) | (on ? 0x80 : 0));
+    return pm(io, PM_OUTPUTS, at + PM_ENABLE, now, 1, 0, 0);
+}
+static int rail(struct cam_io *io, const struct cam_wiring *w, unsigned i, int on)
+{
+    return w->rail[i].ldo ? ldo(io, w->rail[i].ldo, w->rail[i].millivolt, on) : io->rail(io->context, w->rail[i].name, w->rail[i].millivolt, on) ? CAM_POWER : CAM_OK;
+}
+
+void cam_sensor_off(struct cam_io *io, unsigned which, struct cam_wiring *w)
 {
     if (plausible(which, w)) return;
-    (void)cam_bus_write(io, w->bus, w->master, (uint8_t)w->address, 0x0100, 0, 1);
+    if (w->found) (void)cam_bus_write(io, w->bus, w->master, (uint8_t)w->address, 0x0100, 0, 1);
+    w->found = 0;
     pin(io, w->reset_pin, 0);
-    if (w->light_pin) pin(io, w->light_pin, 0);
+    io->wait_us(io->context, 1000);
+    while (w->on) { --w->on; if (!w->rail[w->on].shared) (void)rail(io, w, w->on, 0); }
+    w->supplied = 0;
+    if (w->enable_pin) pin(io, w->enable_pin, !w->enable_high);
     change(io, CC(clocks[w->clock].branch), 1, 0);
-    unsigned rails = 0;
-    while (rails < 7 && w->rail[rails].name) ++rails;
-    while (rails--) (void)io->rail(io->context, w->rail[rails].name, w->rail[rails].millivolt, 0);
+    if (w->light_pin) pin(io, w->light_pin, 0);                                         /* the light last */
 }
-int cam_sensor_on(struct cam_io *io, unsigned which, const struct cam_wiring *w)
+static int recognised(struct cam_io *io, unsigned which, struct cam_wiring *w)
 {
-    static const struct { uint8_t sda, scl, function; } buses[2][2] = {{{101, 102, 1}, {103, 104, 1}}, {{105, 106, 1}, {235, 236, 1}}};
+    static const struct { uint8_t bus, master, sda, scl; } buses[] = {{0, 0, 101, 102}, {1, 0, 105, 106}, {1, 1, 235, 236}};
+    unsigned first = 0;
+    int r = CAM_NO_ANSWER;
+    while (first < COUNT(buses) - 1 && (buses[first].bus != w->bus || buses[first].master != w->master)) ++first;
+    for (unsigned n = 0; n < COUNT(buses); ++n) {
+        const unsigned k = (first + n) % COUNT(buses);
+        uint8_t id[3] = {0};
+        pin_as(io, buses[k].sda, 1u << 2 | 3);                                          /* the bus, pulled up, 2 mA */
+        pin_as(io, buses[k].scl, 1u << 2 | 3);
+        int now = cam_bus_start(io, buses[k].bus);
+        if (!now) now = cam_bus_read(io, buses[k].bus, buses[k].master, (uint8_t)w->address, 0x300a, id, 3);
+        if (!now && ((uint32_t)id[0] << 16 | (uint32_t)id[1] << 8 | id[2]) != cam_sensors[which].id) now = CAM_WRONG_SENSOR;
+        if (!now) { w->bus = buses[k].bus; w->master = buses[k].master; w->found = 1; return CAM_OK; }
+        if (r == CAM_NO_ANSWER) r = now;                                                /* the one that says most is reported */
+    }
+    return r;
+}
+int cam_sensor_on(struct cam_io *io, unsigned which, struct cam_wiring *w)
+{
     int r = plausible(which, w);
     if (r) return r;
-    pin(io, w->reset_pin, 0);
+    w->found = w->supplied = 0;
+    w->on = 0;
     if (w->light_pin) pin(io, w->light_pin, 1);                                         /* the light first: no powered camera without it */
-    if (!source(io, clocks[w->clock].source)) return CAM_SOURCE;
-    if (!branch(io, clocks[w->clock].branch)) return CAM_BRANCH;
-    pin_as(io, 96 + w->clock, 1u << 2 | 2u << 6);                                      /* the clock's pin: its function, 6 mA, no pull */
-    for (unsigned i = 0; i < 7 && w->rail[i].name && !r; ++i) if (io->rail(io->context, w->rail[i].name, w->rail[i].millivolt, 1)) r = CAM_POWER;
-    if (!r) {
-        pin_as(io, buses[w->bus][w->master].sda, (uint32_t)buses[w->bus][w->master].function << 2 | 3);  /* pulled up, 2 mA */
-        pin_as(io, buses[w->bus][w->master].scl, (uint32_t)buses[w->bus][w->master].function << 2 | 3);
-        io->wait_us(io->context, 2000);
-        pin(io, w->reset_pin, 1);
-        io->wait_us(io->context, 5000);
-        r = cam_bus_start(io, w->bus);
+    pin(io, w->reset_pin, 0);
+    io->wait_us(io->context, 1000);
+    if (!source(io, clocks[w->clock].source)) r = CAM_SOURCE;
+    else if (!branch(io, clocks[w->clock].branch)) r = CAM_BRANCH;
+    if (!r) pin_as(io, 96 + w->clock, 1u << 2 | 2u << 6);                               /* the clock's pin: its function, 6 mA, no pull */
+    for (unsigned i = 0; i < CAM_RAILS && w->rail[i].name && !r; ++i) {
+        if (w->rail[i].ldo && !w->supplied) r = supply_open(io, w);
+        if (!r) { w->on = i + 1; r = rail(io, w, i, 1); }                               /* counted first: one that failed half way goes off as well */
+        if (!r && w->rail[i].after_ms) io->wait_us(io->context, 1000 * w->rail[i].after_ms);
     }
-    uint8_t id[3] = {0};
-    if (!r) r = cam_bus_read(io, w->bus, w->master, (uint8_t)w->address, 0x300a, id, 3);
-    if (!r && ((uint32_t)id[0] << 16 | (uint32_t)id[1] << 8 | id[2]) != cam_sensors[which].id) r = CAM_WRONG_SENSOR;
+    if (!r) {
+        io->wait_us(io->context, 1000);
+        pin(io, w->reset_pin, 1);
+        io->wait_us(io->context, 10000);
+        r = recognised(io, which, w);
+    }
     if (r) cam_sensor_off(io, which, w);
     return r;
 }

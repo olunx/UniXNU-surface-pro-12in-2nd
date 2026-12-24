@@ -300,9 +300,16 @@ void ask(unsigned n, const struct surface_typec_plan &plan)
 
     // The identity. Its bytes are not logged: the serial number is among them.
     static uint8_t block[128];
-    how = surface_dp_aux_identity(&io, &p.count, 0, block);
+    // An adapter to HDMI can still be fetching the display's own block and answers with a refusal or with bytes that do not add up until it
+    // has it (the OPPO Pad Mini port's finding, 23a885e): asked again for up to half a second.
     struct surface_dp_identity e = {};
-    if (!how) surface_dp_identity(block, &e);
+    unsigned round = 0;
+    do {
+        if (round) IOSleep(50);
+        how = surface_dp_aux_identity(&io, &p.count, 0, block);
+        if (!how) surface_dp_identity(block, &e);
+    } while ((how || !e.valid) && ++round < 10);
+    if (round) IOLog("Surface DP: port %u: identity asked for %u times\n", n, round < 10 ? round + 1 : round);
     if (how || !e.valid) {
         IOLog("Surface DP: port %u: identity not read: %x, %s (requests %u, done %u, later %u, timeouts %u, short %u)\n", n, how, how ? "a request failed" : "its sum or header is wrong",
               p.count.requests, p.count.done, p.count.deferred, p.count.timeouts, p.count.short_answers);

@@ -92,7 +92,10 @@
 | 触摸屏多点触控 | 🧪 | `optim` 分支：最多 8 指，作为内置触摸屏交给 macOS（`kern.surface_touch_fingers=0` 回到单指针）。还没构建和上机 |
 | 睡眠功耗 | ⬜ | 等睡眠能用之后 |
 | 外接显示器 | 🧪 | USB-C DisplayPort。`optim` 分支，四步做了前两步：读 USB‑C 口的插拔报告；插上显示器后通过辅助通道读它的能力和身份。还没有画面（链路训练和第二路画面没写）。还没构建和上机 |
-| 摄像头 | 🟡 | `optim` 分支 🧪，还没构建和上机：时钟、解码、写内存、感光元件的总线和两颗彩色感光元件（前 OV02C10、后 OV13B10）都已写好，在模型上跑通。`sudo sysctl kern.surface_camera=2` 不用感光元件，把芯片自己的测试图写进内存。板子的接线要从机器自己的驱动里查，查到之前不给感光元件通电。还没写：给 macOS 用的相机。红外摄像头不做 |
+| 摄像头 | 🟡 | `optim` 分支 🧪，还没构建和上机：时钟、解码、写内存、感光元件的总线和两颗彩色感光元件（前 OV02C10、后 OV13B10）都已写好，在模型上跑通。`sudo sysctl kern.surface_camera=2` 不用感光元件，把芯片自己的测试图写进内存。板子的接线（供电、电压、引脚、总线）已从机器自己的 Windows 驱动里查到并填好；`=3`、`=4` 分别试前、后摄像头，各约 5 秒。驱动里没有一处写着指示灯由软件开关，灯会不会跟着亮要亲眼看；看到之前不开放给任何程序。还没写：给 macOS 用的相机。红外摄像头不做 |
+| 程序兼容性 | 🧪 | `optim` 分支，照 OPPO Pad Mini 移植做的四处内核修复：`pipe2`（Go 写的程序）、调入系统共享库时被信号打断（偶发闪退）、系统报告的处理器频率（有的安装包见到 0 就拒绝）、本地网络规则（系统服务被挡）。还没构建和上机 |
+| 视频硬件解码 | ⬜ | 现在由处理器解码。OPPO Pad Mini 移植在相近的视频单元上已经做通 |
+| 屏幕键盘、自动旋转、自动亮度 | ⬜ | 不接键盘盖时用。OPPO Pad Mini 移植三样都有 |
 
 ## 硬件
 
@@ -229,7 +232,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)：本仓库从它的 `2ad5ffd` 派生。X1E 基线（引导链、补丁、驱动源码、CI）是该项目的成果；沿用下来的文件保留 `yoga` 前缀。
 - UniXNU-sheng（小米平板 6S Pro 的移植）：Wi‑Fi、蓝牙、睡眠的参考。
 - [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：`patches/xnu/surface-compressor-fit.patch`（8 GiB 以上内存的地址分配）的做法和头文件来自它，APSL-2.0；另外原样取用了它的一个内核补丁，APSL-2.0（`patches/xnu/surface-kqueue-discover-only.patch`：macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。
-- [nansi00/OPPO-Pad-Mini-macOS-Release](https://github.com/nansi00/OPPO-Pad-Mini-macOS-Release)：USB 主机模式和外接显示器的对照参考。
+- [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)（原在 nansi00 名下）和它的 [UniXNU](https://github.com/GuangYiDing/UniXNU)：USB 主机模式、外接显示器和摄像头的对照参考；`optim` 分支有四处内核修复照它们做（补丁里写明出处）。
 - 主线 Linux（`glymur.dtsi`、`kalambo.dtsi`，Surface Aggregator、Adreno、MHI、ath12k 驱动）和 Omarchy 为这台机器写的设备树：硬件描述的来源。
 - Mesa（Turnip）：显卡的用户态驱动。
 - [Snapintosh](https://github.com/Snapintosh)：X2 显卡部分的对照参考。

@@ -96,6 +96,10 @@ constexpr Engine kCoverEngine = {"cover", 0x00898000, 0x008c0000, 1u << 26 | 1u 
 constexpr Engine kTouchEngine = {"touch", 0x00a80000, 0x00ac0000, 1u << 11 | 1u << 12 | 1u << 13 | 1u << 14 | 1u << 15, 0, 0xb3004, 0xb3014,
                                  1u, 0, 0};                                              // the 19.2 MHz crystal
 
+// The cameras' power chip (ACPI PML0 on I2C6, "QUP_0_SE_5"; Linux: i2c5, gcc-glymur.c for its votes). surface_camera_bus() below.
+constexpr Engine kCameraEngine = {"camera supply", 0x00b94000, 0x00bc0000, 0, 1u << 9 | 1u << 10 | 1u << 11 | 1u << 12 | 1u << 18, 0x283e0, 0x283f0,
+                                  1u, 0, 0};                                             // the 19.2 MHz crystal
+
 constexpr Engine kBluetoothEngine = {"Bluetooth", 0x00a98000, 0x00ac0000, 1u << 11 | 1u << 12 | 1u << 13 | 1u << 14 | 1u << 21, 0, 0xb351c, 0xb366c,
                                      6u << 8 | 2u << 12 | 1u, 384, 15625};                 // 300 MHz * 384 / 15625 = 7.3728 MHz = 16 * 4 * 115200
 
@@ -356,14 +360,14 @@ int touchWhole(void *, uint32_t n, const uint32_t *id, const int32_t *x, const i
     return 1;
 }
 
-// The engine as Linux sets it up for 400 kHz from 19.2 MHz, where the firmware left something else.
-void touchEngine()
+// The engine as Linux sets it up from 19.2 MHz (divider and counters of i2c-qcom-geni.c), where the firmware left something else.
+constexpr uint32_t kDivide400 = 2, kCounts400 = 5u << 20 | 11u << 10 | 22u, kDivide100 = 7, kCounts100 = 10u << 20 | 12u << 10 | 26u;
+void i2cEngine(Registers &r, uint32_t divide, uint32_t counts)
 {
-    Registers &r = gTouch->i2c;
-    static const struct { uint16_t at; uint32_t value; } set[] = {
+    const struct { uint16_t at; uint32_t value; } set[] = {
         {0xe18, 0}, {0x614, 0}, {0x644, 0}, {0x618, 0xffffffffu}, {0x648, 0xffffffffu}, {0xc44, 0xffffffffu}, {0xd44, 0xffffffffu},
         {0x24, 0x7f}, {0x20, 1}, {0x254, 0}, {0x260, GENI_PACKING_CFG0}, {0x264, GENI_PACKING_CFG1}, {0x284, GENI_PACKING_CFG0}, {0x288, GENI_PACKING_CFG1},
-        {0x7c, 0}, {0x48, 2u << 4 | 1u}, {0x278, 5u << 20 | 11u << 10 | 22u}};
+        {0x7c, 0}, {0x48, divide << 4 | 1u}, {0x278, counts}};
     if (r.read(0x40) & 1u) {
         r.write(0x604, 1u << 2);
         IODelay(500);
@@ -409,7 +413,7 @@ int touchStart()
     int started = geni_i2c_start(&gTouch->bus, &io, 400000, GENI_I2C_IRQ_MASKED);
     if (started) {
         IOLog("Surface touch: engine set up anew (%s)\n", geni_i2c_result_name(started));
-        touchEngine();
+        i2cEngine(gTouch->i2c, kDivide400, kCounts400);
         started = geni_i2c_start(&gTouch->bus, &io, 400000, GENI_I2C_IRQ_MASKED);
     }
     if (started || r.faulted) {
@@ -700,7 +704,57 @@ void begin(const char *argument, void (*body)(void *, wait_result_t), volatile i
     else state = -1;
 }
 
+// ---- The bus of the cameras' power chip -------------------------------------------------------------------------------------------
+
+struct CameraBus {
+    Registers gcc, pins, i2c;
+    geni_i2c bus;
+    int state;                                               // 0 not opened yet, 1 open, negative: why not
+};
+CameraBus *gCameraBus;
+
+int cameraBusStart()
+{
+    CameraBus &c = *gCameraBus;
+    if (!c.pins.open(kPins, 0x16000) || !pinFunction("camera supply", c.pins, 20, 1, 3) || !pinFunction("camera supply", c.pins, 21, 1, 3)) return -3;
+    if (!clocks(kCameraEngine, c.gcc)) return -3;
+    if (!c.i2c.open(kCameraEngine.registers, 0x4000)) return -4;
+    Registers &r = c.i2c;
+    IOLog("Surface camera supply: engine as found: protocol=%x status=%x clk=%x scl=%x dma=%x hw=%x/%x version=%x fault=%u\n", r.read(0x68) >> 8 & 0xff, r.read(0x40),
+          r.read(0x48), r.read(0x278), r.read(0x258), r.read(0xe24), r.read(0xe28), wrapperVersion(kCameraEngine), unsigned(r.faulted));
+    if (r.faulted) return -5;
+    static const geni_i2c_io io = {nullptr, [](void *, uint32_t at) { return gCameraBus->i2c.read(at); },
+                                   [](void *, uint32_t at, uint32_t v) { gCameraBus->i2c.write(at, v); }, [](void *) { return microseconds(); },
+                                   [](void *, uint32_t us) { if (us >= 1000) IOSleep(us / 1000); else IODelay(us); }};
+    int started = geni_i2c_start(&c.bus, &io, 100000, GENI_I2C_IRQ_MASKED);
+    if (started && (r.read(0x68) >> 8 & 0xff) == 3) {        // it runs the I2C firmware, only the settings are missing
+        IOLog("Surface camera supply: engine set up anew (%s)\n", geni_i2c_result_name(started));
+        i2cEngine(r, kDivide100, kCounts100);
+        started = geni_i2c_start(&c.bus, &io, 100000, GENI_I2C_IRQ_MASKED);
+    }
+    if (started || r.faulted) {
+        IOLog("Surface camera supply: engine not usable (%s)\n", geni_i2c_result_name(started));
+        return -6;
+    }
+    return 1;
+}
+
 }  // namespace
+
+// `sent` bytes to the cameras' power chip, then `got` bytes from it (SurfaceCamera.cpp, on its one thread). Its two addresses only; nothing
+// happens on this bus before the first call. 0: done.
+extern "C" int surface_camera_bus(unsigned device, const uint8_t *out, unsigned sent, uint8_t *in, unsigned got)
+{
+    if ((device != 8 && device != 9) || sent < 2 || sent > 4 || got > 4) return -1;
+    if (!gCameraBus) gCameraBus = static_cast<CameraBus *>(IOMallocZero(sizeof(CameraBus)));
+    if (!gCameraBus) return -2;
+    CameraBus &c = *gCameraBus;
+    if (!c.state) c.state = cameraBusStart();
+    if (c.state != 1 || c.i2c.faulted) return -3;
+    const int wrote = geni_i2c_write(&c.bus, static_cast<uint8_t>(device), out, sent, got != 0);
+    if (wrote || !got) return wrote;
+    return geni_i2c_read(&c.bus, static_cast<uint8_t>(device), in, got);
+}
 
 // For the wait of a sleep (SurfaceSleep.cpp, round 83): how many received words wait in the cover's serial port (GENI RX FIFO status).
 // Called with the other cores off and interrupts masked: one register read.

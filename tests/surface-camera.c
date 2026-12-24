@@ -2,7 +2,8 @@
 /* cc -Ipackage/yoga-usb tests/surface-camera.c package/yoga-usb/surface_camera.c */
 /* surface_camera.c against a model of the camera block: clocks that need their generator and their domain, the decoder's reset, a writer that
  * takes an address only with an update, a test picture that ends up in memory, the I/O memory unit's entries, the sensor bus with a sensor
- * behind it; the ways each step fails; and that a camera whose wiring is not known gets neither power nor clock nor a pin. */
+ * behind it, supplied by a power chip that has to say what it is before a voltage is asked for; the ways each step fails; shared supplies stay
+ * on; and that a camera whose wiring is not known gets neither power nor clock nor a pin. */
 #include "surface_camera.h"
 #include <assert.h>
 #include <stdio.h>
@@ -13,7 +14,10 @@
 static struct model {
     uint32_t clocks[0x20000 / 4], gcc[0x30000 / 4], decoder[0x2000 / 4], writer[0xf000 / 4], generator[0x400 / 4], link[5][0x2000 / 4], cci[2][0x1000 / 4], pins[250][2], wrapper, iommu[0x1000 / 4];
     int no_lock, no_domain, no_reset, bus_dead, wrong_id, nobody, rail_fails;
-    unsigned address, queue_n, words_left, rails_on, rail_calls, writes, wild;
+    unsigned address, queue_n, words_left, rails_on, shared_on, rail_calls, writes, wild, supply_calls, supply_writes;
+    int chip_high, chip_other, chip_deaf;                                /* the power chip: runs with its pin high; is another one; takes no voltage */
+    uint8_t chip[0x4700];
+    unsigned home;                                                       /* the bus the sensor is on: controller << 1 | master */
     uint32_t queue[2][32], out[4];
     uint32_t next[4], next_n, reads_since_reset;
     uint8_t *memory;
@@ -64,6 +68,21 @@ static uint32_t rd(void *c, uint32_t at)
     for (unsigned n = 0; n < 2; ++n) if (at == CAM_AT_CCI(n) + 0x118 || at == CAM_AT_CCI(n) + 0x218) { const uint32_t v = m.out[0]; memmove(m.out, m.out + 1, 12); return v; }
     return *w;
 }
+/* The power chip runs, and its outputs 1 and 5 are on at what they may have. */
+static int alive(void) { return m.shared_on && (int)(m.pins[76][1] >> 1 & 1) == m.chip_high && (m.pins[76][0] >> 9 & 1); }
+static int fed(void) { return alive() && m.chip[0x4046] >> 7 && m.chip[0x4040] == (1200 & 255) && m.chip[0x4041] == 1200 >> 8 && (m.chip[0x4045] & 7) == 7 && m.chip[0x4446] >> 7 && m.chip[0x4440] == (2800 & 255) && m.chip[0x4441] == 2800 >> 8; }
+static int supply(void *c, unsigned device, const uint8_t *out, unsigned sent, uint8_t *in, unsigned got)
+{
+    (void)c;
+    ++m.supply_calls;
+    if (!alive()) return -1;
+    const unsigned at = (unsigned)out[0] << 8 | out[1];
+    assert((device == 8) == (at < 0x4000) && at + 2 < sizeof m.chip && sent >= 2 && sent <= 4);
+    if (sent > 2) { ++m.supply_writes; assert(device == 9 && !m.chip_other); }
+    for (unsigned i = 2; i < sent; ++i) if (!m.chip_deaf || (at & 0xff) != 0x40) m.chip[at + i - 2] = out[i];
+    for (unsigned i = 0; i < got; ++i) in[i] = m.chip[at + i];
+    return 0;
+}
 static void queue_run(unsigned n, unsigned master, unsigned q)
 {
     uint32_t *s = &m.cci[n][0xc0c / 4], *level = &m.cci[n][(0x11c + 0x100 * master) / 4];
@@ -71,7 +90,7 @@ static void queue_run(unsigned n, unsigned master, unsigned q)
     const unsigned address = m.queue[q][0] >> 4 & 0x7f;
     assert((m.queue[q][0] & 15) == 1);
     if (m.bus_dead) return;
-    if (m.nobody || address != 0x36 || !(m.pins[34][1] >> 1 & 1) || m.rails_on != 3 || !(m.clocks[0x15088 / 4] & 1)) { *s |= nack; m.queue_n = 0; return; }
+    if (m.nobody || address != 0x36 || (n << 1 | master) != m.home || !(m.pins[34][1] >> 1 & 1) || m.rails_on != 1 || !fed() || !(m.clocks[0x15088 / 4] & 1)) { *s |= nack; m.queue_n = 0; return; }
     if (q == 0) {
         uint8_t b[16];
         memcpy(b, m.queue[0] + 1, 16);
@@ -144,7 +163,8 @@ static int rail(void *c, const char *name, unsigned mv, int on)
     (void)c;
     ++m.rail_calls;
     assert(name && mv);
-    if (on && m.rail_fails && m.rails_on == 1) return -1;
+    if (name[0] == 'S') { assert(on); ++m.shared_on; return 0; }         /* what is shared is never withdrawn */
+    if (on && m.rail_fails) return -1;
     if (on) ++m.rails_on; else if (m.rails_on) --m.rails_on;
     return 0;
 }
@@ -160,7 +180,8 @@ static struct cam_io fresh(void)
     m.iommu[(0x800 + 4 * 3) / 4] = 1u << 31 | 0x1000;
     m.generator[0] = 0x20030000;
     m.sensor[0x300a] = 0x56; m.sensor[0x300b] = 0x02; m.sensor[0x300c] = 0x43;
-    return (struct cam_io){rd, wr, wait_us, rail, NULL, 0};
+    m.chip[0x104] = 0x51; m.chip[0x105] = 0x41; m.home = 2;
+    return (struct cam_io){rd, wr, wait_us, rail, supply, NULL, 0};
 }
 static struct cam_run prepared(void)
 {
@@ -234,17 +255,21 @@ int main(void)
         assert(cam_sensor_on(&io, which, &w) == CAM_NO_WIRING && cam_sensor_start(&io, which, &w) == CAM_NO_WIRING && cam_sensor_light(&io, which, &w, 1, 1) == CAM_NO_WIRING);
         cam_sensor_off(&io, which, &w);
     }
-    assert(!m.writes && !m.rail_calls);
+    assert(!m.writes && !m.rail_calls && !m.supply_calls);
 
     /* a made-up wiring, for the model only */
-    w = (struct cam_wiring){1, {{"R1", 1800}, {"R2", 1200}, {"R3", 2800}}, 34, 35, 1, 0, 0x36, 4, 4, 2};
+    w = (struct cam_wiring){.known = 1, .rail = {{"S1", 0, 3400, 1, 1}, {"R1", 0, 1800, 0, 0}, {"C1", 1, 1200, 0, 1}, {"C5", 5, 2800, 0, 0}}, .enable_pin = 76, .reset_pin = 34, .light_pin = 35,
+                            .bus = 1, .master = 0, .address = 0x36, .clock = 4, .link = 4, .lanes = 2};
     struct cam_wiring bad = w;
     bad.rail[1].millivolt = 5000; assert(cam_sensor_on(&io, CAM_FRONT, &bad) == CAM_ARGUMENT);
+    bad = w; bad.rail[1].millivolt = 3400; assert(cam_sensor_on(&io, CAM_FRONT, &bad) == CAM_ARGUMENT);    /* that high only a shared one */
+    bad = w; bad.rail[2].millivolt = 1800; assert(cam_sensor_on(&io, CAM_FRONT, &bad) == CAM_ARGUMENT);    /* an output of the chip: its one voltage */
+    bad = w; bad.rail[2].ldo = 7; bad.rail[2].millivolt = 2800; assert(cam_sensor_on(&io, CAM_FRONT, &bad) == CAM_ARGUMENT);
     bad = w; bad.link = 1; assert(cam_sensor_on(&io, CAM_FRONT, &bad) == CAM_ARGUMENT);
     bad = w; bad.lanes = 4; assert(cam_sensor_on(&io, CAM_FRONT, &bad) == CAM_ARGUMENT);
-    assert(!m.writes && !m.rail_calls);
+    assert(!m.writes && !m.rail_calls && !m.supply_calls);
     assert(cam_up(&io, &had) == CAM_OK);
-    assert(cam_sensor_on(&io, CAM_FRONT, &w) == CAM_OK && m.rails_on == 3 && m.pins[35][1] == 2 && m.pins[34][1] == 2 && m.pins[100][0] == (1u << 2 | 2u << 6));
+    assert(cam_sensor_on(&io, CAM_FRONT, &w) == CAM_OK && m.rails_on == 1 && fed() && w.found && w.enable_high == 0 && m.pins[76][1] == 0 && m.pins[35][1] == 2 && m.pins[34][1] == 2 && m.pins[100][0] == (1u << 2 | 2u << 6));
     assert(cam_open_iommu(&io, &place) == CAM_OK);
     r = prepared();
     assert(cam_receive(&io, &r, CAM_FROM_LINK, 4, 2) == CAM_OK && m.decoder[0x200 / 4] == (1u | 1u << 8 | 5u << 20));
@@ -254,7 +279,7 @@ int main(void)
     assert(cam_poll(&io, &r) == 0);
     assert(cam_sensor_light(&io, CAM_FRONT, &w, 100000, 1000) == CAM_OK && (m.sensor[0x3501] << 8 | m.sensor[0x3502]) == 2320 && m.sensor[0x3508] == 0x0f && m.sensor[0x3509] == 0x80);
     cam_sensor_off(&io, CAM_FRONT, &w);
-    assert(!m.streaming && !m.rails_on && !m.pins[34][1] && !m.pins[35][1]);
+    assert(!m.streaming && !m.rails_on && m.shared_on == 1 && !(m.chip[0x4046] >> 7) && !(m.chip[0x4446] >> 7) && !m.pins[34][1] && !m.pins[35][1] && m.pins[76][1] == 2);
     cam_link_stop(&io, 4);
     cam_receive_stop(&io);
 
@@ -267,7 +292,23 @@ int main(void)
     m.nobody = 1; assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_NO_ANSWER && !m.rails_on);
     m.nobody = 0; m.rail_fails = 1; assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_POWER && !m.pins[34][1]);
     m.rail_fails = 0; m.rails_on = 0; m.bus_dead = 1; assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_BUS && !m.rails_on);
+    m.bus_dead = 0;
+    for (m.home = 0; m.home < 4; ++m.home) {                            /* the sensor on another bus is found by reading; the one without pins is not asked */
+        if (m.home == 1) continue;
+        bad = w; bad.lanes = 4;
+        assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_OK && (bad.bus << 1 | bad.master) == m.home && m.pins[m.home == 0 ? 101 : m.home == 2 ? 105 : 235][0] == (1u << 2 | 3));
+        cam_sensor_off(&io, CAM_REAR, &bad);
+    }
+    m.home = 2;
+    /* the power chip: running with its pin the other way round; another chip; one that takes no voltage; none at all */
+    m.chip_high = 1; assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_OK && bad.enable_high == 1); cam_sensor_off(&io, CAM_REAR, &bad); assert(m.pins[76][1] == 0);
+    m.chip_high = 0; bad.enable_high = 0; m.supply_writes = 0; m.chip_other = 1; m.chip[0x105] = 0x2c;
+    assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_SUPPLY && bad.chip[1] == 0x2c && !m.supply_writes && !m.rails_on && !m.pins[34][1]);
+    m.chip_other = 0; m.chip[0x105] = 0x41; m.chip_deaf = 1; m.chip[0x4040] = m.chip[0x4041] = 0;
+    assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_SUPPLY && io.failed_at == 0x4040 && !(m.chip[0x4046] >> 7) && !m.rails_on);
+    m.chip_deaf = 0; m.chip_high = 5;
+    assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_SUPPLY && !m.rails_on && !m.pins[34][1] && !m.pins[35][1]);
     assert(!m.wild);
-    puts("PASS: camera clocks, decoder, writer, test picture, link, bus and sensors; an unknown wiring powers nothing");
+    puts("PASS: camera clocks, decoder, writer, test picture, link, buses, sensors and their power chip; what is shared stays on; an unknown wiring powers nothing");
     return 0;
 }

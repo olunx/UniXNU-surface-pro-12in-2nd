@@ -6,8 +6,12 @@
 //   sudo sysctl kern.surface_camera=2   the chip's own test picture through decoder and writer into memory: no sensor takes part
 //   sudo sysctl kern.surface_camera=3   the front sensor: recognised, and pictures from it (4: the rear one)
 //
-// 3 and 4 need the board's wiring (which rails at which voltages, the reset pin, the indicator light). It is in no table of the firmware and
-// not known yet; a guess can destroy a sensor. Until it is read from the machine's own drivers they say so and touch nothing.
+// 3 and 4 follow the board's wiring as this machine's own Windows drivers give it (kWired below; read on 2026-12-24, no value guessed). The
+// sensors' supplies come from a power chip of the cameras' own; before any voltage is asked for it has to answer and say that it is a PM8010.
+//
+// THE INDICATOR LIGHT: the drivers' table for a light that software switches is empty for this board, and on the board that has one it is
+// not. So it should hang on the cameras' supply. That is to be seen: 3 and 4 keep the camera on for about five seconds and say in the log when.
+// Until the owner has seen the light come on with the camera, no program gets a camera.
 //
 // Nothing runs at the start. No interrupt is used. A picture is looked at for a few numbers, which are logged; it is not kept, not written
 // anywhere and not given to any program. What is still to come: handing the pictures to macOS as a camera.
@@ -21,6 +25,7 @@ extern "C" {
 bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 int surface_camera_try(int what);
+int surface_camera_bus(unsigned device, const uint8_t *out, unsigned sent, uint8_t *in, unsigned got);     // SurfaceInput.cpp
 }
 
 // The words of the log lines go to the data segment: the kernel's constant text has a fixed room (round 85, SurfaceAudio.cpp).
@@ -29,7 +34,7 @@ int surface_camera_try(int what);
 
 namespace {
 constexpr uint8_t kFill = 0xa5;
-constexpr unsigned kPictures = 30;
+constexpr unsigned kPictures = 30, kSensorPictures = 150;  // a sensor: about five seconds, long enough to look at the light
 
 struct Window { uint32_t from, bytes; volatile uint8_t *at; IOMemoryMap *map; } gWindow[] = {
     {CAM_AT_CLOCKS, 0x20000, nullptr, nullptr},
@@ -46,8 +51,24 @@ struct Window { uint32_t from, bytes; volatile uint8_t *at; IOMemoryMap *map; } 
 volatile uint8_t *gMemory;
 uint32_t gBusy, gFaults, gFaultAt;
 
-// The board's wiring. known = 0: not read yet (see above).
-constexpr cam_wiring kWiring[CAM_COUNT] = {};
+// The board's wiring, from the drivers of this very machine (ACPI: CAMF is MSHW0820, CAMS MSHW0821, CAMP MSHW0825, MPCS):
+//   supplies, pins, clocks, their order and waits: CAMF_RES, CAMS_RES and, for the link receivers, C1KD. L1F_E1 is asked for at 904 mV instead of
+//     their 900: the graphics driver asks 904 of the same rail for the built-in screen, and this processor has one request for both.
+//   "LDOn_I0" there is output n of the power chip on I2C6 (PML0, which CAMP depends on): the two Zenbooks have the same chip under the same names.
+//   address: the sensors' own modules (0x6c and 0x20 with the direction bit); lanes: their laneAssign.
+//   link and bus: CAMP_PCFG, a word a camera: 00130010 front, 00020000 rear, 01100110 infrared. The fourth digit is the bus, counted 0 to 3 over both
+//     controllers: on all four boards in the package the buses so named have their pins set up, on three of them no other. The third is the link
+//     receiver: front and infrared share one, as their modules say (isComboMode), the rear one has its own; this chip has two, 0 and 4.
+// The infrared camera is left out.
+cam_wiring gWiring[CAM_COUNT] = {
+    {.known = 1,
+     .rail = {{"L1F_E1", 0, 904, 1, 0}, {"L4F_E1", 0, 1200, 1, 0}, {"B1B_E0", 0, 3400, 1, 1}, {"camera 3", 3, 1800, 0, 1}},
+     .enable_pin = 76, .reset_pin = 239, .light_pin = 0, .enable_high = 0, .bus = 1, .master = 1, .address = 0x36, .clock = 4, .link = 4, .lanes = 2, .found = 0, .on = 0, .supplied = 0, .chip = {}},
+    {.known = 1,
+     .rail = {{"L1F_E1", 0, 904, 1, 0}, {"L4F_E1", 0, 1200, 1, 0}, {"B1B_E0", 0, 3400, 1, 1}, {"camera 6", 6, 1800, 0, 1}, {"camera 1", 1, 1200, 0, 1}, {"camera 5", 5, 2800, 0, 1},
+              {"L16B_E0", 0, 2900, 0, 1}},
+     .enable_pin = 76, .reset_pin = 111, .light_pin = 0, .enable_high = 0, .bus = 1, .master = 0, .address = 0x10, .clock = 3, .link = 0, .lanes = 4, .found = 0, .on = 0, .supplied = 0, .chip = {}},
+};
 
 volatile uint8_t *map(uint64_t physical, uint32_t bytes, IOOptionBits how, IOMemoryMap **keep = nullptr)
 {
@@ -81,7 +102,13 @@ void wr(void *, uint32_t physical, uint32_t v)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 void waitUs(void *, uint32_t us) { if (us >= 1000) IOSleep((us + 999) / 1000); else IODelay(us); }
-int rail(void *, const char *name, unsigned millivolt, int on) { return on ? surface_rail_on(name, millivolt) : surface_rail_off(name); }
+int rail(void *, const char *name, unsigned millivolt, int on)
+{
+    const int r = on ? surface_rail_on(name, millivolt) : surface_rail_off(name);
+    IOLog("Surface camera: supply %s %s: %d\n", name, on ? "on" : "off", r);
+    return r;
+}
+int supply(void *, unsigned device, const uint8_t *out, unsigned sent, uint8_t *in, unsigned got) { return surface_camera_bus(device, out, sent, in, got); }
 
 void onDisk() { IOSleep(2200); }                            // the log is on the disk before the next step
 uint64_t milliseconds()
@@ -112,7 +139,7 @@ void versions(cam_io *io)
 
 int pictures(cam_io *io, int from, unsigned which)
 {
-    const cam_wiring *wiring = &kWiring[which];
+    cam_wiring *wiring = &gWiring[which];
     const cam_picture picture = from == CAM_FROM_LINK ? cam_picture_of(cam_sensors[which].width, cam_sensors[which].height) : cam_picture_of(1928, 1092);
     const uint32_t step = (picture.bytes + 4095) & ~4095u;
     if (step * CAM_SLOTS > CAM_MEMORY_BYTES) return CAM_ARGUMENT;
@@ -130,7 +157,8 @@ int pictures(cam_io *io, int from, unsigned which)
     const unsigned lanes = from == CAM_FROM_LINK ? wiring->lanes : 4;
     if (from == CAM_FROM_LINK) {
         r = cam_sensor_on(io, which, wiring);
-        IOLog("Surface camera: %s sensor: %d (%s)\n", which == CAM_FRONT ? "front" : "rear", r, r ? "not recognised" : cam_sensors[which].name);
+        IOLog("Surface camera: %s sensor: %d at %x (%s); its power chip says %02x %02x with pin %u %s; sensor bus %u/%u\n", which == CAM_FRONT ? "front" : "rear", r, io->failed_at,
+              r ? "not recognised" : cam_sensors[which].name, wiring->chip[0], wiring->chip[1], wiring->enable_pin, wiring->enable_high ? "high" : "low", wiring->bus, wiring->master);
         if (r) return r;
     }
     onDisk();
@@ -146,7 +174,9 @@ int pictures(cam_io *io, int from, unsigned which)
     const uint64_t began = milliseconds();
     uint64_t first = 0, last = 0;
     int slot = -1;
-    while (!r && run.frames < kPictures && milliseconds() - began < 4000) {
+    const bool sensor = from == CAM_FROM_LINK;
+    if (sensor && !r) IOLog("Surface camera: THE CAMERA IS ON for about five seconds: look whether its light is on\n");
+    while (!r && run.frames < (sensor ? kSensorPictures : kPictures) && milliseconds() - began < (sensor ? 7000 : 4000)) {
         const int done = cam_poll(io, &run);
         if (done < 0) { IODelay(500); continue; }
         slot = done;
@@ -156,6 +186,7 @@ int pictures(cam_io *io, int from, unsigned which)
     // Everything that writes to the memory is stopped before it is looked at.
     if (from == CAM_FROM_LINK) { cam_sensor_off(io, which, wiring); cam_link_stop(io, wiring->link); } else cam_generator_stop(io);
     cam_receive_stop(io);
+    if (sensor) IOLog("Surface camera: the camera is off\n");
     IOLog("Surface camera: started: %d (at %x, version %x): %u picture starts seen, %u pictures finished in %llu ms, link errors %u, writer's complaints %u, refused %u (first at %x)\n",
           r, io->failed_at, version, run.starts, run.frames, last - first, run.link_errors, run.violations, gFaults, gFaultAt);
     if (slot >= 0) {
@@ -170,10 +201,10 @@ int pictures(cam_io *io, int from, unsigned which)
 void body(void *argument, wait_result_t)
 {
     const int what = static_cast<int>(reinterpret_cast<uintptr_t>(argument));
-    cam_io io = {rd, wr, waitUs, rail, nullptr, 0};
+    cam_io io = {rd, wr, waitUs, rail, supply, nullptr, 0};
     gFaults = gFaultAt = 0;
     int r = CAM_OK;
-    if (what >= 3 && !kWiring[what - 3].known) {
+    if (what >= 3 && !gWiring[what - 3].known) {
         r = CAM_NO_WIRING;
         IOLog("Surface camera: the %s sensor's supplies and pins are not known yet: nothing touched\n", what == 3 ? "front" : "rear");
     } else {

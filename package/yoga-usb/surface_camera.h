@@ -48,6 +48,7 @@ enum {
     CAM_WRONG_SENSOR = -11,
     CAM_NO_WIRING = -12,         /* the board's wiring for this camera is not known: nothing is powered */
     CAM_POWER = -13,
+    CAM_SUPPLY = -14,            /* the cameras' own power chip does not answer, or is not the one expected: nothing is powered */
 };
 
 struct cam_io {
@@ -55,6 +56,8 @@ struct cam_io {
     void (*wr)(void *, uint32_t physical, uint32_t value);
     void (*wait_us)(void *, uint32_t us);
     int (*rail)(void *, const char *name, unsigned millivolt, int on);   /* a supply rail; 0: done */
+    /* The cameras' power chip on its I2C bus: `sent` bytes out, then `got` bytes in; 0: done. */
+    int (*supply)(void *, unsigned device, const uint8_t *out, unsigned sent, uint8_t *in, unsigned got);
     void *context;
     uint32_t failed_at;                                                  /* the offset or address of the step that failed */
 };
@@ -92,13 +95,25 @@ int cam_bus_start(struct cam_io *, unsigned bus);
 int cam_bus_read(struct cam_io *, unsigned bus, unsigned master, uint8_t address, uint16_t at, uint8_t *to, unsigned bytes);      /* 1 to 4 bytes */
 int cam_bus_write(struct cam_io *, unsigned bus, unsigned master, uint8_t address, uint16_t at, uint32_t value, unsigned bytes);  /* 1 to 4, highest first */
 
-/* How a camera is connected on this board. Everything here is the board's: it is in no table of the firmware, and a wrong rail or voltage
- * can destroy a sensor. known stays 0 until it is read from the machine's own drivers; with 0 nothing is powered. */
+/* How a camera is connected on this board: numbers that are the board's and in no public table, taken from the machine's own Windows drivers
+ * (SurfaceCamera.cpp). A wrong rail or voltage can destroy a sensor; with known at 0 nothing is powered. */
+#define CAM_RAILS 8u
 struct cam_wiring {
     int known;
-    struct { const char *name; unsigned millivolt; } rail[7];            /* in the order they go on, the link receiver's own two (0.9 and 1.2 V) first; a null name ends the list */
-    unsigned reset_pin, light_pin;                                       /* pins of the chip; light_pin: the indicator, 0 when the sensor's rail feeds it */
-    unsigned bus, master, address, clock, link, lanes;                   /* clock: MCLK number */
+    struct {
+        const char *name;
+        unsigned ldo;                                                    /* 1 to 7: an output of the cameras' own power chip; 0: a rail of the machine's, by name */
+        unsigned millivolt;
+        int shared;                                                      /* others hang on it, the built-in screen's link among them: asked for, never withdrawn */
+        unsigned after_ms;                                               /* wait after it */
+    } rail[CAM_RAILS];                                                   /* in the order they go on; a null name ends the list */
+    unsigned enable_pin, reset_pin, light_pin;                           /* enable_pin: the power chip's own; 0: none */
+    int enable_high;                                                     /* its level while the chip runs, tried first; what is found stays here */
+    unsigned bus, master, address, clock, link, lanes;                   /* clock: MCLK number. bus and master: where to look first; what is found stays here */
+    int found;                                                           /* the sensor answered: bus and master are right */
+    unsigned on;                                                         /* how many of the rails are on; what goes off is what went on */
+    int supplied;                                                        /* the power chip answered and is the right one */
+    uint8_t chip[2];                                                     /* what it says it is: 51 41 for a PM8010 */
 };
 enum { CAM_FRONT = 0, CAM_REAR = 1, CAM_COUNT = 2 };
 struct cam_sensor {
@@ -107,10 +122,11 @@ struct cam_sensor {
     uint64_t link_hz;
 };
 extern const struct cam_sensor cam_sensors[CAM_COUNT];
-int cam_sensor_on(struct cam_io *, unsigned which, const struct cam_wiring *);   /* powered, clocked, out of reset and recognised */
+/* Powered, clocked, out of reset and recognised. The three buses the board brings out are asked in turn, by reading alone. */
+int cam_sensor_on(struct cam_io *, unsigned which, struct cam_wiring *);
 int cam_sensor_start(struct cam_io *, unsigned which, const struct cam_wiring *);
 int cam_sensor_light(struct cam_io *, unsigned which, const struct cam_wiring *, uint32_t lines, uint32_t gain16);   /* exposure in lines; gain in sixteenths */
-void cam_sensor_off(struct cam_io *, unsigned which, const struct cam_wiring *);
+void cam_sensor_off(struct cam_io *, unsigned which, struct cam_wiring *);
 
 /* What is in a picture, for the log: numbers only. */
 struct cam_sight { uint32_t untouched, levels, steps, lowest, highest; };

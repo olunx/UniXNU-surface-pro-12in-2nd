@@ -92,7 +92,10 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Touchscreen multi-touch | 🧪 | Branch `optim`: up to eight fingers to macOS as a built-in touch screen (`kern.surface_touch_fingers=0` gives the one pointer back). Not built or run |
 | Sleep power | ⬜ | After sleep works at all |
 | External display | 🧪 | USB-C DisplayPort. Branch `optim`, two of four stages: the ports' plug reports are read, and a display that is plugged in is asked for its abilities and identity over the side channel. No picture yet (link training and the second picture are not written). Not built or run |
-| Cameras | 🟡 | Branch `optim` 🧪, not built or run yet: clocks, decoder, writer, the sensor bus and both colour sensors (OV02C10 front, OV13B10 rear) are written and run against a model. `sudo sysctl kern.surface_camera=2` puts the chip's own test picture into memory without a sensor. The sensors stay without power until the board's wiring is read from the machine's own drivers. Not written: the camera for macOS. The infrared camera is left out |
+| Cameras | 🟡 | Branch `optim` 🧪, not built or run yet: clocks, decoder, writer, the sensor bus and both colour sensors (OV02C10 front, OV13B10 rear) are written and run against a model. `sudo sysctl kern.surface_camera=2` puts the chip's own test picture into memory without a sensor. The board's wiring (supplies, voltages, pins, buses) is read from the machine's own Windows drivers and filled in; `=3` and `=4` try the front and the rear sensor for about five seconds each. No table names a software switch for the indicator light, so whether it comes on with the camera has to be seen; until then no program gets a camera. Not written: the camera for macOS. The infrared camera is left out |
+| App compatibility | 🧪 | Branch `optim`, four kernel fixes after the OPPO Pad Mini port: `pipe2` (Go programs), a signal while the system's shared library is paged in (rare crashes), the processor speed macOS reports (installers that refuse 0 Hz), local network rules (system services cut off). Not built or run yet |
+| Hardware video decoding | ⬜ | Video is decoded by the processor. The OPPO Pad Mini port has it working on a neighbouring video block |
+| On-screen keyboard, rotation, automatic brightness | ⬜ | For use without the cover. The OPPO Pad Mini port has all three |
 
 ## Hardware
 
@@ -229,7 +232,7 @@ A built bundle holds the account you made and firmware that may not be passed on
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x): forked at `2ad5ffd`. The X1E baseline (boot chain, patches, package sources, CI) is that project's work; files keep their `yoga` names where they started there.
 - UniXNU-sheng (the Xiaomi Pad 6S Pro port): the reference for Wi‑Fi, Bluetooth and sleep.
 - [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): the method of `patches/xnu/surface-compressor-fit.patch` (room for more than 8 GiB of memory) and its header are from it, APSL-2.0, and one kernel patch is taken unchanged, APSL-2.0 (`patches/xnu/surface-kqueue-discover-only.patch`: the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part.
-- [nansi00/OPPO-Pad-Mini-macOS-Release](https://github.com/nansi00/OPPO-Pad-Mini-macOS-Release): read for USB host mode and the external display.
+- [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release) (earlier under nansi00) and its [UniXNU](https://github.com/GuangYiDing/UniXNU): read for USB host mode, the external display and cameras; four kernel fixes on branch `optim` follow theirs (named in the patches).
 - Mainline Linux (`glymur.dtsi`, `kalambo.dtsi`, the Surface Aggregator, Adreno, MHI and ath12k drivers) and Omarchy's device tree for this machine: the hardware descriptions.
 - Mesa (Turnip): the GPU's user-space driver.
 - [Snapintosh](https://github.com/Snapintosh): read for comparison on the X2 GPU.

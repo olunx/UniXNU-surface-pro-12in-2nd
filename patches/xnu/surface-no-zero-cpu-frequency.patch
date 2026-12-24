@@ -1,0 +1,23 @@
+hw.cpufrequency and its limits are absent, as on every Mac with Apple silicon, instead of 0.
+
+A development kernel answers them from Apple's clock table, which is empty here. Installers that look for a missing value refuse the
+0. Found by deepcoldy for the OPPO Pad Mini port (0042-opd2515-hide-zero-cpu-frequency-sysctls.patch); this follows it. APSL-2.0, as
+the file.
+
+diff --git a/bsd/kern/kern_mib.c b/bsd/kern/kern_mib.c
+index 9f5ff74..8a08dc7 100644
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -856,7 +856,11 @@ sysctl_cpu_frequency
+ (__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, __unused struct sysctl_req *req)
+ {
+ 
+-#if DEBUG || DEVELOPMENT || !defined(__arm64__)
++/*
++ * Surface: absent, as on a Mac's release kernel. This development kernel would answer with the numbers of Apple's clock table, which
++ * are 0 here, and installers that take a missing value for Apple silicon refuse a machine of 0 Hz.
++ */
++#if 0
+ 	switch (arg2) {
+ 	case HW_LOCAL_FREQUENCY:
+ 		return SYSCTL_RETURN(req, gPEClockFrequencyInfo.cpu_frequency_hz);
