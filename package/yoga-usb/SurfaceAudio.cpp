@@ -23,6 +23,17 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+// Round 85: this file's log lines are kept out of the kernel's constant text. That segment has to fit a hole of fixed size in the
+// image (XnuPrelink; tools/fetch-yoga-gpu-fw.py tells the same of the firmware arrays), and build dc43e50 was 656 bytes over it
+// ("No room for 0x1db290 bytes in __PRELINK_TEXT: 0x1db000 bytes of whole pages are free"). The words of every IOLog here now lie in
+// __DATA,__data; the same call on the words themselves, never run, keeps the compiler's check of the arguments.
+#ifdef SURFACE_AUDIO_TEST                                   // the test is not built for a Mac: no such section there
+#define SURFACE_LOG_DATA
+#else
+#define SURFACE_LOG_DATA __attribute__((section("__DATA,__data")))
+#endif
+#pragma clang diagnostic ignored "-Wformat-security"
+#define IOLog(words, ...) do { if (0) (IOLog)(words, ##__VA_ARGS__); static char surface_words_[] SURFACE_LOG_DATA = words; (IOLog)(surface_words_, ##__VA_ARGS__); } while (0)
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #ifndef SURFACE_AUDIO_TEST

@@ -170,10 +170,10 @@ A number key starts an entry at once. With no key, the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Main: everything that has been shown to work, with sleep, brightness and the sharp sizes (as Windows at 100, 125, 150, 175 and 200%, from the menu bar) |
+| none | Every day: everything that has been shown to work or is close to it, with sleep, brightness, the sharp sizes, 5G, Wi‑Fi (joins, no data yet) and sound (**uses the SIM's data plan**; since round 85) |
 | 2 | Under test: Wi‑Fi, 5G, Bluetooth and sound together, no sleep (**uses the SIM's data plan**) |
-| 3 | Every day: main with 5G, Wi‑Fi (on the reference board data) and sound, with sleep (**uses the SIM's data plan**) |
-| 4 | Way back: screen at its own size, no brightness control |
+| 3 | Way back: the main entry as it was until round 85, without 5G, Wi‑Fi and sound |
+| 4 | Way back: screen at its own size, no brightness control, no radios or sound |
 
 The menu holds only what is in use. Every other switch is still in the code and can be tried without a rebuild: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds arguments to every entry; [boot-menu.toml](boot-menu.toml) lists them. Each driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`.
 

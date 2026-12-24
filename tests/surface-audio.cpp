@@ -37,7 +37,7 @@ static std::vector<uint8_t> file[2];
 struct Ended {};
 static uint32_t *words(uint64_t base) { return reinterpret_cast<uint32_t *>(chip[base].data()); }
 extern "C" {
-void IOLog(const char *f, ...) { char b[600]; va_list v; va_start(v, f); vsnprintf(b, sizeof b, f, v); va_end(v); log_ += b; if (getenv("SHOW")) fputs(b, stdout); }
+void (IOLog)(const char *f, ...) { char b[600]; va_list v; va_start(v, f); vsnprintf(b, sizeof b, f, v); va_end(v); log_ += b; if (getenv("SHOW")) fputs(b, stdout); }
 void *IOMallocZero(size_t n) { return calloc(1, n); }
 void *IOMallocData(size_t n) { return malloc(n); }
 void IOFree(void *p, size_t) { free(p); }
