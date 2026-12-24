@@ -586,12 +586,13 @@ int main()
     // them (supply, pins, the block's path, the device and the stream, four buffers out), what the processor fills is read in order,
     // each frame once, the mean of both; sound goes on undisturbed meanwhile; three seconds after the last read they are down again
     // (stream and device stopped and closed, path off, pins as they were), with sound's graph still up.
+    gMicQuiet = 0;                                          // every frame is compared below: nothing taken from them
     micTest = true;
     clockCreeps = true;                                     // boot 66: a period taken a millisecond after the turn's first look at the time
     assert(run(8) == 1);
     assert(gSound->starts == 1 && gSound->kept == 1 && !gSound->failures && !gSound->refused && !gSound->leftOut && !gSound->busy);
     assert(gMic.starts == 1 && !gMic.failures && !gMic.up && !gMic.refused && !gMic.moved && !gMic.shorts && gMic.periods > 100 && gMic.peak[0] > 5000 && gMic.peak[1] == gMic.peak[0] + 4);
-    assert(said("microphones: start 1: supply 0, pins 101/0 1/1 now 244 45, part 0 at 24 dB (clock 1, their clock 5, inputs 10 20, paths 24 24)") && said("microphones: device opened: answer 2001005, status 0"));
+    assert(said("microphones: start 1: supply 0, pins 101/0 1/1 now 244 45, part 0 at 24 dB (clock 1, their clock 3, inputs 10 20, paths 24 24)") && said("microphones: device opened: answer 2001005, status 0"));
     assert(said("microphones: start 1: listening after") && said("microphones: after 2 s: ") && said("microphones: stop 1 (nobody reads): ") && said("part off 0 (0 14 14)") && said("microphones: stream closed: answer 2001005, status 0"));
     assert(calls.end() != std::find(calls.begin(), calls.end(), "rail L1B_E0 1800"));
     assert(words(kMicPins)[0] == 0x101 && words(kMicPins)[1] == 0 && words(kMicPins)[0x400] == 0x001 && words(0x07660000ull)[0x084 / 4] == 0);
@@ -641,7 +642,7 @@ int main()
         assert(tone >= 100);
     }
     checkTest = 2;                                          // the settings compared: each one's pins and clock, a level for each microphone, and the usual setting after it
-    assert(run(8) == 1 && gSound->starts == 3 && !gSound->failures && gMic.starts == 6 && !gMic.failures && !gMic.up && !gSound->running && surface_mic_setting(-1) == 1 && surface_mic_setting(5) == 1);
+    assert(run(8) == 1 && gSound->starts == 3 && !gSound->failures && gMic.starts == 6 && !gMic.failures && !gMic.up && !gSound->running && surface_mic_setting(-1) == 3 && surface_mic_setting(5) == 3);
     assert(said("microphones compared: setting 0 (8 mA, no pull, 2.4 MHz), microphone 0: ") && said("microphones compared: setting 4 (2 mA, data pulled down, 2.4 MHz), microphone 1: ") && !said("did not start"));
     assert(gHiss.of[0].samples > 15000 && gHiss.of[0].whole() > 1000 && gHiss.of[0].level(0) < 10);    // the model's microphones count up: a slow ramp, nothing high
     checkTest = 0;

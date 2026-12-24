@@ -1162,7 +1162,8 @@ constexpr uint32_t kMicPinBits = 0x3ffu;                    // function 1 (bits 
 // Round 86: the owner hears a hiss in what is recorded, and build bd6694d's log shows it: no gap, no period lost, a floor of about 500
 // of 32768. What this driver chooses itself are the pins and the microphones' clock; 0 is how rounds 84 and 85 had them. The
 // Zenbook A16's Windows driver (snapdragon-hackintosh's record) drives the clock pin with 4 mA and pulls the data down.
-// kern.surface_mic_setting chooses one; kern.surface_sound_check=2 measures them all in one go.
+// kern.surface_mic_setting chooses one; kern.surface_sound_check=2 measures them all in one go. Measured on the machine (build e08db67): the hiss is
+// theirs, 299 and 202 in setting 1, 274 and 189 in setting 3, the least of the five, which is the start since round 87.
 struct MicSetting { uint8_t strength, pull, divider; const char *name; };
 constexpr MicSetting kMicSettings[] = {{3, 0, 2, "8 mA, no pull, 2.4 MHz"}, {1, 1, 2, "4 mA, data pulled down, 2.4 MHz"}, {1, 1, 0, "4 mA, data pulled down, 4.8 MHz"},
                                        {1, 1, 1, "4 mA, data pulled down, 3.2 MHz"}, {0, 1, 2, "2 mA, data pulled down, 2.4 MHz"}};
@@ -1183,10 +1184,11 @@ struct Mic {
     uint32_t pinWas[4];
     int rail, gain;
     uint32_t hush;                                          // frames still to be silenced
+    surfaceSound::Quiet quiet;                              // the hiss between words
 };
 Mic gMic;
 Window gMicBlock, gMicPinWindow;
-volatile int32_t gMicMode = 1, gMicGain = 24, gMicSetting = 1;
+volatile int32_t gMicMode = 1, gMicGain = 24, gMicSetting = 3, gMicQuiet = 1;
 ShengAudioDiag *soundNotes(Sound *s) { return reinterpret_cast<ShengAudioDiag *>(reinterpret_cast<uint8_t *>(s->c) + SHENG_AUDIO_DIAG_OFFSET); }
 uint32_t micRead(void *, uint32_t at) { return gMicBlock.read(at); }
 void micWrite(void *, uint32_t at, uint32_t v) { gMicBlock.write(at, v); }
@@ -1268,6 +1270,7 @@ bool micStart(Sound *s, ArAnswer *a, uint32_t *token)
     const MicSetting &set = kMicSettings[static_cast<uint32_t>(__atomic_load_n(&gMicSetting, __ATOMIC_ACQUIRE)) % kMicSettingCount];
     ++m.starts;
     m.hush = kMicQuietFrames;
+    m.quiet.reset();
     if (!m.railAsked) { m.railAsked = true; m.rail = surface_rail_on("L1B_E0", 1800); }     // their supply; stays on
     surface_va_words now = {};
     int path = -9;
@@ -1345,7 +1348,7 @@ void micTake(Sound *s, uint32_t *token)
             bzero(soundBuffer(kSlots + first), quiet * kCapChannels * 2);
             m.hush -= quiet;
         }
-        captureStore(s->inRing, SHENG_AUDIO_RING_FRAMES, m.next, soundBuffer(kSlots + first), count, m.peak);
+        captureStore(s->inRing, SHENG_AUDIO_RING_FRAMES, m.next, soundBuffer(kSlots + first), count, m.peak, !m.hush && __atomic_load_n(&gMicQuiet, __ATOMIC_RELAXED) ? &m.quiet : nullptr);
         m.next += count;
         if (!count) ++m.empty;
         else { ++m.periods; if (count != kPeriod) ++m.shorts; m.lastPeriod = milliseconds(); }
@@ -1987,6 +1990,12 @@ extern "C" int surface_mic_gain(int gain)
     if (!gSound) return -1;
     if (gain >= 0 && gain <= SURFACE_VA_GAIN_MOST) __atomic_store_n(&gMicGain, gain, __ATOMIC_RELEASE);
     return __atomic_load_n(&gMicGain, __ATOMIC_ACQUIRE);
+}
+extern "C" int surface_mic_quiet(int on)
+{
+    if (!gSound) return -1;
+    if (on == 0 || on == 1) { __atomic_store_n(&gMicQuiet, on, __ATOMIC_RELAXED); IOLog("Surface audio: microphones: hiss between words %s\n", on ? "lowered" : "left alone"); }
+    return __atomic_load_n(&gMicQuiet, __ATOMIC_RELAXED);
 }
 extern "C" int surface_mic_setting(int setting)
 {

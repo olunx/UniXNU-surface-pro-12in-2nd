@@ -59,6 +59,11 @@ int sam_command(struct sam *s, uint8_t category, uint8_t target, uint8_t instanc
                 uint8_t *answer, uint32_t room);
 /* First words with the controller: its version, that the system is awake, and that it should say when the cover comes and goes. */
 int sam_open(struct sam *s);
+/* Hearing only, for the wait of a sleep, when nothing answers: the start of every message, and whose it is. `keys` counts the reports of the cover's
+ * keys and pad, `others` every other message, `last` the category of the last of those. Returns `keys`. */
+struct sam_listen { uint8_t head[16]; uint32_t have, bytes, keys, others, last; };
+uint32_t sam_listen(struct sam_listen *l, const uint8_t *bytes, uint32_t length);
+
 /* Tells the controller that the display is off (0) or on again (1). 0: told and taken; below: sam_command's error; above: its refusal. */
 int sam_display(struct sam *s, int on);
 /* One pass of everything. Returns the microseconds the caller may sleep. */

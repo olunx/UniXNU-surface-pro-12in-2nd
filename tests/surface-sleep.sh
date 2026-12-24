@@ -17,5 +17,5 @@ sed -e 's/volatile uint32_t \*r = q->ram;/struct Mail { uint64_t at; struct Word
     -e 's/q->ram\[q->box \/ 4\] = 0;//' -e 's/\*q = (QcomQmp){ram, ram_bytes, 0, 0, QcomQmpIdle, k, context};/*q = QcomQmp{ram, ram_bytes, 0, 0, QcomQmpIdle, k, context};/' "$sheng/QcomQmp.c" > "$work/mail.h"
 cat "$root/tests/surface-sleep.cpp" | sed 's/^#include "sleep.h"/#include "sleep.h"\n#include "mail.h"/' > "$work/test.cpp"
 ${CC:-cc} -std=gnu11 -g -c "$sheng/QcomRpmh.c" -o "$work/rpmh.o"
-${CXX:-c++} -std=c++17 -g -fsanitize=undefined,address -Wall -Wno-int-to-pointer-cast -Wno-unused-function -Wno-unused-variable -I "$work" -I "$sheng" "$work/test.cpp" "$work/rpmh.o" -o "$work/test"
+${CXX:-c++} -std=c++17 -g -DSURFACE_SLEEP_TEST -fsanitize=undefined,address -Wall -Wno-int-to-pointer-cast -Wno-unused-function -Wno-unused-variable -I "$work" -I "$sheng" "$work/test.cpp" "$work/rpmh.o" -o "$work/test"
 ASAN_OPTIONS=detect_leaks=0 "$work/test"

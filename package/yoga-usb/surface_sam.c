@@ -138,6 +138,27 @@ static uint32_t message(struct sam *s)
     return length + OVERHEAD;
 }
 
+uint32_t sam_listen(struct sam_listen *l, const uint8_t *bytes, uint32_t length)
+{
+    l->bytes += length;
+    for (uint32_t n = 0; n < length; ++n) {
+        const uint8_t b = bytes[n];
+        if (l->have == 0 && b != 0xaa) continue;
+        if (l->have == 1 && b != 0x55) {
+            l->have = b == 0xaa;
+            continue;
+        }
+        l->head[l->have++] = b;
+        if (l->have == 8 && (sam_crc(l->head + 2, 4) != le16(l->head + 6) || (l->head[2] != DATA_SEQ && l->head[2] != DATA_NSQ))) l->have = 0;
+        if (l->have < sizeof(l->head)) continue;
+        l->have = 0;                                        /* the rest of the message is passed over by the search for the next */
+        if (l->head[8] != COMMAND) continue;
+        if (l->head[9] == TC_HID && l->head[15] == HID_INPUT) ++l->keys;
+        else { ++l->others; l->last = l->head[9]; }
+    }
+    return l->keys;
+}
+
 uint32_t sam_service(struct sam *s)
 {
     const uint64_t before = s->count.frames;

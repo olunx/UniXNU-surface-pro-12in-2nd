@@ -30,6 +30,39 @@ if 'const u16 left = dp_link_vif->tcl_metadata;' not in text:
     text = text.replace(after, after + '\tif ((left | dp_link_vif->tcl_metadata) != dp_link_vif->tcl_metadata)\n'
                         '\t\tath12k_info(ab, "sending: descriptor data %x, would have been %x\\n", dp_link_vif->tcl_metadata, left | dp_link_vif->tcl_metadata);\n')
     dp.write_text(text)
+
+
+def change(name, *pairs):
+    """Exact words of a prepared source, once each; done already in a tree prepared once."""
+    path = module / 'out' / name
+    text = path.read_text()
+    if path.is_symlink():
+        raise SystemExit(f'the Wi-Fi component changed: {name} is a link now')
+    for old, new in pairs:
+        if new in text:
+            continue
+        if text.count(old) != 1:
+            raise SystemExit(f'the Wi-Fi component changed: look at {name} again')
+        text = text.replace(old, new)
+    path.write_text(text)
+
+
+# The ways a data frame can take, chosen by nw_tx_form (package/yoga-usb/surface_wifi_try.c, which says why); 0 leaves each place as it is.
+change('mac80211/tx.c',
+       ("netdev_tx_t ieee80211_subif_start_xmit_8023(struct sk_buff *skb,\n", "extern int nw_tx_form;\nnetdev_tx_t ieee80211_subif_start_xmit_8023(struct sk_buff *skb,\n"),
+       ("sdata->control_port_protocol == ehdr->h_proto))\n\t\tgoto skip_offload;", "sdata->control_port_protocol == ehdr->h_proto || nw_tx_form))\n\t\tgoto skip_offload;"))
+change('ath12k-src/wifi7/dp_tx.c',
+       ("!(skb_cb->flags & ATH12K_SKB_CIPHER_SET)) || is_null_frame)\n\t\t\t\tis_diff_encap = true;",
+        "!(skb_cb->flags & ATH12K_SKB_CIPHER_SET)) || is_null_frame ||\n\t\t\t    ({ extern int nw_tx_form; nw_tx_form == 2; }))\n\t\t\t\tis_diff_encap = true;"))
+change('ath12k-src/wifi7/hw.c',
+       ("static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,", "extern int nw_tx_form;\nstatic void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,"),
+       ("} else if (ieee80211_is_mgmt(hdr->frame_control) ||\n\t\t   vif->type == NL80211_IFTYPE_P2P_DEVICE) {\n\t\tif (!ieee80211_is_mgmt(hdr->frame_control)) {",
+        "} else if (ieee80211_is_mgmt(hdr->frame_control) || nw_tx_form == 3 ||\n\t\t   vif->type == NL80211_IFTYPE_P2P_DEVICE) {\n"
+        "\t\tif (!ieee80211_is_mgmt(hdr->frame_control) && vif->type == NL80211_IFTYPE_P2P_DEVICE) {"))
+change('ath12k-src/wmi.c',
+       ("\tinfo = IEEE80211_SKB_CB(msdu);\n\tmemset(&info->status, 0, sizeof(info->status));\n\n\t/* skip tx rate update from ieee80211_status*/",
+        "\t{ extern void nw_try_command_done(const u8 *frame, u32 length, u32 status); nw_try_command_done(msdu->data, msdu->len, status); }\n"
+        "\tinfo = IEEE80211_SKB_CB(msdu);\n\tmemset(&info->status, 0, sizeof(info->status));\n\n\t/* skip tx rate update from ieee80211_status*/"))
 clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
 resource = subprocess.run([clang, '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip() + '/include'
 flags = ['-target', TRIPLE, '-mkernel', '-Os', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing', '-fwrapv',

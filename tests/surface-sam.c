@@ -220,6 +220,22 @@ int main(void)
     }
     /* Round 82: the display notices of a sleep. Told on at the start; off and on again are taken (0), and a dead line is its error. */
     assert(shown == 1 && sam_display(&s, 0) == 0 && shown == 0 && sam_display(&s, 1) == 0 && shown == 1);
+    {   /* Hearing only (a sleep's wait): noise, a battery event and a message with a broken head are no keys; a report of the cover is, however it is cut. */
+        struct sam_listen ear;
+        uint8_t line[256] = {0x00, 0xaa, 0xaa, 0x13, 0xff};
+        uint32_t n = 5;
+        for (unsigned kind = 0; kind < 3; ++kind) {             /* 0 battery event, 1 a report, 2 the same with a broken head */
+            uint8_t b[28] = {0xaa, 0x55, 0x80, 18, 0, (uint8_t)kind, 0, 0, 0x80, kind ? 0x15 : 0x02, 0, 1, 1, kind ? 0x15 : 0x02, 0, 0x00};
+            const uint16_t c = sam_crc(b + 2, 4);
+            b[6] = (uint8_t)(c ^ (kind == 2)); b[7] = (uint8_t)(c >> 8);
+            memcpy(line + n, b, sizeof b); n += sizeof b;
+        }
+        for (uint32_t cut = 1; cut < 9; ++cut) {
+            memset(&ear, 0, sizeof ear);
+            for (uint32_t at = 0; at < n; at += cut) (void)sam_listen(&ear, line + at, n - at < cut ? n - at : cut);
+            assert(ear.keys == 1 && ear.others == 1 && ear.last == 0x02 && ear.bytes == n);
+        }
+    }
     printf("PASS: cover found, %llu frames, %llu broken, %llu repeated, battery, cover off and on\n", (unsigned long long)s.count.frames,
            (unsigned long long)s.count.bad, (unsigned long long)s.count.repeated);
     return 0;

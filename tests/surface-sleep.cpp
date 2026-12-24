@@ -55,9 +55,10 @@ extern "C" { void surface_audio_sleep(int s) { told += s ? 'A' : 'a'; } void sur
 uint32_t surface_battery_reading(uint32_t out[4]) { if (out) memcpy(out, reading, sizeof reading); return readings; } }
 extern "C" { void surface_trackpad_woke(void) { ++padWoke; } void surface_sleep_actions_report(void) {} int cpu_number(void) { return 0; } volatile uint32_t armcpu_quiesce_calls, armcpu_halt_calls; boolean_t ml_is_quiescing(void) { return armcpu_halt_calls != 0; } }
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
-static uint32_t coverWords;                                 // words waiting in the cover's serial port
-extern "C" uint32_t surface_cover_received(void) { return coverWords; }
-extern "C" { int surface_display_off = 1; uint32_t gSleepAckTimeout = 0; }
+static uint32_t coverWords;                                 // reports of the cover's keys and pad heard
+extern "C" uint32_t surface_cover_listen(int begin, uint32_t *heard) { if (begin) coverWords = 0; if (heard) { heard[0] = 47 * coverWords; heard[1] = coverWords; heard[2] = heard[3] = 0; } return coverWords; }
+extern "C" { int surface_display_off = 1; }
+uint32_t gSleepAckTimeout = 0;
 
 void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }
 void press(bool down) { regs[key + 0x18] = down ? 0x80 : 0; }
@@ -72,7 +73,7 @@ unsigned sleepFor(unsigned most)
     for (; s < most; ++s) { const uint64_t t = now; kBoard.tick(); assert(now - t < 19200000); if (kBoard.should_wake(1023)) break; now = t + 19200000; }
     const uint64_t slept = surface_slept_ticks;
     kBoard.restore();
-    assert(lit() == (gLast != Nothing && gLast != Keys) && gDark && now - began - (surface_slept_ticks - slept) < 2000);   // lit at once only for a person
+    assert(lit() == (gLast != Nothing && (gLast != Keys || gByReport)) && gDark && now - began - (surface_slept_ticks - slept) < 2000);   // lit at once only for a person
     return s;
 }
 int main()
@@ -153,11 +154,11 @@ int main()
     steps(20); assert(active == 1);                                                                     // the person of the sleep before does not count for this one
     pin(71, false); pin(2, false); after({{15, [] { pin(71, true); }}}); assert(sleepFor(4) == 4 && gLast == Nothing);   // not through a closed cover
     pin(2, true); pin(71, false); world = [] {}; claims.clear(); active = 0;
-    // Round 83: the cover's reports come to the serial port with the display off (boot 64). More words than when the wait began end the sleep.
-    after({{15, [] { coverWords = 9; }}}); assert(sleepFor(60) == 1 && gLast == Keys && !lit());
-    surface_sleep_person(); steps(1); assert(active == 1 && lit() && claims.size() == 1 && claims[0] == "keyboard cover");
-    after({}); assert(sleepFor(4) == 4 && gLast == Nothing);                                            // what waited from the start is not new
-    after({{15, [] { coverWords = 20; }}}); assert(sleepFor(60) == 1 && gLast == Keys);                // more of it is
+    // Round 87: the cover's reports come to the serial port with the display off. One that is heard ends the sleep, and is a person.
+    after({{15, [] { coverWords = 1; }}}); assert(sleepFor(60) == 1 && gLast == Keys && lit());
+    steps(1); assert(active == 1 && lit() && claims.size() == 1 && claims[0] == "keyboard cover");
+    after({}); assert(sleepFor(4) == 4 && gLast == Nothing);                                            // noise and other messages: it goes on
+    after({{15, [] { coverWords = 2; }}}); assert(sleepFor(60) == 1 && gLast == Keys);
     coverWords = 0; pin(2, false); after({{15, [] { coverWords = 5; }}}); assert(sleepFor(4) == 4 && gLast == Nothing);   // not through a closed cover
     pin(2, true); coverWords = 0; regs[0x0f100000 + 71 * 0x1000] = 0x200; surface_sleep_held(1);       // the line unusable: the serial port alone
     after({{15, [] { pin(71, true); }}}); assert(sleepFor(4) == 4 && gLast == Nothing); pin(71, false);
