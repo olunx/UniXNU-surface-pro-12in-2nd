@@ -28,6 +28,7 @@ procedure = [
   "stage1-kernel.yml builds on every push to main.",
 ]
 findings = [
+  "Branch optim, 2026-12-24: menu entry mem14g (key 5) starts with about 14 GiB of memory, Windows is key 6 and Restart 7; two kernel patches and tests/memory-fit.py belong to it (see memory). Not built or run on the device.",
   ".github/workflows/stage1-kernel.yml: the loader's Windows entry and quiet start on branch optim, see firmware. Not run on the device.",
   "board.toml [payload.adt] persistent_data = true on branch optim (see storage). No boot argument changed.",
   "Branch optim, internal disk, the writing part written ahead and shut (2026-12-24, the owner: write it first; written and simulated, not built or run on the device, and nothing can write yet): AGENTS.md records the decision and the locks. No boot entry and no boot argument names the internal disk; kern.surface_inner (surface_optim_ctl.c) only reads.",
@@ -173,6 +174,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "Branch optim, 2026-12-24: menu entry mem14g (key 5) starts with about 14 GiB of memory, Windows is key 6 and Restart 7; two kernel patches and tests/memory-fit.py belong to it (see memory). Not built or run on the device.",
   "board.toml: persistent_data on branch optim, see storage. Not built or run.",
   "Branch optim (2026-12-24, from dev bd6694d; the owner: a new branch for the optimisation items, merged after the basics are tested; written and simulated, not built or run on the device): the processor's speed follows the load (surface-perf=3, in the main entry's surface-on). The SCMI message route of round 37 was not free on this machine (round 38: -100) and is not used: the level number goes to the cluster's own fast channel (its controller's transmit block + 0x118, then 0xf to + 0x11c), the one route the firmware of this chip generation follows for the big cores (Snapintosh compat/cpu-dvfs.h, MIT, measured on an X2 Elite laptop); the cluster is read from MPIDR (this chip reports only cluster 1). The level table of the X2 Plus is not known, so SurfaceGovernor.h learns it: levels from 1 upwards are asked for and the clock measured until the speed the firmware had left is reached, which is the ceiling; nothing above it is ever asked for, level 0 is never written, and if the clock does not follow the first three levels nothing more is written. Policy every 0.1 s from each core's idle time (processor_cpu_load_info): the busiest core, averaged with the window before; a window without an idle moment or seven tenths busy asks for the ceiling; otherwise the lowest level a quarter faster than what is used; up at once, down after five windows; input (keys, pad, touch) holds a middle level for 0.3 s; above 90 C the floor until under 80 C. Logged once a minute: level, measured MHz, changes, windows at floor/between/ceiling, the firmware's own word for the level, temperature. Way back: sudo sysctl kern.surface_cpu_governor=0 (ceiling, at once), or surface-perf=0. Not known until run: whether the fast channel is followed on this machine at all, what the firmware does to the level over a sleep (the five cores are switched off and on by PSCI), and what it saves. tests/surface-governor.cpp.",
   "Round 85, second part: board.toml changed with the main entry taking 5G, Wi-Fi and sound, and the audio driver's log lines leaving the kernel's constant text (see configuration and packaging).",
@@ -452,6 +454,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "Branch optim, 2026-12-24: menu entry mem14g (key 5) starts with about 14 GiB of memory, Windows is key 6 and Restart 7; two kernel patches and tests/memory-fit.py belong to it (see memory). Not built or run on the device.",
   "board.toml: persistent_data on branch optim, see storage. Not built or run.",
   "board.toml: changed on branch optim for the touch screen and the processor's speed (see input and cpu). Nothing else specific to this area changed; not built or run.",
   "Round 85, second part: board.toml changed with the main entry taking 5G, Wi-Fi and sound, and the audio driver's log lines leaving the kernel's constant text (see configuration and packaging).",
@@ -581,7 +584,7 @@ evidence = [
 id = "memory"
 status = "planned"
 components = []
-paths = ["patches/xnu/yoga-user-l0.patch", "tests/user-l0-qemu.sh", "board.toml", "dts/**", "patches/xnu/yoga-macos-4k-va.patch", "tests/va39-qemu.sh", "patches/xnu/surface-bootstrap-pool-34.patch"]
+paths = ["patches/xnu/yoga-user-l0.patch", "tests/user-l0-qemu.sh", "board.toml", "dts/**", "patches/xnu/yoga-macos-4k-va.patch", "tests/va39-qemu.sh", "patches/xnu/surface-bootstrap-pool-34.patch", "patches/xnu/surface-compressor-fit.patch", "patches/xnu/surface-memsize-fitted.patch", "tests/memory-fit.py"]
 inputs = [
   "16 GiB SK hynix LPDDR5X (H58G56DK9BX068); Windows reports 16400408576 usable bytes. The memory map has not been captured: the Windows resource-map value could not be read through PowerShell.",
 ]
@@ -592,6 +595,7 @@ procedure = [
   "Read the memory lines of the first boot log.",
 ]
 findings = [
+  "Branch optim, 2026-12-24, memory above 8 GiB (written, the sizing run on the host, the changed kernel files type-checked; not built or run on the device). patches/xnu/surface-compressor-fit.patch cuts the compressor's address range at run time to half of what the other claims of the 48 GiB kernel address space leave (kmem_add_extra_claims), the method of yzddmr6/onepluspad-2pro-macos on the same xnu-12377.121.6; that kernel has the desktop VM options, this one CONFIG_FREEZE, so the five swap files' segments stay and the pool gives way. With boot 30's figures: compressor 7396 MiB, its pool 2276 MiB (boot 30 had 1 GiB by hand), three data and pointer ranges of 2465 MiB (429 MiB in boot 29, 2883 MiB in boot 30). Unchanged up to 8 GiB and with vm_compression_limit. The idle compressor's 3200 MiB target follows the memory above 8 GiB. It answers boots 28 and 29; whether the start that showed only the pointer after boot 31 had this cause is not known. boot-menu.toml mem14g (key 5) leaves window-auto=0 out; the default stays 6 GiB. patches/xnu/surface-memsize-fitted.patch: hw.memsize, the number About This Mac shows, is the fitted size (next multiple of 8 GiB) above 8 GiB, hw.memsize_usable the real one. tests/memory-fit.py. Read on the device: 'vm: compressor range', the kmem ranges, 'Yoga VM', hw.memsize_usable.",
   "board.toml: persistent_data on branch optim, see storage. Not built or run.",
   "board.toml: changed on branch optim for the touch screen and the processor's speed (see input and cpu). Nothing else specific to this area changed; not built or run.",
   "Round 85, second part: board.toml changed with the main entry taking 5G, Wi-Fi and sound, and the audio driver's log lines leaving the kernel's constant text (see configuration and packaging).",
@@ -958,6 +962,7 @@ procedure = [
   "Photograph the screen. Copy EFI/UniXNU/yoga-boot.log from the stick if it exists.",
 ]
 findings = [
+  "Branch optim, 2026-12-24: menu entry mem14g (key 5) starts with about 14 GiB of memory, Windows is key 6 and Restart 7; two kernel patches and tests/memory-fit.py belong to it (see memory). Not built or run on the device.",
   "tools/pack-stage1-esp.py: the loader's Windows entry and quiet start on branch optim, see firmware. Not run on the device.",
   "Round 85: two new sources in the log, both without names, addresses or sound: the Wi-Fi card's link state and firmware transmit counts while joined (SurfaceWifiStack.cpp; the counts have their own allowance of 600 lines), and the step-by-step check of the sound start (kern.surface_sound_check).",
   "Round 80: tools/build-log-export.py and tests/log-export.py removed (see packaging). The boot log is read on the Mac as before.",
@@ -1036,6 +1041,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "Branch optim, 2026-12-24: menu entry mem14g (key 5) starts with about 14 GiB of memory, Windows is key 6 and Restart 7; two kernel patches and tests/memory-fit.py belong to it (see memory). Not built or run on the device.",
   "Branch optim, 2026-12-24: tools/patch-loader.py puts package/ of the framework checkout back to its revision, applies patches/loader/dual-boot.patch and adds two files; build-local.sh and stage1-kernel.yml run it before the loader is built. tools/pack-stage1-esp.py writes boot-menu.toml's windows and quiet into unixnu.toml.",
   "Branch optim, internal disk, the writing part written ahead and shut (2026-12-24, the owner: write it first; written and simulated, not built or run on the device, and nothing can write yet): scripts/build-yoga-usb-storage.py builds surface_inner.c.",
   "Branch optim, external display, stages 1 and 2 of 4 (2026-12-24, the owner: start on it; written and simulated, not built or run on the device): scripts/build-yoga-usb-storage.py builds SurfaceDp.cpp, surface_typec.c, surface_dp_aux.c and surface_dp_sink.c. SurfaceDp.cpp's log lines are in the data segment (as SurfaceAudio.cpp's since round 85): it adds about 0.7 KiB of constant text and SurfaceUsb3.cpp 0.4 KiB (host arm64 compile); the data segment had 514404 bytes to spare in build 93c9457.",

@@ -25,7 +25,7 @@
 #   input          surface-trackpad=0 (plain mouse), surface-padclick=0, surface-cover=0, surface-touch=0, surface-usb-input left out
 #   radios         surface-on=wifi:3|4, bt:2, 5g:2 (look) | 4 (also when roaming), cellbuiltin:0
 #   storage        surface-usb3=1|2, surface-on=ufs (internal disk, read-only test), surface-data-off=1 (data in memory only)
-#   memory, log    window-auto left out with vm_compression_limit=262144 (14 GiB), surface-ulog=1, platform-sleep-wake-after=300
+#   memory, log    surface-ulog=1, platform-sleep-wake-after=300
 # The entry of the drivers under test leaves sleep out, so that a sleep cannot come between its tests; since round 79 the 5G entry sleeps.
 # Round 82's switches (none in the menu): surface-audio-linger=<s> (0: the sound path down at once after every sound, as before),
 # surface-audio-lead=<ms>, surface-sleep-light=1 (panel light out only when the cores stop) | 0, surface-cover-sleep=0 (the keyboard
@@ -34,7 +34,7 @@
 timeout = 8
 # Windows, once: the firmware is asked for it (BootNext) and the machine restarts; the start after that is as always. After the variants,
 # so its key is one more than theirs.
-windows = "5  Windows, this once"
+windows = "6  Windows, this once"
 # quiet = 1000 would start the first entry without showing this menu, unless a key comes within that many milliseconds. For the internal
 # disk, when both systems are on it; not while things are tested by key.
 
@@ -80,3 +80,11 @@ id = "plain"
 title = "4  Way back: screen at its own size, no brightness control, no radios or sound"
 remove = ["surface-on"]
 add = ["surface-looks=0", "surface-backlight=0"]
+
+# The main entry with all the memory the firmware leaves, about 14 of 16 GiB, in place of the 6 GiB window (branch optim, 2026-12-24).
+# patches/xnu/surface-compressor-fit.patch divides the kernel's address space for it at run time; before, a start with
+# vm_compression_limit=262144 gave a picture once and once only the pointer (boots 30 and after 31). No key or a restart: 6 GiB.
+[[variant]]
+id = "mem14g"
+title = "5  Under test: 14 GB of memory (about 14 of 16 usable; without a picture, restart)"
+remove = ["window-auto"]

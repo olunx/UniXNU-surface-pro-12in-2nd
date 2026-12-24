@@ -136,7 +136,8 @@ kernel_args = [
   "platform-sleep=1",
   # The 6 GiB window (owned_memory_size). Without this argument the loader takes everything above 4 GiB, 14 GiB on this machine,
   # which the kernel's bootstrap table pool holds since patches/xnu/surface-bootstrap-pool-34.patch. That configuration gave a
-  # picture once (boot 30) and later, with the same arguments, only the pointer, so it is a menu entry ("mem14g") again.
+  # picture once (boot 30) and later, with the same arguments, only the pointer, so it is a menu entry ("mem14g") again,
+  # on branch optim with the kernel dividing its address space at run time (surface-compressor-fit.patch).
   "window-auto=0",
   # Round 85 (2026-12-24, the owner: one start for everything): what the menu's third entry added until now is in every start:
   # Wi-Fi (surface-wifi=4, on the reference board data), a 5G data connection, not when roaming (surface-5g=3), and the sound

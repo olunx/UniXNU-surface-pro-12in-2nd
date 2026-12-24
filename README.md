@@ -86,7 +86,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Menu bar height | 🧪 | Changed to fit this panel; no report yet |
 | CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. Branch `optim` 🧪: the speed follows the load over the cluster's own fast channel, levels learnt by measuring (`kern.surface_cpu_governor=0` stops it). Not built or run |
 | CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain |
-| Memory above 6 GiB | ❌ | A 14 GiB window was tried and is unreliable |
+| Memory above 6 GiB | 🟡 | A 14 GiB window gave a picture once and once only the pointer. Branch `optim` 🧪: the kernel divides its address space at run time, menu entry 5, about 14 of 16 GiB usable. Not built or run yet; the default stays 6 GiB |
 | System disk speed | ✅ | USB 3 at 10 Gb/s with a cable that carries the fast lanes (build `9e014ea`): the plain start finds the disk on the fast port, on the firmware's settings. With a USB 2 cable it runs at about 18 MB/s and booting is slow; every trial before that build was made with such a cable. Moving the system to the internal disk is still the plan |
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
 | Touchscreen multi-touch | 🧪 | Branch `optim`: up to eight fingers to macOS as a built-in touch screen (`kern.surface_touch_fingers=0` gives the one pointer back). Not built or run |
@@ -228,7 +228,7 @@ A built bundle holds the account you made and firmware that may not be passed on
 - [UniXNU](https://github.com/UniXNU/UniXNU): the loader, the boot chain and the framework this port stands on.
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x): forked at `2ad5ffd`. The X1E baseline (boot chain, patches, package sources, CI) is that project's work; files keep their `yoga` names where they started there.
 - UniXNU-sheng (the Xiaomi Pad 6S Pro port): the reference for Wi‑Fi, Bluetooth and sleep.
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): one kernel patch is taken from it unchanged, APSL-2.0 (`patches/xnu/surface-kqueue-discover-only.patch`: the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part.
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): the method of `patches/xnu/surface-compressor-fit.patch` (room for more than 8 GiB of memory) and its header are from it, APSL-2.0, and one kernel patch is taken unchanged, APSL-2.0 (`patches/xnu/surface-kqueue-discover-only.patch`: the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part.
 - [nansi00/OPPO-Pad-Mini-macOS-Release](https://github.com/nansi00/OPPO-Pad-Mini-macOS-Release): read for USB host mode and the external display.
 - Mainline Linux (`glymur.dtsi`, `kalambo.dtsi`, the Surface Aggregator, Adreno, MHI and ath12k drivers) and Omarchy's device tree for this machine: the hardware descriptions.
 - Mesa (Turnip): the GPU's user-space driver.

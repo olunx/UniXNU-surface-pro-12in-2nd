@@ -86,7 +86,7 @@
 | 菜单栏高度 | 🧪 | 已按这块屏幕调整，还没有反馈 |
 | 处理器频率 | 🟡 | 核心运行在固件留下的 3.9 GHz。`optim` 分支 🧪：频率跟随负载，走本簇自己的快速通道，档位靠实测学出来（`kern.surface_cpu_governor=0` 关闭）。还没构建和上机 |
 | 处理器空闲省电 | ⬜ | 六个核心一直满频：发热和耗电的主要原因 |
-| 6 GiB 以上内存 | ❌ | 试过 14 GiB，不稳定 |
+| 6 GiB 以上内存 | 🟡 | 试过 14 GiB：一次有画面，一次只有鼠标指针。`optim` 分支 🧪：内核启动时按实际剩余的地址空间分配，菜单第 5 项，16 GiB 里约 14 GiB 可用。还没构建和上机，默认仍是 6 GiB |
 | 系统盘速度 | ✅ | 用带高速线芯的线时走 USB 3，10 Gb/s（构建 `9e014ea`）：普通启动沿用固件的设置，直接在高速端口上找到系统盘。用只有 USB 2 的线时约 18 MB/s，开机很慢；这个构建之前的试验用的都是这样一根线。把系统搬到内置硬盘的计划不变 |
 | 5G 后台流量 | ✅ | 网卡标记为按流量计费，系统后台流量降到原来的一小部分 |
 | 触摸屏多点触控 | 🧪 | `optim` 分支：最多 8 指，作为内置触摸屏交给 macOS（`kern.surface_touch_fingers=0` 回到单指针）。还没构建和上机 |
@@ -228,7 +228,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 - [UniXNU](https://github.com/UniXNU/UniXNU)：引导程序、引导链和本移植所依赖的框架。
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)：本仓库从它的 `2ad5ffd` 派生。X1E 基线（引导链、补丁、驱动源码、CI）是该项目的成果；沿用下来的文件保留 `yoga` 前缀。
 - UniXNU-sheng（小米平板 6S Pro 的移植）：Wi‑Fi、蓝牙、睡眠的参考。
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：原样取用了它的一个内核补丁，APSL-2.0（`patches/xnu/surface-kqueue-discover-only.patch`：macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：`patches/xnu/surface-compressor-fit.patch`（8 GiB 以上内存的地址分配）的做法和头文件来自它，APSL-2.0；另外原样取用了它的一个内核补丁，APSL-2.0（`patches/xnu/surface-kqueue-discover-only.patch`：macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。
 - [nansi00/OPPO-Pad-Mini-macOS-Release](https://github.com/nansi00/OPPO-Pad-Mini-macOS-Release)：USB 主机模式和外接显示器的对照参考。
 - 主线 Linux（`glymur.dtsi`、`kalambo.dtsi`，Surface Aggregator、Adreno、MHI、ath12k 驱动）和 Omarchy 为这台机器写的设备树：硬件描述的来源。
 - Mesa（Turnip）：显卡的用户态驱动。

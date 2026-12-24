@@ -1,0 +1,33 @@
+About This Mac shows the memory that is fitted.
+
+hw.memsize is what macOS shows as the machine's memory; on a Mac it is the fitted size and hw.memsize_usable the part the kernel
+manages. Here the loader's size, about 14 of 16 GiB, would stand for both. Above 8 GiB hw.memsize is now the next multiple of
+8 GiB (the owner, 2026-12-24: write 16, use what there is). hw.memsize_usable and everything inside the kernel keep the real
+number, and so does the 6 GiB window.
+
+diff --git a/bsd/kern/kern_mib.c b/bsd/kern/kern_mib.c
+index e67ea79..9f5ff74 100644
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -990,7 +990,20 @@ SYSCTL_PROC(_hw, OID_AUTO, tbfrequency, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_KERN
+  * physical memory size, whereas on non-macOS it is the memory size minus any carveouts.
+  */
+ #if XNU_TARGET_OS_OSX
+-SYSCTL_QUAD(_hw, HW_MEMSIZE, memsize, CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, &max_mem_actual, "");
++/*
++ * Surface: hw.memsize is the memory that is fitted (About This Mac), hw.memsize_usable what the kernel manages. The loader can
++ * hand over only what the firmware leaves, about 14 of 16 GiB, so above 8 GiB the fitted size is the next multiple of 8 GiB. The
++ * 6 GiB window keeps its own size here: programs choose their caches by this number.
++ */
++static int
++sysctl_hw_memsize(struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
++{
++	const uint64_t step = 8ULL << 30;
++	uint64_t fitted = max_mem_actual > step ? (max_mem_actual + step - 1) / step * step : max_mem_actual;
++
++	return sysctl_handle_quad(oidp, &fitted, 0, req);
++}
++SYSCTL_PROC(_hw, HW_MEMSIZE, memsize, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, 0, 0, sysctl_hw_memsize, "Q", "");
+ SYSCTL_QUAD(_hw, OID_AUTO, memsize_usable, CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, &max_mem, "");
+ #else
+ SYSCTL_QUAD(_hw, HW_MEMSIZE, memsize, CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, &max_mem, "");

@@ -22,3 +22,5 @@ surface-vm-refusal.patch
 surface-no-gpu-carveout.patch
 surface-kqueue-discover-only.patch
 surface-wifi-association-event.patch
+surface-compressor-fit.patch
+surface-memsize-fitted.patch
