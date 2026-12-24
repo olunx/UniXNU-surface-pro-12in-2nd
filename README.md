@@ -91,7 +91,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
 | Touchscreen multi-touch | 🧪 | Branch `optim`: up to eight fingers to macOS as a built-in touch screen (`kern.surface_touch_fingers=0` gives the one pointer back). Not built or run |
 | Sleep power | ⬜ | After sleep works at all |
-| External display | ⬜ | USB-C DisplayPort |
+| External display | 🧪 | USB-C DisplayPort. Branch `optim`, two of four stages: the ports' plug reports are read, and a display that is plugged in is asked for its abilities and identity over the side channel. No picture yet (link training and the second picture are not written). Not built or run |
 | Cameras | ⬜ | Not needed for now |
 
 ## Hardware

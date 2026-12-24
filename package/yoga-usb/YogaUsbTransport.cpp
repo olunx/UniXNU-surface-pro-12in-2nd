@@ -325,6 +325,9 @@ bool yogaUsbStart(const char **reason)
     return true;
 }
 
+// The port the system disk is on (0 or 1), or 2 while that is not known. SurfaceDp.cpp leaves that port's PHY alone.
+extern "C" unsigned surface_usb_disk_controller(void) { return storageReady ? diskController : kXhciCount; }
+
 // The controller SurfaceUsbInput.cpp may take: not the disk's, and seen powered and clocked when the disk's was chosen.
 extern "C" bool surface_usb_input_controller(unsigned *index, uint64_t *physical)
 {

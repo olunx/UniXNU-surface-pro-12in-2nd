@@ -19,6 +19,18 @@ int surface_usb3_start(unsigned index, unsigned reversed);
 void surface_usb3_stop(unsigned index);
 // Which way round the firmware had set the port, 0 or 1: the order in which to try.
 unsigned surface_usb3_orientation(unsigned index);
+
+// ---- The DisplayPort side of the same PHY (branch optim; SurfaceDp.cpp) ----
+// Enough of it for DisplayPort's side channel: the PHY's DisplayPort part out of reset and its side-channel circuit set up, as Linux's
+// qmp_combo_com_init and qmp_v8_dp_aux_init do (values: SurfaceDpTables.h). The lanes are not touched.
+// A PHY that is powered and clocked is not reset: DisplayPort is added beside whatever it does (*cold = 0). One that is off is brought
+// up from reset for DisplayPort alone, or with lanes == 2 for USB 3 and DisplayPort side by side with USB 3 left in reset (*cold = 1);
+// the controller of the port is not touched either way. 0, or the step that failed.
+int surface_usb3_dp_aux(unsigned index, unsigned reversed, unsigned lanes, unsigned *cold);
+// The side-channel circuit off again. The mode the PHY was put in stays.
+void surface_usb3_dp_off(unsigned index);
+// Log the DisplayPort side's registers. Reads only, and only when the PHY is powered and clocked.
+void surface_usb3_dp_describe(unsigned index, const char *when);
 #ifdef __cplusplus
 }
 #endif

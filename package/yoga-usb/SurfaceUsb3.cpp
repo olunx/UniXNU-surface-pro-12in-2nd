@@ -9,6 +9,7 @@
 #include "SurfaceUsb3.h"
 #include "SurfaceRails.h"
 #include "SurfaceUsb3Tables.h"
+#include "SurfaceDpTables.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
@@ -243,3 +244,82 @@ extern "C" int surface_usb3_start(unsigned index, unsigned reversed)
     gGlobals[index].change(kPipeControl - kGlobals, kPipeSuspend | kPipeUxExit, 0);
     return 0;
 }
+
+// ---- The DisplayPort side (branch optim, 2026-12-24; SurfaceDp.cpp is the caller) ---------------------------------------------------
+namespace {
+constexpr uint32_t kDpMode = 1u << 1;
+}
+
+extern "C" void surface_usb3_dp_describe(unsigned index, const char *when)
+{
+    if (!openPort(index) || !powered(index)) {
+        IOLog("Surface DP: port %u %s: the PHY is not powered or not clocked, not read (domain=%x aux=%x com=%x)\n", index, when,
+              index < kPortCount && gGcc.map ? gGcc.read(kPorts[index].domain) : 0, index < kPortCount && gGcc.map ? gGcc.read(kPorts[index].aux) : 0,
+              index < kPortCount && gGcc.map ? gGcc.read(kPorts[index].comAux) : 0);
+        return;
+    }
+    const Window &phy = gPhy[index];
+    uint32_t com[4] = {}, own[8] = {}, pll[3] = {}, toggle = 0;
+    bool ok = phy.probe(kUsb3BlockCom + kMode, &com[0]) && phy.probe(kUsb3BlockCom + kPowerDown, &com[1]) && phy.probe(kUsb3BlockCom + kTypeC, &com[2]) &&
+              phy.probe(kUsb3BlockCom + kResetOverride, &com[3]) && phy.probe(kUsb3BlockUsb3PcsAon + kDpAonToggle, &toggle);
+    const uint32_t at[8] = {kDpPhyPdCtl, 0x1c, 0x20, 0x24, 0x28, 0x54, 0xe0, kDpPhyStatus};     // power, mode, the first three side-channel settings, its mask and status, ready
+    for (unsigned n = 0; ok && n < 8; ++n) ok = phy.probe(kDpBlockPhy + at[n], &own[n]);
+    ok = ok && phy.probe(kDpBlockSerdes + 0xdc, &pll[0]) && phy.probe(kDpBlockSerdes + kDpSerdesCmnStatus, &pll[1]) && phy.probe(kDpBlockSerdes + kDpSerdesCReady, &pll[2]);
+    IOLog("Surface DP: port %u %s: phy ok=%u mode=%x power=%x typec=%x override=%x toggle=%x; dp power=%x mode=%x aux=%x,%x,%x mask=%x status=%x ready=%x; "
+          "pll bias=%x status=%x ready=%x\n", index, when, unsigned(ok), com[0], com[1], com[2], com[3], toggle, own[0], own[1], own[2], own[3], own[4], own[5],
+          own[6], own[7], pll[0], pll[1], pll[2]);
+}
+
+extern "C" int surface_usb3_dp_aux(unsigned index, unsigned reversed, unsigned lanes, unsigned *cold)
+{
+    if (!openPort(index)) return 1;
+    powerUp(index);
+    const Port &p = kPorts[index];
+    const Window &phy = gPhy[index];
+    uint32_t value = 0;
+    *cold = !powered(index) || !phy.probe(kUsb3BlockCom + kPowerDown, &value) || !(value & 1u);
+    if (*cold) {
+        if (!(gGcc.read(p.domain) >> 31)) {
+            gGcc.change(p.domain, 1u, 0);
+            if (!waitFor(gGcc, p.domain + 4, 1u << 16, 1u << 16, 2000)) return 2;
+            IODelay(1);
+            gGcc.change(p.domain, 0, 1u << 11);
+        }
+        if (p.reference) gTcsr.change(p.reference, 0, 1u);
+        gGcc.change(p.reset, 0, 1u);
+        gGcc.change(p.resetCommon, 0, 1u);
+        IODelay(20);
+        gGcc.change(p.reset, 1u, 0);
+        gGcc.change(p.resetCommon, 1u, 0);
+        IODelay(20);
+        gGcc.change(p.aux, 0, 1u);
+        gGcc.change(p.comAux, 0, 1u);
+        if (!waitFor(gGcc, p.aux, 1u << 31, 0, 1000) || !waitFor(gGcc, p.comAux, 1u << 31, 0, 1000)) return 3;
+        if (!phy.probe(kUsb3BlockCom + kPowerDown, &value)) return 4;
+        phy.change(kUsb3BlockCom + kPowerDown, 0, 1u);
+        phy.change(kUsb3BlockCom + kResetOverride, 0, kDpReset | kUsb3Reset | kUsb4Reset);
+        phy.change(kUsb3BlockUsb3PcsAon + kUsb3AonToggle, 1u, 0);
+        phy.change(kUsb3BlockUsb3PcsAon + kDpAonToggle, 1u, 0);
+        phy.write(kUsb3BlockCom + kTypeC, kPortSelectMux | (reversed ? kPortSelect : 0));
+        phy.write(kUsb3BlockCom + kMode, lanes == 2 ? kUsb3Mode | kDpMode : kDpMode);
+        phy.change(kUsb3BlockCom + kResetOverride, kDpReset, 0);
+        phy.change(kUsb3BlockCom + kSwi, 3u, 0);
+        phy.change(kUsb3BlockCom + kSoftReset, 1u, 0);
+    } else {
+        phy.change(kUsb3BlockUsb3PcsAon + kDpAonToggle, 1u, 0);
+        phy.change(kUsb3BlockCom + kMode, 0, kDpMode);
+        phy.change(kUsb3BlockCom + kResetOverride, kDpReset, 0);
+    }
+    for (const SurfaceDpStep &step : kDpAuxInit) phy.write((step.block ? kDpBlockSerdes : kDpBlockPhy) + step.offset, step.value);
+    phy.read(kDpBlockPhy + kDpPhyPdCtl);
+    return 0;
+}
+
+extern "C" void surface_usb3_dp_off(unsigned index)
+{
+    if (!openPort(index) || !powered(index)) return;
+    uint32_t value = 0;
+    if (!gPhy[index].probe(kDpBlockPhy + kDpPhyPdCtl, &value)) return;
+    gPhy[index].write(kDpBlockPhy + kDpPhyPdCtl, 0x02);     // all of it down but the wake circuit, as Linux's qmp_combo_dp_power_off leaves it
+}
+

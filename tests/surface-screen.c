@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* cc -Ipackage/yoga-usb tests/surface-screen.c package/yoga-usb/surface_screen.c package/yoga-usb/surface_touch.c */
 /* surface_screen.c: the descriptor read back with the port's own HID reader, fingers coming, moving, leaving and coming again,
  * more fingers than places, the device's numbers reused, and everything given up at once. */
 #include "surface_screen.h"
