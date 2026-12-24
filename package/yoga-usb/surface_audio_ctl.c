@@ -9,7 +9,7 @@
  *     sudo sysctl kern.surface_sound_check=1   the start of sound step by step with the microphones listening; the result is in the log
  *     sudo sysctl kern.surface_sound_check=2   the microphones in every setting, how much they hiss (quiet room, 4 seconds); in the log
  *     sudo sysctl kern.surface_mic_setting=1   their pins and clock, 0 to 4 (SurfaceAudio.cpp lists them), from their next start
- *     sudo sysctl kern.surface_mic_quiet=0     the microphones' hiss between words left as it is; 1 lowered (the start), at once
+ *     sudo sysctl kern.surface_mic_quiet=0     the microphones' hiss left as it is; 1 taken out (the start), at once
  * All read -1, and a change is refused (ENXIO), in a boot without the sound device (surface-audio below 8, or its tone did not play).
  * Built with the BSD side's flags, as surface_cell_ctl.c is. */
 #include <sys/param.h>
@@ -130,7 +130,7 @@ surface_mic_hiss SYSCTL_HANDLER_ARGS
 	return surface_mic_quiet(value) < 0 ? ENXIO : 0;
 }
 
-SYSCTL_PROC(_kern, OID_AUTO, surface_mic_quiet, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_mic_hiss, "I", "Lower the microphones' hiss between words: 0 or 1");
+SYSCTL_PROC(_kern, OID_AUTO, surface_mic_quiet, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_mic_hiss, "I", "Take out the microphones' hiss: 0 or 1");
 SYSCTL_PROC(_kern, OID_AUTO, surface_mic_setting, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_mic_choice, "I", "Microphone pins and clock, 0 to 4");
 SYSCTL_PROC(_kern, OID_AUTO, surface_sound_max, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_sound_max, "I", "Loudest sound, percent of full scale, 5 to 100");
 SYSCTL_PROC(_kern, OID_AUTO, surface_tone, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_tone, "I", "Play the test tone, 1 to 30 percent of full scale");

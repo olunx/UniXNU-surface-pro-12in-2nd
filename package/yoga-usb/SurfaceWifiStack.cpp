@@ -26,6 +26,7 @@
 extern "C" void _disable_preemption(void);
 extern "C" void _enable_preemption(void);
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);                 // WifiNet.cpp
+extern "C" void nw_wifi_try_setup(int kind);
 extern "C" void nw_wifi_tx_follow(uint32_t now, int allowed);                // surface_wifi_try.c: is what is sent acknowledged, and what to try if not
 extern "C" void nw_wifi_htt_stats(int type);                               // the component's nw_wifi.c: the firmware's statistics, logged as they come
 extern "C" void native_wifi_logf(int level, const char *format, ...) __attribute__((format(printf, 2, 3)));
@@ -433,8 +434,14 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
         static uint64_t follow;
         static unsigned tries = 1;                          // surface-wifi-try=0: only watch, change nothing
         if (nowMs() >= follow) {
-            if (!follow) PE_parse_boot_argn("surface-wifi-try", &tries, sizeof(tries));
-            follow = nowMs() + 1000;
+            if (!follow) {
+                // surface-wifi-join: how the first connection is made: 0 with plain rates only (round 88's default, the frames known to
+                // arrive), 1 all rates with data allowed in steps, 2 all rates as the component does it.
+                unsigned join = 0;
+                PE_parse_boot_argn("surface-wifi-try", &tries, sizeof(tries));
+                if (PE_parse_boot_argn("surface-wifi-join", &join, sizeof(join)) && join <= 2) nw_wifi_try_setup(static_cast<int>(join));
+            }
+            follow = nowMs() + 500;
             nw_wifi_tx_follow(static_cast<uint32_t>(nowMs()), tries != 0);
         }
         if (nowMs() >= next) {

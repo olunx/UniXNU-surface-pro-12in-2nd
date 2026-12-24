@@ -18,6 +18,7 @@
 // periods out (counted); when it is the faster one it runs dry for a moment. UniXNU-sheng's own engine steers more finely; this is
 // the first version, to be heard before it is refined.
 #pragma once
+#include "SurfaceDenoise.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -115,57 +116,15 @@ inline Place capturePlace(uint64_t next, uint64_t now, uint32_t lead, uint32_t c
     return {at > 0 ? static_cast<uint64_t>(at) : 0, true};
 }
 // `frames` frames of two channels into the one-channel ring at sample time `at`; peak[0..1]: the largest sample of each channel so far.
-// The hiss of the two microphones (round 87). kern.surface_sound_check=2 on the owner's machine: the same in all five settings of pins and clock,
-// and nearly all of it above 3 kHz (levels 210, 153 and 102 in the three octaves from 24 kHz down, 25 to 30 in each one below), so it is
-// theirs and the part above 3 kHz is what is heard between words. That part is split off (a second-order low-pass; the rest is what it
-// leaves, so both together are the signal itself, unchanged) and let through at an eighth while it is no louder than the hiss, in full as soon as
-// something is three times as loud: a consonant, a key, music. How loud the hiss is, is the least level of the last two seconds.
-struct Quiet {
-    static constexpr uint32_t kBlock = 96, kWindow = 250, kWindows = 4, kHold = 20, kMost = 512u * 256u;     // 2 ms; half a second; 40 ms
-    static constexpr int32_t kFull = 32768, kLeast = 4096, kUp = kFull / 48, kDown = kFull / 2880;     // open within 1 ms, closed within 60
-    static constexpr int64_t kB0 = 8040661, kA1 = -390373000, kA2 = 154098880;                 // Butterworth, 3 kHz at 48 kHz, 28 bits below the point
-    int64_t x1, x2, y1, y2;                                 // samples, 8 bits below the point
-    uint64_t sum;
-    uint32_t at, blocks, open, level, least[kWindows], now;
-    int32_t gain;
-    void reset() { x1 = x2 = y1 = y2 = 0; sum = 0; at = blocks = level = 0; open = kHold; now = 0; for (uint32_t &l : least) l = ~0u; gain = kFull; }
-    int32_t take(int32_t sample)
-    {
-        const int64_t x = static_cast<int64_t>(sample) * 256;
-        const int64_t y = (kB0 * (x + 2 * x1 + x2) - kA1 * y1 - kA2 * y2) >> 28;
-        x2 = x1; x1 = x; y2 = y1; y1 = y;
-        const int64_t high = x - y;
-        sum += static_cast<uint64_t>(high < 0 ? -high : high);
-        if (++at == kBlock) block();
-        const int32_t wanted = open ? kFull : kLeast;
-        if (gain < wanted) gain = wanted - gain < kUp ? wanted : gain + kUp;
-        else if (gain > wanted) gain = gain - wanted < kDown ? wanted : gain - kDown;
-        const int64_t out = (y + ((high * gain) >> 15) + 128) >> 8;
-        return static_cast<int32_t>(out > 32767 ? 32767 : out < -32768 ? -32768 : out);
-    }
-    void block()
-    {
-        const uint32_t loud = static_cast<uint32_t>(sum / kBlock);
-        at = 0;
-        sum = 0;
-        level = blocks ? (7 * level + loud) / 8 : loud;
-        if (blocks >= 50 && level < least[now]) least[now] = level;            // not from the first tenth of a second
-        if (++blocks % kWindow == 0) { now = (now + 1) % kWindows; least[now] = ~0u; }
-        uint32_t hiss = ~0u;
-        for (const uint32_t l : least) if (l < hiss) hiss = l;
-        if (hiss != ~0u && hiss > kMost) hiss = kMost;          // a steady tone louder than any hiss is no hiss
-        if (hiss == ~0u || loud > 3 * static_cast<uint64_t>(hiss) + 512) open = kHold;
-        else if (open) --open;
-    }
-};
-inline void captureStore(int16_t *ring, uint32_t ringFrames, uint64_t at, const int16_t *both, uint32_t frames, int32_t *peak, Quiet *quiet = nullptr)
+// clean: takes the hiss out (SurfaceDenoise.h).
+inline void captureStore(int16_t *ring, uint32_t ringFrames, uint64_t at, const int16_t *both, uint32_t frames, int32_t *peak, Denoise *clean = nullptr)
 {
     for (uint32_t i = 0; i < frames; ++i) {
         const int32_t a = both[2 * i], b = both[2 * i + 1];
         if ((a < 0 ? -a : a) > peak[0]) peak[0] = a < 0 ? -a : a;
         if ((b < 0 ? -b : b) > peak[1]) peak[1] = b < 0 ? -b : b;
         const int32_t one = (a + b) / 2;
-        ring[(at + i) % ringFrames] = static_cast<int16_t>(quiet ? quiet->take(one) : one);
+        ring[(at + i) % ringFrames] = static_cast<int16_t>(clean ? clean->take(one) : one);
     }
 }
 // How loud a noise is and where it lies: the mean square of a signal, octave by octave (Haar's filter pair: half the sum goes on to
