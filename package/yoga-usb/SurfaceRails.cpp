@@ -43,16 +43,14 @@ struct Page {
 Page gController, gMailbox, gDoorbell;
 QcomQmp gQmp;
 
-bool addressOf(const char *name, uint32_t *address)
+bool resourceOf(const char *name, QcomRpmhResource *resource)
 {
     Page commands;
     auto *copy = static_cast<uint8_t *>(IOMallocData(kCommandsBytes));
     bool found = false;
     if (copy && commands.open(kCommands, kCommandsBytes)) {
         for (uint32_t i = 0; i < kCommandsBytes; i += 4) *reinterpret_cast<uint32_t *>(copy + i) = commands.read(i);
-        QcomRpmhResource r = {};
-        found = !qcom_cmd_db_find(copy, kCommandsBytes, name, &r);
-        *address = r.address;
+        found = !qcom_cmd_db_find(copy, kCommandsBytes, name, resource);
     }
     commands.close();
     if (copy) IOFreeData(copy, kCommandsBytes);
@@ -61,16 +59,13 @@ bool addressOf(const char *name, uint32_t *address)
 void ringMailbox(void *) { gDoorbell.write(kRing, kAlwaysOn << 16); }
 }  // namespace
 
-extern "C" int surface_rail_on(const char *name, unsigned millivolt)
+// One request of up to three words through the set that acts at once. 0, or the step that failed.
+static int ask(const uint32_t *addresses, const uint32_t *values, unsigned count)
 {
-    uint32_t address = 0;
-    if (millivolt > 3400 || !gController.open(kController, 0x10000)) return -1;
-    if (!addressOf(name, &address)) return -2;
     const QcomRscLayout l = qcom_rsc_layout(gController.read(0));
     if (!(gController.read(kSets + l.tcs_stride * kSet + l.status) & 1)) return -3;                    // somebody is using it
-    const uint32_t addresses[3] = {address + 4, address, address + 8}, values[3] = {1, millivolt, 7};  // on, voltage, full strength
     QcomRpmhWrite w[20];
-    const unsigned n = qcom_rpmh_active_request(&l, kSet, addresses, values, millivolt ? 3 : 1, w, 20);
+    const unsigned n = qcom_rpmh_active_request(&l, kSet, addresses, values, count, w, 20);
     if (!n) return -4;
     gController.write(kSets, gController.read(kSets) | 1u << kSet);
     gController.write(kSets + l.irq_clear, 1u << kSet);
@@ -84,6 +79,34 @@ extern "C" int surface_rail_on(const char *name, unsigned millivolt)
     for (unsigned i = 0; i < m; ++i) gController.write(kSets + w[i].offset, w[i].value);
     gController.write(kSets + l.irq_clear, 1u << kSet);
     return done ? 0 : -5;
+}
+
+extern "C" int surface_rail_on(const char *name, unsigned millivolt)
+{
+    QcomRpmhResource r = {};
+    if (millivolt > 3400 || !gController.open(kController, 0x10000)) return -1;
+    if (!resourceOf(name, &r)) return -2;
+    const uint32_t addresses[3] = {r.address + 4, r.address, r.address + 8}, values[3] = {1, millivolt, 7};      // on, voltage, full strength
+    return ask(addresses, values, millivolt ? 3 : 1);
+}
+
+extern "C" int surface_rail_off(const char *name)
+{
+    QcomRpmhResource r = {};
+    if (!gController.open(kController, 0x10000)) return -1;
+    if (!resourceOf(name, &r)) return -2;
+    const uint32_t address = r.address + 4, value = 0;
+    return ask(&address, &value, 1);
+}
+
+extern "C" int surface_level_on(const char *name, unsigned level)
+{
+    QcomRpmhResource r = {};
+    uint32_t index = 0;
+    if (!level || !gController.open(kController, 0x10000)) return -1;
+    if (!resourceOf(name, &r)) return -2;
+    if (qcom_rpmh_level_index(&r, level, &index) || !index) return -6;
+    return ask(&r.address, &index, 1);
 }
 
 extern "C" int surface_aoss_send(const char *text)

@@ -10,6 +10,9 @@
  *                                                runs and this does nothing.
  *     sudo sysctl kern.surface_inner=1           look at the internal disk's partition table once and log where this port may write
  *                                                (SurfaceUfs.cpp, surface_inner.c). It reads only.
+ *     sudo sysctl kern.surface_camera=N          the cameras, by hand, each once (SurfaceCamera.cpp): 1 power and clocks, 2 the chip's own test
+ *                                                picture to memory, 3 the front sensor, 4 the rear one. 3 and 4 do nothing but say so until
+ *                                                the board's wiring is known.
  * Built with the BSD side's flags, as surface_cell_ctl.c is. */
 #include <sys/param.h>
 #include <sys/sysctl.h>
@@ -19,6 +22,7 @@ int surface_touch_fingers = 1;
 int surface_cpu_governor = 1;
 int surface_dp_stage = 0;
 extern int surface_inner_look(void);
+extern int surface_camera_try(int);
 
 static int
 surface_inner SYSCTL_HANDLER_ARGS
@@ -35,7 +39,23 @@ surface_inner SYSCTL_HANDLER_ARGS
 	return surface_inner_look() ? EBUSY : 0;
 }
 
+static int
+surface_camera SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = 0;
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value < 1 || value > 4) {
+		return EINVAL;
+	}
+	return surface_camera_try(value) ? EBUSY : 0;
+}
+
 SYSCTL_INT(_kern, OID_AUTO, surface_touch_fingers, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_touch_fingers, 0, "Touchscreen fingers to macOS as a touch screen (1) or as one pointer (0)");
 SYSCTL_INT(_kern, OID_AUTO, surface_dp, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_dp_stage, 0, "External display: 1 log the ports' reports, 2 ask the display");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_inner, "I", "Look where on the internal disk this port may write (write 1; reads only)");
 SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_cpu_governor, 0, "Processor speed follows the load (1) or stays at its ceiling (0)");
+SYSCTL_PROC(_kern, OID_AUTO, surface_camera, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_camera, "I", "Cameras, once: 1 clocks, 2 the chip's test picture, 3 front sensor, 4 rear sensor");

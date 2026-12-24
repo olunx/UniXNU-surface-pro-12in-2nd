@@ -92,7 +92,7 @@
 | 触摸屏多点触控 | 🧪 | `optim` 分支：最多 8 指，作为内置触摸屏交给 macOS（`kern.surface_touch_fingers=0` 回到单指针）。还没构建和上机 |
 | 睡眠功耗 | ⬜ | 等睡眠能用之后 |
 | 外接显示器 | 🧪 | USB-C DisplayPort。`optim` 分支，四步做了前两步：读 USB‑C 口的插拔报告；插上显示器后通过辅助通道读它的能力和身份。还没有画面（链路训练和第二路画面没写）。还没构建和上机 |
-| 摄像头 | ⬜ | 暂时不是必须 |
+| 摄像头 | 🟡 | `optim` 分支 🧪，还没构建和上机：时钟、解码、写内存、感光元件的总线和两颗彩色感光元件（前 OV02C10、后 OV13B10）都已写好，在模型上跑通。`sudo sysctl kern.surface_camera=2` 不用感光元件，把芯片自己的测试图写进内存。板子的接线要从机器自己的驱动里查，查到之前不给感光元件通电。还没写：给 macOS 用的相机。红外摄像头不做 |
 
 ## 硬件
 
@@ -234,4 +234,4 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 - Mesa（Turnip）：显卡的用户态驱动。
 - [Snapintosh](https://github.com/Snapintosh)：X2 显卡部分的对照参考。
 
-各文件带有自己的许可声明，继承来的软件包保留各自的 `LICENSE` 文件。只在 Linux 驱动里才有的寄存器参数（显卡、USB 3 PHY、扬声器功放）由 `tools/gen-surface-*.py` 从那些文件生成；生成的头文件和直接依据它写的代码（`package/yoga-usb/Surface*Tables.h`、`surface_wsa884x.*`）沿用来源的许可 GPL-2.0-only。本项目是独立项目，与 Apple、Microsoft、Qualcomm 没有任何关联。所有内容按现状提供，不作任何保证。
+各文件带有自己的许可声明，继承来的软件包保留各自的 `LICENSE` 文件。只在 Linux 驱动里才有的寄存器参数（显卡、USB 3 PHY、扬声器功放、DisplayPort、摄像头）由 `tools/gen-surface-*.py` 从那些文件生成；生成的头文件和直接依据它写的代码（`package/yoga-usb/Surface*Tables.h`、`surface_wsa884x.*`、`surface_camera.*`、`SurfaceCamera.cpp`）沿用来源的许可 GPL-2.0-only。本项目是独立项目，与 Apple、Microsoft、Qualcomm 没有任何关联。所有内容按现状提供，不作任何保证。

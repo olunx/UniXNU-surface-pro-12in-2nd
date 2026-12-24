@@ -7,6 +7,10 @@ extern "C" {
 // A supply rail of the power chips on, at full strength, at this voltage; with 0 millivolts a clock output of theirs ("C6A_E0"), which has
 // no voltage. name as in the command database ("L2F_E0"). 0, or the step that failed.
 int surface_rail_on(const char *name, unsigned millivolt);
+// This processor's request for the rail withdrawn; the rail goes off when nobody else asks for it.
+int surface_rail_off(const char *name);
+// A shared supply of the chip ("mxc.lvl") at least at this level (Linux's numbers: 64 low, 256 nominal), or its highest below that.
+int surface_level_on(const char *name, unsigned level);
 // One text message ("{class: gpu, res: acd, val: 1}") to its mailbox. 0, or the step that failed. Threads only.
 int surface_aoss_send(const char *text);
 #ifdef __cplusplus

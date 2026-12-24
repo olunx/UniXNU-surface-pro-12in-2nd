@@ -92,7 +92,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Touchscreen multi-touch | 🧪 | Branch `optim`: up to eight fingers to macOS as a built-in touch screen (`kern.surface_touch_fingers=0` gives the one pointer back). Not built or run |
 | Sleep power | ⬜ | After sleep works at all |
 | External display | 🧪 | USB-C DisplayPort. Branch `optim`, two of four stages: the ports' plug reports are read, and a display that is plugged in is asked for its abilities and identity over the side channel. No picture yet (link training and the second picture are not written). Not built or run |
-| Cameras | ⬜ | Not needed for now |
+| Cameras | 🟡 | Branch `optim` 🧪, not built or run yet: clocks, decoder, writer, the sensor bus and both colour sensors (OV02C10 front, OV13B10 rear) are written and run against a model. `sudo sysctl kern.surface_camera=2` puts the chip's own test picture into memory without a sensor. The sensors stay without power until the board's wiring is read from the machine's own drivers. Not written: the camera for macOS. The infrared camera is left out |
 
 ## Hardware
 
@@ -234,4 +234,4 @@ A built bundle holds the account you made and firmware that may not be passed on
 - Mesa (Turnip): the GPU's user-space driver.
 - [Snapintosh](https://github.com/Snapintosh): read for comparison on the X2 GPU.
 
-Files carry their own licence headers, and inherited packages keep their `LICENSE` files. Register settings that exist only in Linux drivers (the GPU's, the USB 3 PHY's, the speaker amplifiers') are generated from those files by `tools/gen-surface-*.py`; the generated headers and the code written directly from them (`package/yoga-usb/Surface*Tables.h`, `surface_wsa884x.*`) carry the licence of their source, GPL-2.0-only. This project is independent and has no connection to Apple, Microsoft or Qualcomm. Everything is provided as it is, with no warranty.
+Files carry their own licence headers, and inherited packages keep their `LICENSE` files. Register settings that exist only in Linux drivers (the GPU's, the USB 3 PHY's, the speaker amplifiers', DisplayPort's, the cameras') are generated from those files by `tools/gen-surface-*.py`; the generated headers and the code written directly from them (`package/yoga-usb/Surface*Tables.h`, `surface_wsa884x.*`, `surface_camera.*`, `SurfaceCamera.cpp`) carry the licence of their source, GPL-2.0-only. This project is independent and has no connection to Apple, Microsoft or Qualcomm. Everything is provided as it is, with no warranty.
