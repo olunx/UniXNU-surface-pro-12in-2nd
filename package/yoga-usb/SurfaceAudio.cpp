@@ -1184,7 +1184,7 @@ struct Mic {
     uint32_t pinWas[4];
     int rail, gain;
     uint32_t hush;                                          // frames still to be silenced
-    surfaceSound::Quiet quiet;                              // the hiss between words
+    surfaceSound::Denoise *clean;                           // takes the hiss out; made at the first start, kept
 };
 Mic gMic;
 Window gMicBlock, gMicPinWindow;
@@ -1270,7 +1270,8 @@ bool micStart(Sound *s, ArAnswer *a, uint32_t *token)
     const MicSetting &set = kMicSettings[static_cast<uint32_t>(__atomic_load_n(&gMicSetting, __ATOMIC_ACQUIRE)) % kMicSettingCount];
     ++m.starts;
     m.hush = kMicQuietFrames;
-    m.quiet.reset();
+    if (!m.clean && (m.clean = static_cast<Denoise *>(IOMallocZero(sizeof(Denoise)))) != nullptr) m.clean->prepare();
+    if (m.clean) m.clean->reset();
     if (!m.railAsked) { m.railAsked = true; m.rail = surface_rail_on("L1B_E0", 1800); }     // their supply; stays on
     surface_va_words now = {};
     int path = -9;
@@ -1348,7 +1349,7 @@ void micTake(Sound *s, uint32_t *token)
             bzero(soundBuffer(kSlots + first), quiet * kCapChannels * 2);
             m.hush -= quiet;
         }
-        captureStore(s->inRing, SHENG_AUDIO_RING_FRAMES, m.next, soundBuffer(kSlots + first), count, m.peak, !m.hush && __atomic_load_n(&gMicQuiet, __ATOMIC_RELAXED) ? &m.quiet : nullptr);
+        captureStore(s->inRing, SHENG_AUDIO_RING_FRAMES, m.next, soundBuffer(kSlots + first), count, m.peak, !m.hush && __atomic_load_n(&gMicQuiet, __ATOMIC_RELAXED) ? m.clean : nullptr);
         m.next += count;
         if (!count) ++m.empty;
         else { ++m.periods; if (count != kPeriod) ++m.shorts; m.lastPeriod = milliseconds(); }
@@ -1994,7 +1995,7 @@ extern "C" int surface_mic_gain(int gain)
 extern "C" int surface_mic_quiet(int on)
 {
     if (!gSound) return -1;
-    if (on == 0 || on == 1) { __atomic_store_n(&gMicQuiet, on, __ATOMIC_RELAXED); IOLog("Surface audio: microphones: hiss between words %s\n", on ? "lowered" : "left alone"); }
+    if (on == 0 || on == 1) { __atomic_store_n(&gMicQuiet, on, __ATOMIC_RELAXED); IOLog("Surface audio: microphones: hiss %s\n", on ? "taken out" : "left alone"); }
     return __atomic_load_n(&gMicQuiet, __ATOMIC_RELAXED);
 }
 extern "C" int surface_mic_setting(int setting)

@@ -34,11 +34,17 @@ Round 87 adds, on what the owner saw in build e08db67:
    then airportd's stand ('Surface settings sample:'), once in a start.
  - The machine took all the time allowed to go to sleep, as the system's power service waited for somebody who never answered: after
    each of the first three wakes, the lines of 'pmset -g log' about sleep, wake and whoever was slow ('Surface power log:').
- - No app has its picture in the list of apps, though the service that draws them runs. Its pictures are kept in a store, and one
-   filled while the graphics did not work yet may stay without them (a guess, not yet shown here). So the store is thrown away once, as the reference project does for each
-   build of its graphics driver (UniXNU's scripts/build-boot-runtime.py, restart_icon_services and clear_stale_icon_caches; the system
-   makes it anew), before anybody logs in, and a note on the Data volume keeps it to once ('Surface icons:'). What the services that
-   draw them say about failures follows with the rest, and again five minutes later.
+ - No app has its picture in the list of apps, though the service that draws them runs: what the services that draw them say about
+   failures, again five minutes later ('Surface icons:').
+
+Round 88, on what the log of build 35cfc12 says:
+ - The Wi-Fi page and its switch wait for airportd, which waits for the location service, which ends itself again and again. What this
+   job does about that is said at LOCATION below ('Surface location:'). It changes a setting and, if that does not help, leaves
+   the service out; 'sudo launchctl enable system/com.apple.locationd' brings it back.
+ - The pictures were drawn (thousands of jobs for the graphics unit) and yet not found by the programs. So: whether the store and its index are there
+   and whose they are ('Surface icons kept:'), the two services started again when there is no index, where the one that draws stands
+   ('Surface icons sample:'), and their own messages with the words the system hides otherwise (the setting for the two
+   subsystems com.apple.iconservices and com.apple.renderbox only; names of apps can be among them, so the log stays private).
 
 It also removes the launchd agent of round 62 (GIGACAGE_ENABLED), which stays on the Data volume once written. No program of Apple's
 is changed, taken apart or run by hand.
@@ -89,13 +95,42 @@ SOUND = ("; case \"$(/usr/sbin/sysctl -n kern.bootargs)\" in *audio:[89]*|*surfa
          "/usr/bin/grep -E -i 'ShengAudio|plug-?in|driver|fail|error|denied|sandbox|not ' | /usr/bin/grep -v Timestamp | "
          "/usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/tail -n 40; } | " + MASK +
          " | /usr/bin/sed 's/^/Surface sound log: /' > /dev/console ;; esac")
-ICONS_ANEW = (
-    "note=/private/var/db/org.surface.icons-anew-1; if [ ! -e \"$note\" ]; then "
-    "/bin/rm -rf /Library/Caches/com.apple.iconservices.store; "
-    "for folder in /private/var/folders/*/*/C; do case \"$folder\" in /private/var/folders/zz/*) continue ;; esac; [ -L \"$folder\" ] && continue; "
-    "/bin/rm -rf \"$folder/com.apple.iconservices\" \"$folder/com.apple.iconservices.store\"; done; "
-    "/usr/bin/pkill -TERM -x iconservicesd; /usr/bin/pkill -TERM -x iconservicesagent; "
-    "/usr/bin/touch \"$note\"; echo 'Surface icons: the store of app pictures was thrown away once, to be made anew' > /dev/console; fi; ")
+# The store of app pictures: the daemon that keeps it holds on to a store thrown away under it (build 35cfc12: it did not end when asked,
+# and programs found no index until the next start), so it is ended for good, once, when its index is missing.
+STORE = '/Library/Caches/com.apple.iconservices.store'
+PRIVATE = ("for part in com.apple.renderbox com.apple.iconservices; do "
+           "/usr/bin/defaults write /Library/Preferences/Logging/Subsystems/$part DEFAULT-OPTIONS -dict Enable-Private-Data -bool true > /dev/null 2>&1; "
+           "/usr/bin/log config --subsystem $part --mode private_data:on > /dev/null 2>&1; done; ")
+KEPT = ("{ /bin/ls -ldn /Library/Caches " + STORE + " /private/var/folders/*/*/C/com.apple.iconservices* 2>&1; "
+        "echo \"files in the store: $(/usr/bin/find " + STORE + " -type f 2>/dev/null | /usr/bin/wc -l), index: $(/bin/ls " + STORE + " 2>/dev/null | /usr/bin/grep -c index)\"; } | "
+        "/usr/bin/sed -E -e 's#/folders/[^/]+/[^/]+#/folders/<id>#' -e 's/^/Surface icons kept: /' > /dev/console; ")
+AFRESH = ("if [ \"$(/bin/ls " + STORE + " 2>/dev/null | /usr/bin/grep -c index)\" = 0 ]; then /usr/bin/pkill -KILL -x iconservicesd; /usr/bin/pkill -KILL -x iconservicesagent; "
+          "echo 'Surface icons kept: no index: the two services are started again' > /dev/console; fi; ")
+DRAWS = ("/usr/bin/sample iconservicesagent 3 20 -mayDie -file /private/tmp/surface-icons.txt > /dev/null 2>&1; "
+         "/usr/bin/awk '/^Call graph:/{on=1} /^Total number in stack/{on=0} on' /private/tmp/surface-icons.txt 2>/dev/null | /usr/bin/head -n 160 | "
+         "/usr/bin/cut -c1-200 | /usr/bin/sed 's/^/Surface icons sample: /' > /dev/console; /bin/rm -f /private/tmp/surface-icons.txt; ")
+# The location service (build 35cfc12): it ends itself again and again, a second after each start (an exception out of TMSetSourceUnavailable, the
+# system's own time library), and whoever asks it a question waits for its next start: the Wi-Fi page for ten seconds, its switch
+# longer. Its words about why; then its switch the other way round, in case that is the difference; and when it still ends, it is
+# left out, so that questions are refused at once instead of waiting. 'sudo launchctl enable system/com.apple.locationd' brings it back.
+RUNS = "$(/bin/launchctl print system/com.apple.locationd 2>/dev/null | /usr/bin/awk '$1 == \"runs\" {print $3; exit}')"
+SETTING = "/usr/bin/sudo -u _locationd /usr/bin/defaults -currentHost"
+LOCATION = (
+    "say() { echo \"Surface location: $1\" > /dev/console; }; "
+    "/bin/sleep 30; runs=" + RUNS + "; if [ \"${runs:-0}\" -ge 4 ]; then "
+    "say \"started $runs times\"; "
+    "/usr/bin/log show --last 1m --info --style compact --predicate 'process == \"locationd\"' 2>&1 | "
+    "/usr/bin/grep -E -i 'terminating|exception|assert|reason|TMS|time ?source|CoreTime' | /usr/bin/grep -v Timestamp | /usr/bin/head -n 12 | " + MASK +
+    " | /usr/bin/sed 's/^/Surface location: /' > /dev/console; "
+    "/bin/ls -ldn /private/var/db/locationd /private/var/db/timed 2>&1 | /usr/bin/sed 's/^/Surface location: /' > /dev/console; "
+    "was=$(" + SETTING + " read com.apple.locationd LocationServicesEnabled 2>/dev/null); "
+    "case \"$was\" in 0) other=1 ;; *) other=0 ;; esac; "
+    + SETTING + " write com.apple.locationd LocationServicesEnabled -int $other; /bin/launchctl kickstart -k system/com.apple.locationd > /dev/null 2>&1; "
+    "/bin/sleep 5; from=$(/usr/bin/pgrep -x locationd); /bin/sleep 25; to=$(/usr/bin/pgrep -x locationd); "
+    "if [ -n \"$from\" ] && [ \"$from\" = \"$to\" ]; then say \"stays, switched from ${was:-not set} to $other\"; else "
+    "if [ -n \"$was\" ]; then " + SETTING + " write com.apple.locationd LocationServicesEnabled -int \"$was\"; else " + SETTING + " delete com.apple.locationd LocationServicesEnabled; fi; "
+    "/bin/launchctl disable system/com.apple.locationd; /bin/launchctl bootout system/com.apple.locationd > /dev/null 2>&1; "
+    "say \"ends either way: left out from now on\"; fi; fi")
 ICONS = ("{ /bin/ps -axo pid,etime,rss,comm | /usr/bin/grep iconservices | /usr/bin/grep -v grep; "
          "/usr/bin/log show --last 5m --info --style compact --predicate "
          "'process BEGINSWITH \"iconservices\" OR subsystem == \"com.apple.iconservices\"' 2>&1 | "
@@ -119,8 +154,8 @@ WAKES = ("wakes=0; round=0; woke=$(/usr/sbin/sysctl -n kern.waketime); "
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist /Library/LaunchDaemons/org.surface.cell.apply.plist; '
     'case "$(/usr/sbin/sysctl -n kern.bootargs)" in *wifi:*|*surface-wifi=*) ;; *) exit 0 ;; esac; '
-    + ICONS_ANEW + '( ' + PAGE + ' ) & ( ' + WAKES + ' ) & '
-    '/bin/sleep 45; ' + P2P + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + ICONS + '; /bin/sleep 300; ' + ICONS + '; wait')
+    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & '
+    '/bin/sleep 45; ' + P2P + KEPT + AFRESH + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + DRAWS + ICONS + '; ' + KEPT + '/bin/sleep 300; ' + ICONS + '; ' + KEPT + 'wait')
 
 
 def main():

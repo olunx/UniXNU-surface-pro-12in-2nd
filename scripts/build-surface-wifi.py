@@ -15,6 +15,10 @@ out.mkdir(parents=True, exist_ok=True)
 raw = out / 'raw'
 raw.mkdir(exist_ok=True)
 subprocess.run(['bash', str(module / 'tools/fetch-sources.sh')], check=True, stdout=subprocess.DEVNULL)
+# The component keeps a source it did not make and stops there: this script's own copy from the last build (change, below) goes first.
+own = module / 'out/mac80211/mlme.c'
+if own.is_file() and not own.is_symlink() and 'nw_join_plain' in own.read_text():
+    own.unlink()
 subprocess.run(['bash', str(module / 'tools/prepare.sh')], check=True, stdout=subprocess.DEVNULL)
 # Linux's fdea4d44e4b9 ("wifi: ath12k: fix EAPOL TX failure caused by stale tcl_metadata bits", 2026-06-09), not yet in the pinned source: what
 # every data frame's descriptor says of the virtual device it belongs to was added to what an earlier connection had left there,
@@ -36,14 +40,14 @@ def change(name, *pairs):
     """Exact words of a prepared source, once each; done already in a tree prepared once."""
     path = module / 'out' / name
     text = path.read_text()
-    if path.is_symlink():
-        raise SystemExit(f'the Wi-Fi component changed: {name} is a link now')
     for old, new in pairs:
         if new in text:
             continue
         if text.count(old) != 1:
             raise SystemExit(f'the Wi-Fi component changed: look at {name} again')
         text = text.replace(old, new)
+    if path.is_symlink():                                   # a link into the fetched Linux source: a copy takes its place, the source stays as it is
+        path.unlink()
     path.write_text(text)
 
 
@@ -63,6 +67,24 @@ change('ath12k-src/wmi.c',
        ("\tinfo = IEEE80211_SKB_CB(msdu);\n\tmemset(&info->status, 0, sizeof(info->status));\n\n\t/* skip tx rate update from ieee80211_status*/",
         "\t{ extern void nw_try_command_done(const u8 *frame, u32 length, u32 status); nw_try_command_done(msdu->data, msdu->len, status); }\n"
         "\tinfo = IEEE80211_SKB_CB(msdu);\n\tmemset(&info->status, 0, sizeof(info->status));\n\n\t/* skip tx rate update from ieee80211_status*/"))
+# Round 88: the class of every data frame (nw_tx_class), a connection with plain rates only (nw_join_plain), the word to the card that data is
+# allowed left to that file (nw_join_wait), and the card's report of every transmission given to it.
+change('ath12k-src/wifi7/dp_tx.c',
+       ("\tti.tid = ath12k_dp_tx_get_tid(skb);\n", "\tti.tid = ({ extern int nw_tx_class; nw_tx_class ? nw_tx_class - 1 : ath12k_dp_tx_get_tid(skb); });\n"))
+change('mac80211/mlme.c',
+       ("\t/* FIXME: no support for 4-addr MLO yet */\n\tif (sdata->u.mgd.use_4addr && req->link_id >= 0)\n\t\treturn -EOPNOTSUPP;\n\n\tassoc_data = kzalloc(",
+        "\t{ extern int nw_join_plain;\n\t  if (nw_join_plain && !req->ap_mld_addr && req->bss && req->bss->channel->band != NL80211_BAND_6GHZ)\n"
+        "\t\treq->flags |= ASSOC_REQ_DISABLE_HT | ASSOC_REQ_DISABLE_VHT | ASSOC_REQ_DISABLE_HE | ASSOC_REQ_DISABLE_EHT; }\n\n"
+        "\t/* FIXME: no support for 4-addr MLO yet */\n\tif (sdata->u.mgd.use_4addr && req->link_id >= 0)\n\t\treturn -EOPNOTSUPP;\n\n\tassoc_data = kzalloc("))
+change('ath12k-src/mac.c',
+       ("static int ath12k_mac_station_authorize(struct ath12k *ar,\n", "extern int nw_join_wait;\nstatic int ath12k_mac_station_authorize(struct ath12k *ar,\n"),
+       ("\tif (vif->type == NL80211_IFTYPE_STATION && arvif->is_up) {\n\t\tret = ath12k_wmi_set_peer_param(ar, arsta->addr,\n\t\t\t\t\t\tarvif->vdev_id,\n\t\t\t\t\t\tWMI_PEER_AUTHORIZE,",
+        "\tif (vif->type == NL80211_IFTYPE_STATION && arvif->is_up && !nw_join_wait) {\n\t\tret = ath12k_wmi_set_peer_param(ar, arsta->addr,\n\t\t\t\t\t\tarvif->vdev_id,\n\t\t\t\t\t\tWMI_PEER_AUTHORIZE,"),
+       ("\t\tif (ath12k_wmi_supports_6ghz_cc_ext(ar) &&\n\t\t    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {",
+        "\t\tif (ath12k_wmi_supports_6ghz_cc_ext(ar) && !nw_join_wait &&\n\t\t    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {"))
+change('ath12k-src/dp_htt.c',
+       ("\t\t\tif (peer->delayba_flag)\n\t\t\t\tath12k_copy_to_bar(peer, usr_stats);\n\t\t}\n\t}\n",
+        "\t\t\tif (peer->delayba_flag)\n\t\t\t\tath12k_copy_to_bar(peer, usr_stats);\n\t\t}\n\t}\n\t{ extern void nw_try_ppdu(const struct htt_ppdu_stats_info *p); nw_try_ppdu(ppdu_info); }\n"))
 clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
 resource = subprocess.run([clang, '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip() + '/include'
 flags = ['-target', TRIPLE, '-mkernel', '-Os', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing', '-fwrapv',
@@ -147,7 +169,7 @@ keep.update({'_nw_wifi_control_transport_set', '_nw_wifi_control_attach', '_nw_w
 keep.update({'_nw_wifi_awdl_set_events', '_nw_wifi_awdl_configure', '_nw_wifi_awdl_tx',
              '_nw_wifi_awdl_status_get', '_nw_wifi_awdl_set_chanseq', '_nw_wifi_awdl_sleep_quiesce',
              '_nw_wifi_awdl_tx_action', '_nw_wifi_awdl_set_service_tlvs', '_nw_awdl_diag_rxcfg'})
-keep.update({'_nw_wifi_set_platform', '_nw_wifi_tx_follow'})
+keep.update({'_nw_wifi_set_platform', '_nw_wifi_tx_follow', '_nw_wifi_try_setup'})
 objs = [o for _, o, _ in jobs]
 names = set()
 for o in raw_objects:

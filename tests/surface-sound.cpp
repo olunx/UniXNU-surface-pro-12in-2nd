@@ -84,24 +84,28 @@ int main()
         captureStore(ring, 8, 6, both, 4, peak);                             // around the ring's end: the mean of the two channels
         assert(ring[6] == 200 && ring[7] == -300 && ring[0] == 32767 && ring[1] == -16384 && ring[2] == 9 && peak[0] == 32768 && peak[1] == 32767);
     }
-    {   // The hiss between words: lowered to an eighth or so above 3 kHz; what is louder passes unchanged, and so does all of it in the first tenth of a second.
-        static Quiet quiet;
-        quiet.reset();
+    {   // The hiss: taken down by 14 dB or more alone, and beside a tone; the tone itself stays, 512 samples late.
+        static Denoise clean;
+        clean.prepare();
         uint32_t seed = 1;
         int32_t before = 0;
-        uint64_t in = 0, out = 0, changed = 0;
-        for (unsigned i = 0; i < 5 * 48000; ++i) {
+        uint64_t in = 0, out = 0, wrong = 0, heard = 0;
+        static const int32_t wave[8] = {0, 7071, 10000, 7071, 0, -7071, -10000, -7071};                       // 6 kHz, in the middle of a frequency
+        const auto tone = [&](unsigned i) { return i >= 4 * 48000 && (i / 9600) % 2 ? wave[i & 7] : 0; };     // 200 ms on, 200 off
+        for (unsigned i = 0; i < 8 * 48000; ++i) {
             seed = seed * 1664525u + 1013904223u;
-            const int32_t white = static_cast<int32_t>(seed >> 23) - 256, hiss = white - before;      // rises with the frequency, as the machine's does
+            const int32_t white = static_cast<int32_t>(seed >> 22) - 512, hiss = white - before;              // rises with the frequency, as the machine's does
             before = white;
-            const bool loud = i >= 4 * 48000;                                 // then something loud at 6 kHz: a period of eight samples
-            static const int32_t wave[8] = {0, 7071, 10000, 7071, 0, -7071, -10000, -7071};
-            const int32_t v = hiss + (loud ? wave[i & 7] : 0), w = quiet.take(v);
-            if (i < 4800) changed += w != v;
-            if (i >= 2 * 48000 && i < 4 * 48000) { in += static_cast<uint64_t>(v * v); out += static_cast<uint64_t>(w * w); }
-            if (i >= 4 * 48000 + 480) changed += w != v;
+            const int32_t w = clean.take(hiss + tone(i)), was = i >= 512 ? tone(i - 512) : 0;
+            if (i >= 48000 && i < 4 * 48000) { in += static_cast<uint64_t>(hiss * hiss); out += static_cast<uint64_t>(w * w); }
+            if (i >= 4 * 48000 && (i - 512) % 9600 >= 1024 && (i - 512) % 9600 < 9600 - 1024 && was) { heard += static_cast<uint64_t>(was * was); wrong += static_cast<uint64_t>((w - was) * (w - was)); }
+            if (i == 4 * 48000 - 1) clean.reset();                                                            // a new recording: the noise is still known
+            if (i >= 4 * 48000 + 512 && i < 4 * 48000 + 4096) assert(w < 700 && w > -700);
         }
-        assert(out * 16 < in && !changed);
+        assert(out * 25 < in);
+        assert(wrong * 100 < heard);                                                                          // a few hundredths of its strength at most
+        clean.prepare();                                                                                      // full scale does not run over
+        for (unsigned i = 0; i < 48000; ++i) { const int32_t v = i / 40 % 2 ? 32767 : -32768, w = clean.take(v); assert(w <= 32767 && w >= -32768); }
     }
     puts("PASS: sound device: the timeline, what to hand over (in step, held up, too far behind), a period out of the ring, the loudness ceiling");
     return 0;
