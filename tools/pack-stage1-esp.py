@@ -296,6 +296,7 @@ def main():
         'version = 1\n'
         '[boot]\n'
         f'timeout = {int(menu_cfg.get("timeout", 3))}\n'
+        + (f'quiet = {int(menu_cfg["quiet"])}\n' if menu_cfg.get('quiet') else '') +
         'default = "xnu"\n'
         '[kits]\n'
         'autoload = false\n'
@@ -316,7 +317,10 @@ def main():
             'path = "Payloads/kernel.macho"\n'
             'initrd = "Payloads/scratch-data.img"\n'
             f'args = {json.dumps(entry_args)}\n'
-            for identifier, entry_title, entry_args in menu_variants) +
+            for identifier, entry_title, entry_args in menu_variants)
+        # The firmware starts Windows once (patches/loader/Windows.c); nothing of Windows or of its boot option is changed.
+        + (f'[[entry]]\nid = "windows"\ntitle = {json.dumps(str(menu_cfg["windows"]))}\ntype = "action"\naction = "windows"\n'
+           if menu_cfg.get('windows') else '') +
         '[[entry]]\n'
         'id = "reset"\n'
         'title = "Restart"\n'

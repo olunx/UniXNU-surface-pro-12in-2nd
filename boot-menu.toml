@@ -32,6 +32,11 @@
 # cover's controller is told nothing about a sleep), surface-wifi-ref=1 (Qualcomm's reference board data, not the file from the owner's drivers; surface-wifi-board=0 in round 82).
 
 timeout = 8
+# Windows, once: the firmware is asked for it (BootNext) and the machine restarts; the start after that is as always. After the variants,
+# so its key is one more than theirs.
+windows = "5  Windows, this once"
+# quiet = 1000 would start the first entry without showing this menu, unless a key comes within that many milliseconds. For the internal
+# disk, when both systems are on it; not while things are tested by key.
 
 # The drivers under test, in one boot: Wi-Fi's whole driver, a 5G data connection (home network only), Bluetooth given to macOS, the audio
 # processor with its entry in the I/O memory unit. None of them touches another's hardware. Two arguments that only add to the log are

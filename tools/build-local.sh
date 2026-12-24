@@ -354,6 +354,7 @@ if (not report.get('mapping_complete') or report.get('missing') or report.get('s
 PY
 
 say "Build UniXNU.efi and DarwinBoot.efi"
+python3 UniXNU-surface-pro-12in-2nd/tools/patch-loader.py UniXNU
 (cd UniXNU && ./unixnu build package --target RELEASE)
 as_pinned "$UNIXNU_OUT_DIR/tree/drivers/DarwinBoot"
 python3 UniXNU-surface-pro-12in-2nd/tools/patch-darwinboot-el2.py --driver-dir "$UNIXNU_OUT_DIR/tree/drivers/DarwinBoot"

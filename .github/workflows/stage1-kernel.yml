@@ -199,6 +199,7 @@ jobs:
       - name: Build UniXNU.efi and EL2-capable DarwinBoot.efi
         run: |
           set -euo pipefail
+          python3 UniXNU-surface-pro-12in-2nd/tools/patch-loader.py UniXNU
           (
             cd UniXNU
             ./unixnu build package --target RELEASE

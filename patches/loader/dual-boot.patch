@@ -1,0 +1,157 @@
+The loader's quiet start ([boot] quiet) and its "windows" action. SPDX-License-Identifier: BSD-2-Clause-Patent
+
+--- a/package/UniXNUPkg/Library/UniXNULib/Boot.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Boot.c
+@@ -25,6 +25,8 @@
+       UniXNULog ("action: shutdown");
+       gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+       break;
++    case UniXNUActionWindows:
++      return UniXNURestartToWindows ();
+     case UniXNUActionExit:
+       UniXNULog ("action: exit");
+       return EFI_SUCCESS;
+--- a/package/UniXNUPkg/Library/UniXNULib/Config.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Config.c
+@@ -1150,6 +1150,8 @@
+       Entry->Action = UniXNUActionExit;
+     } else if (AsciiStrCmp (Action, "tools") == 0) {
+       Entry->Action = UniXNUActionTools;
++    } else if (AsciiStrCmp (Action, "windows") == 0) {
++      Entry->Action = UniXNUActionWindows;
+     } else {
+       ConfigError (Config, "%a: unknown action '%a'", Origin, Action);
+     }
+@@ -1390,6 +1392,7 @@
+   Config->RotateSeconds   = (UINTN)MAX (0, TomlGetInteger (Boot, "rotate", 0));
+   Config->FallbackTimeout = (UINTN)MAX (1, TomlGetInteger (Boot, "fallback_timeout", 10));
+   Config->ConnectAll      = TomlGetBoolean (Boot, "connect_all", TRUE);
++  Config->QuietMs         = (UINTN)MIN (MAX (0, TomlGetInteger (Boot, "quiet", 0)), 10000);
+ 
+   Ui              = TomlGet (Root, "ui");
+   Config->Title   = UniXNUAsciiToUnicode (TomlGetString (Ui, "title", "UniXNU"));
+--- a/package/UniXNUPkg/Library/UniXNULib/Internal.h
++++ b/package/UniXNUPkg/Library/UniXNULib/Internal.h
+@@ -203,7 +203,8 @@
+   UniXNUActionReset,
+   UniXNUActionShutdown,
+   UniXNUActionExit,
+-  UniXNUActionTools
++  UniXNUActionTools,
++  UniXNUActionWindows
+ } UNIXNU_ACTION;
+ 
+ typedef struct {
+@@ -267,6 +268,7 @@
+   UINTN          RotateSeconds;    ///< Idle highlight rotation step, 0 = off.
+   UINTN          FallbackTimeout;  ///< Used when Timeout < 0 and no input exists.
+   BOOLEAN        ConnectAll;       ///< ConnectController all handles after drivers.
++  UINTN          QuietMs;          ///< Not 0: no menu unless a key comes within this time.
+   //
+   // [ui]
+   //
+@@ -305,6 +307,14 @@
+ } UNIXNU_CONFIG;
+ 
+ /**
++  Ask the firmware to start Windows once, and restart. Returns only when that failed.
++**/
++EFI_STATUS
++UniXNURestartToWindows (
++  VOID
++  );
++
++/**
+   Find a config file on the boot volume or any other volume and parse it;
+   fall back to the built-in configuration. Never fails.
+ **/
+--- a/package/UniXNUPkg/Library/UniXNULib/Main.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Main.c
+@@ -46,6 +46,28 @@
+   }
+ }
+ 
++STATIC
++BOOLEAN
++KeyWithin (
++  IN UINTN  Milliseconds
++  )
++{
++  EFI_INPUT_KEY  Key;
++  UINTN          Waited;
++
++  for (Waited = 0; ; Waited += 10) {
++    if ((gST->ConIn != NULL) && !EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
++      return TRUE;
++    }
++
++    if (Waited >= Milliseconds) {
++      return FALSE;
++    }
++
++    gBS->Stall (10000);
++  }
++}
++
+ EFI_STATUS
+ EFIAPI
+ UniXNURun (
+@@ -106,6 +128,24 @@
+   UniXNUInjectDrivers (ImageHandle, &Config, &Stats);
+   UniXNUInjectAcpi (&Config, &Stats);
+ 
++  //
++  // [boot] quiet: the default entry starts at once and nothing is drawn, unless a key comes in the first moment. A key gives the menu,
++  // and so does a default entry that fails or asks a question.
++  //
++  Countdown = TRUE;
++  if ((Config.QuietMs != 0) && (Config.Error[0] == 0) && (Config.Entries[Config.DefaultIndex].Confirm == NULL)) {
++    if (KeyWithin (Config.QuietMs)) {
++      UniXNULog ("menu: a key, showing the menu");
++    } else {
++      UniXNULog ("menu: quiet, booting default %u", (UINT32)Config.DefaultIndex);
++      Status = UniXNUBootEntry (ImageHandle, &Config, &Config.Entries[Config.DefaultIndex]);
++      UniXNULog ("menu: default returned %r", Status);
++      gBS->SetWatchdogTimer (0, 0, 0, NULL);
++    }
++
++    Countdown = FALSE;
++  }
++
+   UniXNUUiInit (&Config, &Ui);
+ 
+   UnicodeSPrint (
+@@ -118,7 +158,6 @@
+     (UINT32)Stats.AcpiInstalled
+     );
+ 
+-  Countdown = TRUE;
+   for ( ; ;) {
+     Index  = UniXNUMenuRun (&Ui, &Config, Countdown);
+     Entry  = &Config.Entries[Index];
+--- a/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
++++ b/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
+@@ -16,6 +16,7 @@
+ [Sources]
+   Internal.h
+   Boot.c
++  BootOption.h
+   Config.c
+   Font.c
+   FontOcLike.c
+@@ -29,6 +30,7 @@
+   Ui.c
+   UiOcLike.c
+   Volume.c
++  Windows.c
+ 
+ [Packages]
+   MdePkg/MdePkg.dec
+@@ -49,6 +51,7 @@
+ 
+ [Guids]
+   gEfiFileInfoGuid                ## CONSUMES
++  gEfiGlobalVariableGuid          ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
+   gFdtTableGuid                   ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
+   gLinuxEfiInitrdMediaGuid        ## SOMETIMES_PRODUCES
+   gUniXNUBlockSliceGuid        ## SOMETIMES_PRODUCES
