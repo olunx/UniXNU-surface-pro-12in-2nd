@@ -45,6 +45,9 @@ enum {
     INNER_NO_STORE = -9,        /* the store's first block is not ours, or damaged */
     INNER_VERIFY = -10,         /* what was read back is not what was written */
     INNER_SOURCE = -11,         /* the source did not give its blocks */
+    INNER_OTHER_DATA = -14,     /* the Data on the internal disk was begun from another first-install volume than this system's */
+    INNER_THERE = -15,          /* there is a Data already, which an installation would drop */
+    INNER_NO_USB = -16,         /* no USB system disk of this port's to put the logs on */
     INNER_BUSY = -13,           /* the source changes faster than it can be copied */
     INNER_RANGE = -12,          /* a write outside the store was asked of this file: a fault of its caller, nothing was written */
 };
@@ -100,6 +103,33 @@ int inner_install(const struct inner_io *io, const struct inner_place *place, co
 /* The loader's FAT volume, an image, into the loader's partition: its first block last, so that a copy that did not finish is no volume. crc: the
  * image's checksum, compared over what was read back. scratch as above. */
 int inner_loader(const struct inner_io *io, const struct inner_place *place, const struct inner_source *image, uint32_t crc, uint8_t *scratch);
+/* The volume is none any more, until inner_loader has run again: before a new system goes under it. */
+int inner_loader_off(const struct inner_io *io, const struct inner_place *place, uint8_t *scratch);
+
+/* A later version onto a store that is in use: the Data and the logs stay. root: the system images, copied only if the store has others (their first
+ * block, which carries the checksum over all of them, or their number differs) or an earlier update did not finish; wireless and note: into the
+ * logs' region at INNER_WIRELESS_AT and INNER_NOTE_AT, written only where they differ. data_head: the first block of the Data the system runs on now.
+ * Everything that can be refused is refused before the first write: INNER_NO_STORE without a complete Data and logs, INNER_OTHER_DATA,
+ * INNER_SMALL when the images do not fit the room left for them. inner_update_check only looks; *changes: the images will be copied.
+ * The caller takes the loader's volume away before inner_update if the images change, and puts the new one there afterwards. */
+#define INNER_WIRELESS_AT (1024ull << 20)
+#define INNER_NOTE_AT (1020ull << 20)
+int inner_update_check(const struct inner_io *io, const struct inner_place *place, const struct inner_source *root, const uint8_t data_head[INNER_BLOCK],
+                       uint8_t *scratch, struct inner_store *store, int *changes);
+int inner_update(const struct inner_io *io, const struct inner_place *place, const struct inner_source *root, const struct inner_source *wireless, const struct inner_source *note,
+                 const uint8_t data_head[INNER_BLOCK], uint8_t *scratch, void (*progress)(void *ctx, unsigned region, uint64_t done), void *progress_ctx);
+
+/* The logs of a system that runs from the internal disk, taken along on the USB system disk, for make-surface-usb-disk.py --dump-log on the Mac:
+ * INNER_TAKEN_AT bytes behind the start of its partition 4, where nothing else lies, one block that says what follows (written last), the note about
+ * the builds, and the regions of all boots. from: logs, the first block of the logs. to: window, the first block of that place. */
+#define INNER_TAKEN_AT (512ull << 20)
+#define INNER_LOG_BLOCKS (64u * 1027u)                      /* LOG_BOOTS * LOG_BLOCKS in the Mac's tool */
+#define INNER_TAKEN_BLOCKS (2u + INNER_LOG_BLOCKS)
+int inner_take_logs(const struct inner_io *from, uint64_t logs, const struct inner_io *to, uint64_t window, uint64_t now, uint8_t *scratch,
+                    void (*progress)(void *ctx, unsigned region, uint64_t done), void *progress_ctx);
+/* Is this USB disk one of make-surface-usb-disk.py's, by its partition table and what partitions 3 and 4 begin with? *logs: partition 4's first block, of
+ * 4096 bytes. sectors: of 512 bytes. scratch: 5 blocks. INNER_NO_USB if not, whatever the reason. */
+int inner_usb_find(const struct inner_io *io, uint64_t sectors, uint8_t *scratch, uint64_t *logs);
 
 /* "The next start goes to Windows": one block in the logs' region, INNER_ONCE_AT bytes behind its start (on the USB system disk: of partition 4),
  * where nothing else lies (logs below 257 MiB, the build's note at 1020 MiB). The loader reads it and never writes it: a number says which

@@ -192,6 +192,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 #endif
 #if WINDOWS
         addWindows()                                                // windows.swift: the next start goes to Windows, once
+        addLogs()                                                   // windows.swift: from the internal disk only
 #endif
         menu.addItem(NSMenuItem.separator())
         let quit = NSMenuItem(title: "退出", action: #selector(quit(_:)), keyEquivalent: "")

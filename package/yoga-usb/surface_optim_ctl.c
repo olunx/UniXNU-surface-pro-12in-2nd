@@ -11,7 +11,12 @@
  *     sudo sysctl kern.surface_inner=1           look at the internal disk's partition table once and log where this port may write
  *                                                (SurfaceUfs.cpp, surface_inner.c). It reads only.
  *     sudo sysctl kern.surface_inner=2           plan putting this system onto the internal disk: what goes where, does it fit. Reads only.
- *                                                3 is the copy itself, refused (EPERM) while the gate is shut (SurfaceInstall.cpp)
+ *                                                3 installs, 4 updates the system there and keeps its Data, 9 installs over it and drops its Data:
+ *                                                all three refused (EPERM) while the gate is shut (SurfaceInstall.cpp). It reads 1 in a
+ *                                                start from the internal disk, 0 in any other
+ *     sysctl kern.surface_logs_copy=1            the internal disk's logs onto the USB system disk, for the Mac's --dump-log. Without a password:
+ *                                                it writes nothing but that place on this port's own disk. Reads 1 on its way, 2 done,
+ *                                                -1 no such disk plugged in, -2 failed (the log says why)
  *     sysctl kern.surface_inner_percent          how far the copy is; 100 done, -1 not asked for, -2 ended with an error
  *     sysctl kern.surface_windows=1              the next start goes to Windows, once; 0 takes it back. Without a password: it is a note on
  *                                                this port's own disk, and the menu bar tool sets it before it restarts the machine
@@ -28,6 +33,8 @@ int surface_cpu_governor = 1;
 int surface_dp_stage = 0;
 extern int surface_inner_do(int);
 extern int surface_inner_percent(void);
+extern int surface_inner_running(void);
+extern int surface_logs_copy(int);
 extern int surface_windows_next(int);
 extern int surface_camera_try(int);
 
@@ -35,19 +42,18 @@ static int
 surface_inner SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2)
-	int value = 0;
+	int value = surface_inner_running();
 	const int error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error || !req->newptr) {
 		return error;
-	}
-	if (value < 1 || value > 3) {
-		return EINVAL;
 	}
 	switch (surface_inner_do(value)) {
 	case 0:
 		return 0;
 	case 2:
 		return EPERM;
+	case 3:
+		return EINVAL;
 	default:
 		return EBUSY;
 	}
@@ -59,6 +65,21 @@ surface_inner_far SYSCTL_HANDLER_ARGS
 #pragma unused(arg1, arg2)
 	int value = surface_inner_percent();
 	return sysctl_handle_int(oidp, &value, 0, req);
+}
+
+static int
+surface_logs SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_logs_copy(0);
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value != 1) {
+		return EINVAL;
+	}
+	return surface_logs_copy(1) ? EBUSY : 0;
 }
 
 static int
@@ -98,7 +119,8 @@ surface_camera SYSCTL_HANDLER_ARGS
 
 SYSCTL_INT(_kern, OID_AUTO, surface_touch_fingers, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_touch_fingers, 0, "Touchscreen fingers to macOS as a touch screen (1) or as one pointer (0)");
 SYSCTL_INT(_kern, OID_AUTO, surface_dp, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_dp_stage, 0, "External display: 1 log the ports' reports, 2 ask the display");
-SYSCTL_PROC(_kern, OID_AUTO, surface_inner, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_inner, "I", "The internal disk: 1 look, 2 plan (both read only), 3 copy this system onto it (shut)");
+SYSCTL_PROC(_kern, OID_AUTO, surface_inner, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_inner, "I", "The internal disk: 1 look, 2 plan (both read only), 3 install, 4 update, 9 install anew (shut)");
+SYSCTL_PROC(_kern, OID_AUTO, surface_logs_copy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_logs, "I", "The internal disk's logs onto the USB system disk (1)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner_percent, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_inner_far, "I", "The copy onto the internal disk, percent");
 SYSCTL_PROC(_kern, OID_AUTO, surface_windows, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_windows, "I", "The next start goes to Windows, once (1)");
 SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_cpu_governor, 0, "Processor speed follows the load (1) or stays at its ceiling (0)");

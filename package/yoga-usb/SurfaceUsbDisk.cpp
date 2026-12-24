@@ -12,6 +12,7 @@
 #include <pexpert/pexpert.h>
 #include <string.h>
 #include "usb_storage.h"
+#include "SurfaceInner.h"
 #pragma clang diagnostic ignored "-Wformat-security"
 // The words of the log lines stay out of the kernel's constant text, which is short of room (SurfaceAudio.cpp tells why).
 #define IOLog(words, ...) do { if (0) (IOLog)(words, ##__VA_ARGS__); static char surface_words_[] __attribute__((section("__DATA,__data"))) = words; (IOLog)(surface_words_, ##__VA_ARGS__); } while (0)
@@ -242,6 +243,64 @@ IOReturn SurfaceUsbDisk::doEjectMedia()
     return result;
 }
 
+// The logs of a system on the internal disk go to the USB system disk without the file systems (SurfaceInstall.cpp): the same list, one
+// request at a time, each waited for.
+static_assert(kSurfaceSticks == kDisks, "a place for each disk");
+void *surface_stick_hold(unsigned place, uint64_t *blocks, uint32_t *blockSize)
+{
+    if (!gPiece || place >= kDisks) return nullptr;
+    IOLockLock(gLock);
+    SurfaceUsbDisk *disk = gDisk[place];
+    if (disk && (!disk->storage || disk->ejected || disk->storage->protected_)) disk = nullptr;
+    if (disk) {
+        *blocks = disk->storage->blocks;
+        *blockSize = disk->storage->block;
+        disk->retain();
+    }
+    IOLockUnlock(gLock);
+    return disk;
+}
+bool surface_stick_move(void *stick, uint64_t block, uint32_t count, uint8_t *bytes, bool reading)
+{
+    struct Wait { volatile IOReturn result; uint64_t moved; } wait = {kIOReturnBusy, 0};
+    SurfaceUsbDisk *disk = static_cast<SurfaceUsbDisk *>(stick);
+    UInt64 size = 0;
+    disk->reportBlockSize(&size);
+    const uint64_t length = count * size;
+    if (!length || length > USB_STORAGE_BYTES) return false;
+    IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddress(bytes, length, reading ? kIODirectionIn : kIODirectionOut);
+    if (!memory) return false;
+    IOStorageCompletion done = {};
+    done.target = &wait;
+    done.action = [](void *target, void *, IOReturn result, UInt64 moved) {
+        Wait *w = static_cast<Wait *>(target);
+        IOLockLock(gLock);
+        w->moved = moved;
+        w->result = result;
+        IOLockWakeup(gLock, w, false);
+        IOLockUnlock(gLock);
+    };
+    bool ok = memory->prepare() == kIOReturnSuccess;
+    if (ok) {
+        ok = disk->doAsyncReadWrite(memory, block, count, nullptr, &done) == kIOReturnSuccess;
+        if (ok) {
+            IOLockLock(gLock);
+            while (wait.result == kIOReturnBusy) IOLockSleep(gLock, &wait, THREAD_UNINT);
+            IOLockUnlock(gLock);
+            ok = wait.result == kIOReturnSuccess && wait.moved == length;
+        }
+        memory->complete();
+    }
+    memory->release();
+    return ok;
+}
+bool surface_stick_sync(void *stick)
+{
+    SurfaceUsbDisk *disk = static_cast<SurfaceUsbDisk *>(stick);
+    return !disk->ejected && disk->doSynchronize(0, 0, 0) == kIOReturnSuccess;
+}
+void surface_stick_drop(void *stick) { static_cast<SurfaceUsbDisk *>(stick)->release(); }
+
 extern "C" void *usb_storage_attach(usb_storage *s, uint32_t vendor, uint32_t product)
 {
     if (!prepare()) {
@@ -277,9 +336,9 @@ extern "C" void usb_storage_detach(void *client)
           static_cast<unsigned long long>(disk->storage->moved[1] >> 10), disk->storage->refused);
     IOLockLock(gLock);
     disk->storage = nullptr;
+    for (SurfaceUsbDisk *&d : gDisk) if (d == disk) d = nullptr;
     IOLockWakeup(gLock, &gFree, false);                     // threads waiting in take() for this disk give up
     IOLockUnlock(gLock);
-    for (SurfaceUsbDisk *&d : gDisk) if (d == disk) d = nullptr;
     disk->terminate();                                      // does not wait; what is still in the list ends with an error
     disk->release();
 }

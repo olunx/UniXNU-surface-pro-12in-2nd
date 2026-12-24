@@ -895,6 +895,54 @@ bool surfaceDataTake(uint64_t *block, uint32_t *count, uint32_t most)
     return found;
 }
 
+// The internal disk's logs, taken along on the USB system disk (surface_inner.h, inner_take_logs).
+bool surfaceLogsPlace(uint64_t *first, bool *inner)
+{
+    unsigned count = 0;
+    uint8_t identity[4];
+    if (!storageReady || !yogaUsbLogsArgument(first, &count, identity) || !*first || *first % kSectorsPerBlock) return false;
+    *first /= kSectorsPerBlock;
+    *inner = disk.inner != nullptr;
+    return true;
+}
+bool surfaceTakenWrite(uint64_t block, uint32_t count, const uint8_t *in)
+{
+    uint64_t first = 0;
+    bool inner = false;
+    if (!surfaceLogsPlace(&first, &inner) || inner || !count || block >= INNER_TAKEN_BLOCKS || count > INNER_TAKEN_BLOCKS - block) return false;
+    block += first + INNER_TAKEN_AT / 4096;
+    if (block + count > disk.sectors / kSectorsPerBlock) return false;
+    while (count) {
+        const uint32_t n = count > YOGA_USB_READ_BYTES / 4096 ? YOGA_USB_READ_BYTES / 4096 : count;
+        IOLockLock(ioLock);
+        bool ok = claimNormalBus();
+        if (ok) {
+            memcpy(disk.buffer, in, n * 4096ULL);
+            ok = !disk.write(static_cast<uint32_t>(block * kSectorsPerBlock), n * kSectorsPerBlock);
+            if (!ok) disk.clear();
+            releaseBus();
+        }
+        IOLockUnlock(ioLock);
+        if (!ok) return false;
+        block += n;
+        in += n * 4096ULL;
+        count -= n;
+    }
+    return true;
+}
+bool surfaceTakenSync()
+{
+    if (!storageReady || disk.inner) return false;
+    IOLockLock(ioLock);
+    bool ok = claimNormalBus();
+    if (ok) {
+        ok = !disk.sync();
+        releaseBus();
+    }
+    IOLockUnlock(ioLock);
+    return ok;
+}
+
 // "The next start goes to Windows" (surface_inner.h, inner_once_pack), written, on the disk, and read back.
 bool surfaceOnceWrite(const uint8_t *block)
 {

@@ -90,6 +90,7 @@ NOTE_OFFSET = 1020 * MIB            # one block: what the bundle says about its 
 FW_OFFSET = 1024 * MIB              # of the wireless firmware image in partition 4, behind the logs
 FW_LIMIT = 64 * MIB
 IMAGE_OFFSET = 2048 * MIB            # of the internal disk's loader volume in partition 4, one block in front of it (surface_inner.h, INNER_IMAGE_AT)
+TAKEN_OFFSET = 512 * MIB             # of the internal disk's logs in partition 4, put there on the Surface (surface_inner.h, INNER_TAKEN_AT)
 LOG_BOOTS = 64                      # log regions at the start of partition 4, package/yoga-usb/SurfaceLogArchive.h
 JOURNAL_SECTORS = 4 * 1024 * MIB // SECTOR
 DATA_SECTORS = 256 * 1024 * MIB // SECTOR        # at most; a smaller disk gives what it has
@@ -432,6 +433,7 @@ def prepare_logs(fd, parts, clear):
         return first[8:24].hex(), sum(newest_snapshot(fd, base) != 0 for base in regions)
     identity = write_log(fd, single)
     header = read_at(fd, single, 4096)
+    write_at(fd, parts[4][0] * SECTOR + TAKEN_OFFSET, bytes(4096))         # logs taken along from the internal disk go with the others
     for base in regions:
         for block in LOG_SNAPSHOTS:
             write_at(fd, base + block * 4096, bytes(4096))
@@ -493,27 +495,52 @@ def read_boots(fd, parts):
     return [(number, read_at(fd, base, LOG_BLOCKS * 4096)) for number, base in sorted(found)]
 
 
-def pack_boots(boots, target, note=b''):
-    """One text file a boot, and a list of them. Returns the lines of the list."""
+def read_taken(fd, parts):
+    """The logs of a system on the Surface's internal disk, taken along on this one (inner_take_logs). (when, note, [(snapshot number, raw region)]
+    oldest first), or None if there are none."""
+    base = parts[4][0] * SECTOR + TAKEN_OFFSET
+    head = read_at(fd, base, 4096)
+    magic, version, blocks, crc, when, own = struct.unpack_from('<8sIII4xQI', head, 0)
+    if magic != b'SURFLOGX' or version != 1 or own != binascii.crc32(head[:32]) or blocks != 1 + LOG_BOOTS * LOG_BLOCKS:
+        return None
+    data = b''.join(read_at(fd, base + 4096 + at, min(CHUNK, blocks * 4096 - at)) for at in range(0, blocks * 4096, CHUNK))
+    if binascii.crc32(data) != crc:
+        raise Refused('The logs of the internal disk on this disk are damaged. Copy them again on the Surface (sysctl kern.surface_logs_copy=1).')
+    note = data[8:4096].rstrip(b'\0') if data[:8] == b'SURFNOTE' else b''
+    boots = []
+    for index in range(LOG_BOOTS):
+        raw = data[4096 * (1 + index * LOG_BLOCKS):4096 * (1 + (index + 1) * LOG_BLOCKS)]
+        best = 0
+        for block in LOG_SNAPSHOTS:
+            magic, sequence, _, size = struct.unpack_from('<8sQQI', raw, block * 4096)
+            if magic == b'YOGASNP1' and 0 < size <= 2 * MIB and sequence < 1 << 48:
+                best = max(best, sequence)
+        if best and raw[:8] == b'YOGALOG1':
+            boots.append((best, raw))
+    return when, note, sorted(boots)
+
+
+def pack_boots(boots, target, note=b'', folder=''):
+    """One text file a boot, and a list of them. folder: added to an archive that is there, under this name. Returns the lines of the list."""
     read_log = runpy.run_path(str(Path(__file__).resolve().parent / 'read-yoga-boot-log.py'))['read_log']
     lines = []
-    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(target, 'a' if folder else 'w', zipfile.ZIP_DEFLATED) as archive:
         for index, (_, raw) in enumerate(boots, 1):
             try:
                 _, panic, text = read_log(raw)
             except ValueError:
-                archive.writestr(f'{index:02d}-damaged.bin', raw)
+                archive.writestr(f'{folder}{index:02d}-damaged.bin', raw)
                 lines.append(f'{index:2d}  damaged, raw copy kept')
                 continue
             entry = re.search(rb'Surface boot: entry=([A-Za-z0-9_]+)', text)
             entry = entry.group(1).decode() if entry else 'unknown'
             times = re.findall(rb'^\[(\d+)us\]', text, re.M)
             seconds = int(times[-1]) // 1000000 if times else 0
-            archive.writestr(f'{index:02d}-{entry}{"-panic" if panic else ""}.txt', text)
+            archive.writestr(f'{folder}{index:02d}-{entry}{"-panic" if panic else ""}.txt', text)
             lines.append(f'{index:2d}  {entry:10s} {seconds:5d} s{"  panic" if panic else ""}')
-        archive.writestr('boots.txt', '\n'.join(lines) + '\n')
+        archive.writestr(f'{folder}boots.txt', '\n'.join(lines) + '\n')
         if note:
-            archive.writestr('builds.txt', note)
+            archive.writestr(f'{folder}builds.txt', note)
     return lines
 
 
@@ -960,14 +987,24 @@ def main():
                     raise Refused(f'{name} does not carry the layout of this tool.')
                 if 4 not in parts or parts[4][1] != JOURNAL_SECTORS:
                     raise Refused(f'{name} does not carry the layout of this tool.')
-                boots, note = read_boots(fd, parts), read_note(fd, parts)
+                boots, note, taken = read_boots(fd, parts), read_note(fd, parts), read_taken(fd, parts)
             finally:
                 os.close(fd)
-            if not boots:
+            if taken:
+                # An installation carries this disk's logs over to the internal one; what is here already is not given twice.
+                here = {raw for _, raw in boots}
+                taken = taken[0], taken[1], [boot for boot in taken[2] if boot[1] not in here]
+            if not boots and not (taken and taken[2]):
                 raise Refused('No boot has written a log on this disk since it was prepared.')
             if args.dump_log.suffix == '.zip':
                 for item in pack_boots(boots, args.dump_log, note):
                     say(item)
+                if taken and taken[2]:
+                    say(f'From the internal disk, copied on the Surface {time.strftime("%Y-%m-%d %H:%M", time.localtime(taken[0]))} (in the folder "internal"):')
+                    for item in pack_boots(taken[2], args.dump_log, taken[1], 'internal/'):
+                        say(item)
+            elif not boots:
+                raise Refused('Only logs of the internal disk are here: export them into a .zip.')
             else:
                 args.dump_log.write_bytes(boots[-1][1])
             if os.environ.get('SUDO_UID', '').isdigit() and os.environ.get('SUDO_GID', '').isdigit():
@@ -1010,6 +1047,8 @@ def main():
                     log_id, kept = prepare_logs(fd, starts, args.clear_logs)
                     write_firmware(fd, starts, bundle, manifest)
                     write_note(fd, starts, manifest)
+                    # An older version's volume must not stay beside this one's kernel: an update on the Surface would take it for this one.
+                    write_at(fd, starts[4][0] * SECTOR + IMAGE_OFFSET, bytes(4096))
                     if args.for_internal:
                         say('Laying down the loader volume for the internal disk')
                         volume = Path(scratch) / 'internal.img'

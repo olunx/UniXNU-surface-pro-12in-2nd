@@ -53,7 +53,7 @@ opened, shut = body[body.index('#if SURFACE_INNER_WRITES'):].split('#else')
 assert 'ufs_allow(' in opened and 'ufs_allow' not in shut and 'return false;' in shut and 'ufs_allow' not in body[:body.index('#if SURFACE_INNER_WRITES')]
 assert 'place->' in body and 'PE_parse' not in gate, 'the places come from the partition table alone'
 install = (package / 'SurfaceInstall.cpp').read_text()
-assert 'if (what == 3 && !SURFACE_INNER_WRITES)' in install
+assert 'const bool writes = what == kInstall || what == kUpdate || what == kAnew;' in install and 'if (writes && !SURFACE_INNER_WRITES)' in install
 
 driver = re.sub(r'/\*.*?\*/', '', (package / 'surface_ufs.c').read_text(), flags=re.S)
 # One place decides that data goes to the drive, and one function reaches it with that.

@@ -34,3 +34,17 @@ void surfaceDataMark(uint64_t block);
 uint64_t surfaceDataTouchedCount();
 bool surfaceDataTake(uint64_t *block, uint32_t *count, uint32_t most);
 bool surfaceOnceWrite(const uint8_t *block);
+// Where the logs of the disk this system runs from begin; inner: that is the internal disk.
+bool surfaceLogsPlace(uint64_t *first, bool *inner);
+// The place on the USB system disk this system runs from where the internal disk's logs are taken along (INNER_TAKEN_AT): from its start, never past
+// its end, and in a start from the internal disk not at all.
+bool surfaceTakenWrite(uint64_t block, uint32_t count, const uint8_t *in);
+bool surfaceTakenSync();
+
+// SurfaceUsbDisk.cpp: a stick or disk in the other USB-C port, for this port's own use beside the system's. hold: null when there is none in that
+// place; the disk may be pulled out at any time, move then says false. count * block size: at most USB_STORAGE_BYTES.
+constexpr unsigned kSurfaceSticks = 4;
+void *surface_stick_hold(unsigned place, uint64_t *blocks, uint32_t *blockSize);
+bool surface_stick_move(void *stick, uint64_t block, uint32_t count, uint8_t *bytes, bool reading);
+bool surface_stick_sync(void *stick);
+void surface_stick_drop(void *stick);

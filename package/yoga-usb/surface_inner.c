@@ -361,3 +361,185 @@ int inner_image(const uint8_t block[INNER_BLOCK], uint32_t *blocks, uint32_t *cr
     *crc = get32(block + 16);
     return *blocks && *blocks <= (uint32_t)((INNER_IMAGE_AT >> 12) - 1) ? INNER_OK : INNER_NO_STORE;       /* partition 4 is 4 GiB */
 }
+
+static void clear(uint8_t *at, uint32_t bytes) { while (bytes--) *at++ = 0; }
+
+int inner_loader_off(const struct inner_io *io, const struct inner_place *place, uint8_t *scratch)
+{
+    const struct span at = {place->loader_first, place->loader_blocks};
+    int r;
+    clear(scratch, INNER_BLOCK);
+    r = put(io, at, 0, 1, scratch);
+    if (r) return r;
+    return io->flush(io->ctx) ? INNER_IO : INNER_OK;
+}
+
+int inner_update_check(const struct inner_io *io, const struct inner_place *place, const struct inner_source *root, const uint8_t data_head[INNER_BLOCK],
+                       uint8_t *scratch, struct inner_store *store, int *changes)
+{
+    static const uint8_t used[8] = {'S', 'H', 'N', 'G', 'D', 'A', 'T', 'A'}, fresh[8] = {'S', 'U', 'R', 'F', 'N', 'E', 'W', '1'};
+    const struct inner_region *part = store->region;
+    uint8_t *other = scratch + INNER_BLOCK;
+    int r = inner_open(io, place, scratch, store);
+    if (r) return r;
+    if (part[INNER_DATA].state != INNER_COMPLETE || part[INNER_LOGS].state != INNER_COMPLETE || part[INNER_SYSTEM].state == INNER_EMPTY ||
+        part[INNER_LOGS].blocks < (INNER_WIRELESS_AT + (64u << 20)) / INNER_BLOCK) return INNER_NO_STORE;
+    /* The store's header: how many pages, and the 32 bytes that name the first-install volume its pages belong to (PersistOverlay.h). Another one
+     * under these pages would be a damaged volume. */
+    if (io->read(io->ctx, place->store_first + part[INNER_DATA].first, 1, scratch)) return INNER_IO;
+    if (!same(scratch, fresh, 8) && (!same(scratch, used, 8) || !same(data_head, used, 8) || !same(scratch + 16, data_head + 16, 40))) return INNER_OTHER_DATA;
+    if (!root->blocks || root->blocks > part[INNER_SYSTEM].blocks) return INNER_SMALL;
+    if (root->read(root->ctx, 0, 1, other)) return INNER_SOURCE;
+    if (io->read(io->ctx, place->store_first + part[INNER_SYSTEM].first, 1, scratch)) return INNER_IO;
+    *changes = part[INNER_SYSTEM].state != INNER_COMPLETE || part[INNER_SYSTEM].used != root->blocks || !same(scratch, other, INNER_BLOCK);
+    return INNER_OK;
+}
+
+/* A piece of the logs' region that others read by its first block: nothing is written if it is the same already; otherwise it has no first block until all
+ * the rest is there. */
+static int renew(const struct inner_io *io, struct span at, uint64_t to, const struct inner_source *source, uint8_t *scratch)
+{
+    uint8_t *back = scratch + INNER_PIECE * INNER_BLOCK;
+    uint64_t block;
+    int r, differs = 0;
+    for (block = 0; block < source->blocks && !differs;) {
+        const uint64_t left = source->blocks - block;
+        const uint32_t count = left < INNER_PIECE ? (uint32_t)left : INNER_PIECE;
+        if (source->read(source->ctx, block, count, scratch)) return INNER_SOURCE;
+        if (io->read(io->ctx, at.first + to + block, count, back)) return INNER_IO;
+        differs = !same(scratch, back, count * INNER_BLOCK);
+        block += count;
+    }
+    if (!differs) return INNER_OK;
+    if (source->blocks > 1) {
+        clear(scratch, INNER_BLOCK);
+        r = put(io, at, to, 1, scratch);
+        if (r) return r;
+        if (io->flush(io->ctx)) return INNER_IO;
+    }
+    for (block = 1; block < source->blocks;) {
+        const uint64_t left = source->blocks - block;
+        const uint32_t count = left < INNER_PIECE ? (uint32_t)left : INNER_PIECE;
+        r = carry(io, at, to, source, block, count, scratch);
+        if (r) return r;
+        block += count;
+    }
+    if (io->flush(io->ctx)) return INNER_IO;
+    r = carry(io, at, to, source, 0, 1, scratch);
+    if (r) return r;
+    return io->flush(io->ctx) ? INNER_IO : INNER_OK;
+}
+
+int inner_update(const struct inner_io *io, const struct inner_place *place, const struct inner_source *root, const struct inner_source *wireless, const struct inner_source *note,
+                 const uint8_t data_head[INNER_BLOCK], uint8_t *scratch, void (*progress)(void *ctx, unsigned region, uint64_t done), void *progress_ctx)
+{
+    struct inner_store store;
+    const struct span at = store_of(place);
+    uint8_t *head = scratch + INNER_PIECE * INNER_BLOCK;
+    int changes = 0, r = inner_update_check(io, place, root, data_head, scratch, &store, &changes);
+    if (r) return r;
+    if (wireless->blocks > (64u << 20) / INNER_BLOCK || note->blocks > 1) return INNER_SMALL;
+    if (changes) {
+        struct inner_region *system = &store.region[INNER_SYSTEM];
+        uint64_t block;
+        system->state = INNER_WRITING;
+        r = mark(io, place, &store, head);
+        if (r) return r;
+        for (block = 0; block < root->blocks;) {
+            const uint64_t left = root->blocks - block;
+            const uint32_t count = left < INNER_PIECE ? (uint32_t)left : INNER_PIECE;
+            r = carry(io, at, system->first, root, block, count, scratch);
+            if (r) return r;
+            block += count;
+            if (progress) progress(progress_ctx, INNER_SYSTEM, block);
+        }
+        if (io->flush(io->ctx)) return INNER_IO;
+        system->used = root->blocks;
+        system->state = INNER_COMPLETE;
+        r = mark(io, place, &store, head);
+        if (r) return r;
+    }
+    r = renew(io, at, store.region[INNER_LOGS].first + INNER_WIRELESS_AT / INNER_BLOCK, wireless, scratch);
+    return r ? r : renew(io, at, store.region[INNER_LOGS].first + INNER_NOTE_AT / INNER_BLOCK, note, scratch);
+}
+
+struct logs_source { const struct inner_io *io; uint64_t logs; };
+static int logs_read(void *ctx, uint64_t block, uint32_t count, uint8_t *out)       /* block 1: the note, from 2 on the regions */
+{
+    const struct logs_source *s = ctx;
+    if (block == 1) {
+        if (s->io->read(s->io->ctx, s->logs + INNER_NOTE_AT / INNER_BLOCK, 1, out)) return 1;
+        return count > 1 ? s->io->read(s->io->ctx, s->logs, count - 1, out + INNER_BLOCK) : 0;
+    }
+    return s->io->read(s->io->ctx, s->logs + block - 2, count, out);
+}
+
+int inner_take_logs(const struct inner_io *from, uint64_t logs, const struct inner_io *to, uint64_t window, uint64_t now, uint8_t *scratch,
+                    void (*progress)(void *ctx, unsigned region, uint64_t done), void *progress_ctx)
+{
+    static const uint8_t mark_[8] = {'S', 'U', 'R', 'F', 'L', 'O', 'G', 'X'};
+    struct logs_source where;
+    struct inner_source source = {0};
+    const struct span at = {window, INNER_TAKEN_BLOCKS};
+    uint8_t *back = scratch + INNER_PIECE * INNER_BLOCK;
+    uint32_t crc = 0, i;
+    uint64_t block;
+    int r;
+    where.io = from;
+    where.logs = logs;
+    source.ctx = &where;
+    source.blocks = INNER_TAKEN_BLOCKS;
+    source.read = logs_read;
+    clear(scratch, INNER_BLOCK);
+    r = put(to, at, 0, 1, scratch);
+    if (r) return r;
+    if (to->flush(to->ctx)) return INNER_IO;
+    for (block = 1; block < INNER_TAKEN_BLOCKS;) {
+        const uint64_t left = INNER_TAKEN_BLOCKS - block;
+        const uint32_t count = left < INNER_PIECE ? (uint32_t)left : INNER_PIECE;
+        r = carry(to, at, 0, &source, block, count, scratch);
+        if (r) return r;
+        crc = inner_crc32(scratch, count * INNER_BLOCK, crc);
+        block += count;
+        if (progress) progress(progress_ctx, INNER_LOGS, block);
+    }
+    if (to->flush(to->ctx)) return INNER_IO;
+    clear(scratch, INNER_BLOCK);
+    for (i = 0; i < 8; ++i) scratch[i] = mark_[i];
+    put32(scratch + 8, 1);
+    put32(scratch + 12, INNER_TAKEN_BLOCKS - 1);
+    put32(scratch + 16, crc);
+    put64(scratch + 24, now);
+    put32(scratch + 32, inner_crc32(scratch, 32, 0));
+    r = put(to, at, 0, 1, scratch);
+    if (r) return r;
+    if (to->flush(to->ctx) || to->read(to->ctx, window, 1, back)) return INNER_IO;
+    return same(scratch, back, INNER_BLOCK) ? INNER_OK : INNER_VERIFY;
+}
+
+int inner_usb_find(const struct inner_io *io, uint64_t sectors, uint8_t *scratch, uint64_t *logs)
+{
+    /* 8DA63339-0007-60C0-C436-083AC8230908, TYPE_RAW in the tool */
+    static const uint8_t table_[8] = {'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T'}, log_[8] = {'Y', 'O', 'G', 'A', 'L', 'O', 'G', '1'},
+        raw[16] = {0x39, 0x33, 0xa6, 0x8d, 0x07, 0x00, 0xc0, 0x60, 0xc4, 0x36, 0x08, 0x3a, 0xc8, 0x23, 0x09, 0x08};
+    static const uint64_t size[2] = {(8u << 20) / 512, (4ull << 30) / 512};         /* partitions 3 and 4 */
+    uint8_t head[92];
+    uint64_t first[2];
+    uint32_t i, crc;
+    unsigned n;
+    if (io->read(io->ctx, 0, 5, scratch)) return INNER_NO_USB;
+    for (i = 0; i < 92; ++i) head[i] = i >= 16 && i < 20 ? 0 : scratch[512 + i];
+    crc = get32(scratch + 512 + 16);
+    if (!same(head, table_, 8) || get32(head + 12) != 92 || inner_crc32(head, 92, 0) != crc || get64(head + 24) != 1 || get64(head + 72) != 2 ||
+        get32(head + 80) != 128 || get32(head + 84) != 128 || inner_crc32(scratch + 1024, 16384, 0) != get32(head + 88)) return INNER_NO_USB;
+    for (n = 0; n < 2; ++n) {
+        const uint8_t *entry = scratch + 1024 + (2 + n) * 128;
+        const uint64_t last = get64(entry + 40);
+        first[n] = get64(entry + 32);
+        if (!same(entry, raw, 16) || !first[n] || first[n] % 8 || last < first[n] || last - first[n] + 1 != size[n] || last >= sectors) return INNER_NO_USB;
+    }
+    if (io->read(io->ctx, first[0] / 8, 1, scratch) || io->read(io->ctx, first[1] / 8, 1, scratch + INNER_BLOCK) || !same(scratch, log_, 8) ||
+        !same(scratch, scratch + INNER_BLOCK, INNER_BLOCK)) return INNER_NO_USB;
+    *logs = first[1] / 8;
+    return INNER_OK;
+}
