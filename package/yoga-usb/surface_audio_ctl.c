@@ -6,6 +6,7 @@
  *     sudo sysctl kern.surface_tone=10         the test tone once more, four seconds, at 1 to 30 percent of full scale (10 at the start)
  *     sysctl kern.surface_mic                  the microphones: 0 never, 1 while somebody records (the start), 2 whenever sound plays
  *     sudo sysctl kern.surface_mic_gain=30     their gain in dB, 0 to 40 (24 at the start), at once
+ *     sudo sysctl kern.surface_sound_check=1   the start of sound step by step with the microphones listening; the result is in the log
  * All read -1, and a change is refused (ENXIO), in a boot without the sound device (surface-audio below 8, or its tone did not play).
  * Built with the BSD side's flags, as surface_cell_ctl.c is. */
 #include <sys/param.h>
@@ -16,6 +17,7 @@
 extern int surface_sound_ceiling(int percent);
 extern int surface_tone_ask(int percent);
 extern int surface_mic_mode(int mode);
+extern int surface_sound_check(void);
 extern int surface_mic_gain(int gain);
 
 static int
@@ -46,6 +48,21 @@ surface_tone SYSCTL_HANDLER_ARGS
 		return EINVAL;
 	}
 	return surface_tone_ask(value) ? ENXIO : 0;
+}
+
+static int
+surface_check SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_sound_ceiling(-1) < 0 ? -1 : 0;
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value != 1) {
+		return EINVAL;
+	}
+	return surface_sound_check() ? ENXIO : 0;
 }
 
 static int
@@ -82,3 +99,4 @@ SYSCTL_PROC(_kern, OID_AUTO, surface_sound_max, CTLTYPE_INT | CTLFLAG_RW | CTLFL
 SYSCTL_PROC(_kern, OID_AUTO, surface_tone, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_tone, "I", "Play the test tone, 1 to 30 percent of full scale");
 SYSCTL_PROC(_kern, OID_AUTO, surface_mic, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_mic, "I", "Microphones: 0 never, 1 while somebody records, 2 whenever sound plays");
 SYSCTL_PROC(_kern, OID_AUTO, surface_mic_gain, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_mic_level, "I", "Microphone gain, dB, 0 to 40");
+SYSCTL_PROC(_kern, OID_AUTO, surface_sound_check, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_check, "I", "Run the start of sound with the microphones listening (write 1)");

@@ -183,7 +183,12 @@ def main():
     audio = audio_firmware(args.local)
     if not audio:
         print('audio processor: no firmware found (--local): the entry for it will only look')
-    own = surface_board_data(args.local, dict(files).get('board.bin'), os.environ.get('SURFACE_WIFI_BOARD'))
+    # Round 85: only when a file is named. Both files tried from the owner's drivers (the package's default in boot 62, the NCM825 module's
+    # in boot 66) ended the card's firmware 170 ms into taking them; they belong to another firmware than linux-firmware's.
+    wanted = os.environ.get('SURFACE_WIFI_BOARD')
+    own = surface_board_data(args.local, dict(files).get('board.bin'), wanted) if wanted else None
+    if not wanted:
+        print('Wi-Fi board data: the reference in every entry (SURFACE_WIFI_BOARD=<file name> tries one of the owner\'s drivers\' files in the entry under test)')
     if own:                                             # the card is given board.bin; the reference module's stays beside it
         files = [(('board-ref.bin', data) if name == 'board.bin' else (name, data)) for name, data in files] + [('board.bin', own)]
     else:

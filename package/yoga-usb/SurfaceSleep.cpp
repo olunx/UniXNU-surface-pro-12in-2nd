@@ -33,6 +33,9 @@
 //   (surface_sleep_light). Should that brightness not come, a report from the keys, the pad or the touchscreen while the system is awake puts it on
 //   as well (SurfaceInput.cpp), and so does every wake from a sleep. sudo sysctl kern.surface_display_off=0 (surface_backlight_ctl.c):
 //   as before, from then on. Only where this driver runs (platform-sleep=1).
+//   Boots 65 and 67 (2026-12-24, build 93c9457): the light went out when asked (after idling, and by pmset displaysleepnow) and was on again within a moment, at
+//   its least brightness: the look that follows a wake (afterWake) lights the panel whenever no sleep of the system is under way.
+//   Round 85: it leaves the panel alone while the display itself sleeps.
 // Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
 // tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
 #include <IOKit/IODeviceMemory.h>
@@ -129,7 +132,8 @@ uint64_t ticks() { uint64_t t = 0; __asm__ volatile("isb\n mrs %0, cntvct_el0" :
 uint64_t rate() { uint64_t hz = 0; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz)); return hz; }
 uint64_t milliseconds() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000; }
 bool high(uint32_t pin) { return gPins.read(pin * 0x1000 + 4) & 1; }
-void lightOn() { if (gLightDue) { gPins.write(kLight * 0x1000 + 4, gLightWas | 2u); gLightDue = 0; } }
+volatile uint32_t gDisplayDark;                             // out for the display's own sleep, with the system awake (surface_sleep_light)
+void lightOn() { gDisplayDark = 0; if (gLightDue) { gPins.write(kLight * 0x1000 + 4, gLightWas | 2u); gLightDue = 0; } }
 // Panel light out: only if the pin is what the device tree says, an output that is high. Once for a sleep: the second call finds it out.
 void lightOff()
 {
@@ -343,7 +347,7 @@ void afterWake(uint64_t now)
         d = After{gSleeps, gLast == Keys ? uint32_t(Nothing) : uint32_t(gLast), 0, 0, 0, false, !high(kCover), false};
         if (d.why != Nothing) { d.until = now + 10000; d.next = now; }
     }
-    if (!gSleeping) { lightOn(); return; }
+    if (!gSleeping) { if (!gDisplayDark) lightOn(); return; }      // round 85: not while the display itself sleeps (boots 65 and 67: this put it on again at once)
     if (!gDark) return;                                     // announced, not yet asleep
     if (!d.until) {
         const int key = powerKey();
@@ -451,7 +455,7 @@ extern "C" void surface_sleep_light(int on)
     const unsigned how = on == 2 ? 2 : on ? 1 : 0;
     const bool was = gLightDue != 0;
     if (on) lightOn();
-    else lightOff();
+    else { lightOff(); gDisplayDark = gLightDue; }
     if (was != (gLightDue != 0) && ++told[how] <= 4) IOLog("Surface sleep: panel light %s for the display's own sleep (%u times)\n", how == 2 ? "on again, by a key, the pad or a touch," : how ? "on again" : "out", told[how]);
 }
 extern "C" uint32_t surface_sleep_phase(void) { return !gSleeping ? 0 : gDark ? 2 : 1; }

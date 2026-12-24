@@ -53,7 +53,8 @@ bool PE_parse_boot_argn(const char *n, void *v, int)
     return true;
 }
 bool PE_parse_boot_arg_str(const char *, char *, int) { return false; }
-uint64_t mach_absolute_time(void) { return now; }
+static bool clockCreeps;                                    // every reading a little later than the one before, as on the machine
+uint64_t mach_absolute_time(void) { if (clockCreeps) now += 400000; return now; }
 void clock_timebase_info(mach_timebase_info_data_t *b) { *b = {1, 1}; }                 // this model's tick is a nanosecond
 void absolutetime_to_nanoseconds(uint64_t t, uint64_t *n) { *n = t; }
 int kernel_thread_start(thread_continue_t f, void *c, thread_t *) { f(c, 0); return 0; }
@@ -203,7 +204,7 @@ static void audioIn(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t n)
     }
     else if (p.opcode == AR_OP_READ) {                      // an empty buffer for the microphones: answered when it is filled (processor())
         uint32_t low, high, handle, count; memcpy(&low, p.payload, 4); memcpy(&high, p.payload + 4, 4); memcpy(&handle, p.payload + 8, 4); memcpy(&count, p.payload + 12, 4);
-        assert(high == 1 && handle == 0x44 && count == 1920 && p.dst_port == AR_IID_CAP_SHMEM && low >= kLowBuffer + 8 * 4096 && (low - kLowBuffer) % 4096 == 0 && (low - kLowBuffer) / 4096 < 12);
+        assert(high == 1 && handle == 0x44 && count == 1920 && p.dst_port == AR_IID_CAP_SHMEM && low >= kLowBuffer + 8 * 4096 && (low - kLowBuffer) % 4096 == 0 && (low - kLowBuffer) / 4096 < 16);
         for (auto &r : reads) assert(r.low != low);
         if (reads.empty()) captureDue = now + 10000000ull;
         reads.push_back({p.token, low, static_cast<uint16_t>(p.src_port), static_cast<uint16_t>(p.dst_port)});
@@ -284,6 +285,8 @@ extern "C" int surface_sound_ceiling(int percent);
 extern "C" int surface_tone_ask(int percent);
 
 static bool noTone;
+static bool checkTest;                                      // the step-by-step check of the start is asked for after the second sound
+extern "C" int surface_sound_check(void);
 static std::vector<int16_t> heard;                          // what the audio server read from the input ring, frame by frame; 0 where nothing was there
 static uint64_t serverRead;
 static bool sleepTest;                                      // the system sleeps in the middle of the first sound and comes back
@@ -312,6 +315,7 @@ static void audioServer()
         toneBuffers = 0; tonePeak = 0;
     }
     if (turn == 600 && !sleepTest) assert(surface_tone_ask(10) == 0);       // while sound plays: refused with a line
+    if (checkTest && (turn == 700 || turn == 3400)) assert(surface_sound_check() == 0);     // while sound plays: a line; later: done
     if (micTest && turn >= 400 && turn < 1000) {            // somebody records: the plug-in reads the input ring up to its safety offset behind now, and notes it
         ShengAudioDiag *d = reinterpret_cast<ShengAudioDiag *>(reinterpret_cast<uint8_t *>(c) + SHENG_AUDIO_DIAG_OFFSET);
         const uint64_t t = surfaceSound::framesAt(now, c->out_anchor_host, c->ticks_per_frame_q32), to = t - c->in_lead_frames;
@@ -582,6 +586,7 @@ int main()
     // each frame once, the mean of both; sound goes on undisturbed meanwhile; three seconds after the last read they are down again
     // (stream and device stopped and closed, path off, pins as they were), with sound's graph still up.
     micTest = true;
+    clockCreeps = true;                                     // boot 66: a period taken a millisecond after the turn's first look at the time
     assert(run(8) == 1);
     assert(gSound->starts == 1 && gSound->kept == 1 && !gSound->failures && !gSound->refused && !gSound->leftOut && !gSound->busy);
     assert(gMic.starts == 1 && !gMic.failures && !gMic.up && !gMic.refused && !gMic.moved && !gMic.shorts && gMic.periods > 100 && gMic.peak[0] > 5000 && gMic.peak[1] == gMic.peak[0] + 4);
@@ -620,11 +625,27 @@ int main()
         const auto closed = std::find(dsp.graph.rbegin(), dsp.graph.rend(), AR_OP_MEM_UNMAP);
         assert(closed != dsp.graph.rend() && reads.empty());
     }
+    // Round 85, the check of the start: asked for while sound plays it is refused with a line; asked for when nothing plays, sound's
+    // graph comes up without the amplifiers, the microphones listen, each stage is switched on and off by itself, the tone
+    // plays in between, and the largest sample of every 10 ms is logged with the places of the steps.
+    checkTest = true;
+    assert(run(8) == 1 && gSound->starts == 3 && !gSound->failures && gMic.starts == 2 && !gMic.failures && !gMic.up && !gSound->running);     // somebody recorded during the first sound, too
+    assert(said("sound check: not now: sound is playing") && said("microphones: stop 2 (the check is over): ") && said("Surface audio: sound check:   0: ") && said("Surface audio: sound check: 140: "));
+    assert(gCheck.count > 150 && gCheck.count <= 240 && gCheck.marks == 6 && gCheck.mark[0] > 20 && gCheck.mark[1] > gCheck.mark[0] + 20 && gCheck.mark[2] > gCheck.mark[1] + 20 &&
+           gCheck.mark[3] > gCheck.mark[2] + 35 && gCheck.mark[5] > gCheck.mark[4] + 15 && gCheck.mark[5] == gCheck.count);
+    for (unsigned i = 0; i < gCheck.count; ++i) assert(gCheck.peak[i] > 400 && gCheck.peak[i] <= 15013);       // what the model's microphones hear, every period
+    {
+        size_t tone = 0;                                    // the measure went out: 150 ms of the tone at the ceiling, after the two sounds
+        for (size_t i = played.size() - 2 * 480 * 200; i < played.size(); i += 2) tone += played[i] == 3277 * 6553 / 32768 * 5 || played[i] == 3277;
+        assert(tone >= 100);
+    }
+    checkTest = false;
     micDeaf = true;                                         // the processor never fills a buffer: down after a second and counted as a failure; sound as before
     assert(run(8) == 1 && gMic.starts >= 1 && gMic.failures == gMic.starts && !gMic.up && said("microphones: nothing for ") && said("microphones: stop 1 (nothing came): ") && !gSound->failures && !gSound->leftOut && gSound->done > 200);
     micDeaf = false;
     refuseAt = 0;
     micTest = false;
+    clockCreeps = false;
     lingerSeconds = 30;
     // Level 9, for every day: the tone's four seconds go through the graph as silence, and the device is there as at level 8.
     toneBuffers = 0; tonePeak = 0;
@@ -666,6 +687,6 @@ int main()
     crash = true;       assert(run(2) == -80 && calls.back() == "bus off" && calls[calls.size() - 2] == "stop 36"); crash = false;   // stopped, and the bus voter taken back
     silent = true;      assert(run(2) == -80); silent = false;
     std::swap(file[0], file[1]); assert(run(2) == -45 && calls.empty()); std::swap(file[0], file[1]);      // made for other memory
-    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a sleep in the middle, a failed start, the ceiling; the microphones: started by reads that go on, every frame once and in order, down when nobody reads or sound stops, left alone when nothing comes\n");
+    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a sleep in the middle, a failed start, the ceiling; the microphones: started by reads that go on, every frame once and in order, down when nobody reads or sound stops, left alone when nothing comes; the check of the start\n");
     return 0;
 }

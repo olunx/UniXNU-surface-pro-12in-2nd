@@ -171,7 +171,9 @@ int main()
     sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); assert(active == 1 && strstr(lines, "woken by power key"));
     sleepNow("cover"); assert(!asleepCalls); now += 6 * second; sleepNow("cover"); assert(asleepCalls == 1);                                // not right after waking
     // Round 84: the display's own sleep. The backlight's service says macOS asked for no light, and for some again.
-    assert(lit()); surface_sleep_light(0); assert(!lit()); surface_sleep_light(0); assert(!lit()); surface_sleep_light(1); assert(lit()); surface_sleep_light(1); assert(lit());
+    assert(lit()); surface_sleep_light(0); assert(!lit()); surface_sleep_light(0); assert(!lit());
+    steps(200); assert(!lit());                                                                         // and stays out through the look after a wake (boots 65 and 67: it did not)
+    surface_sleep_light(1); assert(lit()); surface_sleep_light(1); assert(lit()); steps(4); assert(lit());
     surface_sleep_light(0); sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); assert(!lit());     // dark already when the system's sleep comes
     sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit());
     assert(strstr(lines, "panel light out for the display's own sleep (1 times)") && strstr(lines, "panel light on again for the display's own sleep (1 times)"));

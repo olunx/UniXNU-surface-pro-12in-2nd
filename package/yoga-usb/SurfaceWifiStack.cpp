@@ -26,6 +26,7 @@
 extern "C" void _disable_preemption(void);
 extern "C" void _enable_preemption(void);
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);                 // WifiNet.cpp
+extern "C" void nw_wifi_htt_stats(int type);                               // the component's nw_wifi.c: the firmware's statistics, logged as they come
 extern "C" void native_wifi_logf(int level, const char *format, ...) __attribute__((format(printf, 2, 3)));
 
 namespace {
@@ -111,7 +112,11 @@ void logLine(int level, const char *line)
     for (const uint32_t r : recent) if (r == h) return;
     memmove(&recent[1], &recent[0], sizeof(recent) - sizeof(recent[0]));
     recent[0] = h;
-    if (level > 4 && told >= 1500) return;
+    // The firmware's own counts (round 85) come as many lines, rarely: they have their own allowance.
+    static uint32_t counts;
+    const bool own = has(line, "fw stats") || has(line, "firmware statistics");
+    if (level > 4 && told >= 1500 && !(own && counts < 600)) return;
+    if (own) ++counts; else
     ++told;
     IOLog("Surface Wi-Fi stack: %d %.150s\n", level, line);
 }
@@ -434,6 +439,18 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
             nw_wifi_status_get(&now);
             IOLog("Surface Wi-Fi stack: control opened=%llu closed=%llu last=%u/%u; station state=%u result=%d MHz=%u signal=%d\n", c.connections, c.disconnections, c.last_operation,
                   c.last_status, now.state, now.result, now.freq_mhz, now.signal_dbm);
+            // Round 85. Joined, and not one data frame acknowledged (boots 59 and 67: every one given back as "sent, then removed",
+            // while the frames of joining were answered and frames come in). What the card itself counts: the rate it sends at, and,
+            // half a minute and a minute and a half into a connection, the firmware's transmit counts (1: tried, failed and why;
+            // 9: by rate, streams and width). No name or address is in either.
+            static uint32_t joined;
+            joined = now.state == 6 ? joined + 1 : 0;
+            if (joined) {
+                char link[160] = "";
+                nw_wifi_link_state(link, sizeof(link));
+                IOLog("Surface Wi-Fi stack: link: %s\n", link);
+            }
+            if (joined == 2 || joined == 4) { nw_wifi_htt_stats(1); nw_wifi_htt_stats(9); }
         }
     }
 }

@@ -90,8 +90,8 @@ inline void quieter(int16_t *period, uint32_t q15)
 }
 
 // ---- the microphones (round 84) -----------------------------------------------------------------------------------------------------
-// The audio processor fills one buffer a period with both microphones' frames; four are out at a time, in the low memory behind the
-// eight that sound is played from. What comes back is put into the plug-in's input ring as one channel, the mean of the two, under
+// The audio processor fills one buffer a period with both microphones' frames; eight are out at a time (four until round 85: 80 ms
+// may pass now before a period is lost), in the low memory behind the eight that sound is played from. What comes back is put into the plug-in's input ring as one channel, the mean of the two, under
 // sample times of the same timeline sound is played on.
 //
 // Which sample times: the plug-in reads the frames up to "now minus its safety offset" (`lead` here; the driver publishes one period,
@@ -101,7 +101,7 @@ inline void quieter(int16_t *period, uint32_t q15)
 // periods (20 ms) for the next one to be late in. The processor's clock is not this machine's, so that distance drifts; while it stays
 // between half a period and three and a half the periods are stored one behind the other, outside of that (and for the first one
 // after a start) the next is placed afresh: a moment repeated or left out, counted.
-constexpr uint32_t kCapSlots = 4, kCapChannels = 2, kCapBytes = kPeriod * kCapChannels * 2;
+constexpr uint32_t kCapSlots = 8, kCapChannels = 2, kCapBytes = kPeriod * kCapChannels * 2;
 struct Place {
     uint64_t at;                                            // the sample time of the first of the `count` frames to store
     bool moved;                                             // not where the one before ended

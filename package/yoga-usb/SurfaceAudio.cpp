@@ -1172,6 +1172,7 @@ void micWrite(void *, uint32_t at, uint32_t v) { gMicBlock.write(at, v); }
 void micNap(void *, uint32_t ms) { IOSleep(ms); }
 const surface_va_io kMicBlock = {nullptr, micRead, micWrite, micNap};
 void soundFeed(Sound *s, uint32_t *token);
+void checkNote(const int16_t *both, uint32_t frames);         // the check of the start, below: the largest sample of a period
 
 // The answer to a buffer that was out: filled, or refused. Every other "buffer filled" is one of a stop's, which nobody waits for.
 bool micAnswer(const GprPacket &p)
@@ -1316,6 +1317,7 @@ void micTake(Sound *s, uint32_t *token)
         for (unsigned i = 0; i < kCapSlots; ++i) if (m.slot[i] == 2 && (first == kCapSlots || static_cast<int32_t>(m.order[i] - m.order[first]) < 0)) first = i;
         const uint32_t count = m.bytes[first] / (kCapChannels * 2);
         captureStore(s->inRing, SHENG_AUDIO_RING_FRAMES, m.next, soundBuffer(kSlots + first), count, m.peak);
+        if (count) checkNote(soundBuffer(kSlots + first), count);
         m.next += count;
         if (!count) ++m.empty;
         else { ++m.periods; if (count != kPeriod) ++m.shorts; m.lastPeriod = milliseconds(); }
@@ -1365,15 +1367,89 @@ void micFollow(Sound *s, ArAnswer *a, uint32_t *token, bool resting)
         if (m.starts <= 3) IOLog("Surface audio: microphones: after 2 s: %u periods stored, %u placed afresh, %u short, %u empty, %u refused; largest samples %d %d; read %u times, %d to %d frames behind now, "
                                  "%u reads found nothing\n", m.periods, m.moved, m.shorts, m.empty, m.refused, m.peak[0], m.peak[1], m.reads, m.behindLeast, m.behindMost, m.misses);
     }
-    if (ms - m.lastPeriod > 1000 || m.refused > 8) {        // nothing comes: down, and counted as a failed start
+    // Round 85: against the time now, not the one read before the buffers were taken. Boot 66 (2026-12-24): a period stored a
+    // millisecond after that reading lay in its future, the difference wrapped around ("nothing for 18446744073709551615 ms"),
+    // and three good starts (13, 6 and 6 periods stored, both microphones heard) were counted as failures within 130 ms each.
+    const uint64_t silent = milliseconds() - m.lastPeriod;
+    if (silent > 1000 || m.refused > 8) {                   // nothing comes: down, and counted as a failed start
         ++m.failures;
-        IOLog("Surface audio: microphones: nothing for %llu ms (%u refused): down; %u failures so far\n", ms - m.lastPeriod, m.refused, m.failures);
+        IOLog("Surface audio: microphones: nothing for %llu ms (%u refused): down; %u failures so far\n", silent, m.refused, m.failures);
         micDown(s, a, token, "nothing came");
         m.retry = ms + 2000;
     } else if (m.idle && ms - m.idle >= 3000) micDown(s, a, token, mode == 0 ? "switched off" : "nobody reads");
 }
 
-bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
+
+// ---- the start of sound, heard by the microphones (round 85) ---------------------------------------------------------------------------
+// The first sound after the path starts still has a noise before it (boots 62 to 66), with the amplifiers switched on before the
+// graph (round 82) and after it (round 83). The owner cannot say more than that, and now the machine can listen itself:
+// sudo sysctl kern.surface_sound_check=1 runs the start step by step with the microphones on and logs the largest sample of every
+// 10 ms: 0.3 s of the graph playing silence with the amplifiers off, each amplifier's output stage on with a quarter second
+// after it, 150 ms of the test tone as a measure, then each stage off again. Only while nothing plays. What is logged is one number
+// for each 10 ms and the places of the steps: not sound.
+constexpr unsigned kCheckPeriods = 240;
+struct Check { bool on; uint32_t count, marks, mark[8]; uint16_t peak[kCheckPeriods]; };
+Check gCheck;
+volatile uint32_t gCheckAsked;
+void checkNote(const int16_t *both, uint32_t frames)
+{
+    if (!gCheck.on || gCheck.count >= kCheckPeriods) return;
+    int32_t most = 0;
+    for (uint32_t i = 0; i < 2 * frames; ++i) { const int32_t v = both[i] < 0 ? -static_cast<int32_t>(both[i]) : both[i]; if (v > most) most = v; }
+    gCheck.peak[gCheck.count++] = static_cast<uint16_t>(most > 65535 ? 65535 : most);
+}
+void checkRun(Sound *s, uint32_t *token, unsigned ms)
+{
+    for (const uint64_t end = milliseconds() + ms; milliseconds() < end && turn();) {
+        soundFeed(s, token);
+        if (gMic.up) micTake(s, token);
+        IOSleep(2);
+    }
+    if (gCheck.marks < 8) gCheck.mark[gCheck.marks++] = gCheck.count;
+}
+bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r, bool stages);
+void soundStop(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r);
+void soundCheck(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
+{
+    using namespace surfaceSound;
+    gCheck = {};
+    if (!soundStart(s, a, token, r, false)) { IOLog("Surface audio: sound check: sound's graph did not start\n"); return; }
+    if (!micStart(s, a, token)) { IOLog("Surface audio: sound check: the microphones did not start\n"); soundStop(s, a, token, r); return; }
+    gCheck.on = true;
+    checkRun(s, token, 300);                                // mark 0: the first stage comes on
+    for (unsigned i = 0; i < r->amplifiers && i < 2; ++i) {
+        surface_wsa_stage out = {};
+        (void)surface_wsa_output(r->link, r->counters, r->streams[i].device, 1, 0, &out);
+        checkRun(s, token, 250);                            // marks 1 and 2
+    }
+    const uint64_t from = s->sent + 4 * kPeriod;            // the tone, as the audio server would write it: ahead of what is handed over
+    uint32_t phase = 0;
+    for (uint64_t t = from; t < from + 7200; t += 48) {
+        int16_t wave[2 * 48];
+        surfaceTone::fill(wave, 48, &phase);
+        for (unsigned i = 0; i < 48; ++i) { s->ring[2 * ((t + i) % SHENG_AUDIO_RING_FRAMES)] = wave[2 * i]; s->ring[2 * ((t + i) % SHENG_AUDIO_RING_FRAMES) + 1] = wave[2 * i + 1]; }
+    }
+    checkRun(s, token, 450);                                // mark 3: the tone is over, the stages go off
+    for (unsigned i = r->amplifiers < 2 ? r->amplifiers : 2; i-- > 0;) {
+        surface_wsa_stage out = {};
+        (void)surface_wsa_output(r->link, r->counters, r->streams[i].device, 0, 0, &out);
+        checkRun(s, token, 200);                            // marks 4 and 5
+    }
+    gCheck.on = false;
+    micDown(s, a, token, "the check is over");
+    soundStop(s, a, token, r);
+    const Check &c = gCheck;
+    IOLog("Surface audio: sound check: %u periods of 10 ms. Silence with the stages off to %u; first stage on, to %u; second on, to %u; tone at %u%% of full scale, to %u; "
+          "second off, to %u; first off, to %u. The largest sample of each period follows\n", c.count, c.mark[0], c.mark[1], c.mark[2], (s->ceiling * 10 + 16384) / 32768, c.mark[3], c.mark[4], c.mark[5]);
+    for (unsigned at = 0; at < c.count; at += 20) {
+        char line[160];
+        int used = 0;
+        for (unsigned i = at; i < at + 20 && i < c.count && used < static_cast<int>(sizeof line) - 8; ++i) used += snprintf(line + used, sizeof line - static_cast<size_t>(used), " %u", c.peak[i]);
+        IOLog("Surface audio: sound check: %3u:%s\n", at, line);
+    }
+}
+
+bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r, bool stages = true)
 {
     using namespace surfaceSound;
     const bool say = s->starts < 3;                         // the first three in full; later ones only where they fail
@@ -1389,7 +1465,7 @@ bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
     // and the graph started behind them, which the owner still heard before the first sound of a start (boots 62 and 64). They take
     // 190 ms, longer than the silence just sent lasts, so the same again goes into the other four buffers: what the processor
     // holds while sound runs.
-    if (sent) amplifiers(r, 1, say);
+    if (sent && stages) amplifiers(r, 1, say);             // not for the check, which switches them on itself, one by one
     for (unsigned i = kDepth; sent && i < 2 * kDepth && i < kSlots; ++i) sent = soundSend(s, token, i);
     if (!sent) {
         ++s->failures;
@@ -1524,6 +1600,12 @@ void serve(ArAnswer *a, uint32_t *token, const Speakers *r)
                 if (s->running) soundStop(s, a, token, r);  // only staying up after a sound: down, the tone has its own graph
                 toneAgain(a, token, r, asked);
             } else IOLog("Surface audio: tone again: not now, sound is playing or the system goes to sleep\n");
+        }
+        if (__atomic_exchange_n(&gCheckAsked, 0u, __ATOMIC_ACQ_REL)) {
+            if (!want && !resting && gMic.failures < 3) {
+                if (s->running) soundStop(s, a, token, r);  // only staying up after a sound
+                soundCheck(s, a, token, r);
+            } else IOLog("Surface audio: sound check: not now: sound is playing, the system goes to sleep, or the microphones are left alone\n");
         }
         if (milliseconds() - told > 60000) {
             told = milliseconds();
@@ -1847,6 +1929,12 @@ extern "C" int surface_mic_gain(int gain)
     if (!gSound) return -1;
     if (gain >= 0 && gain <= SURFACE_VA_GAIN_MOST) __atomic_store_n(&gMicGain, gain, __ATOMIC_RELEASE);
     return __atomic_load_n(&gMicGain, __ATOMIC_ACQUIRE);
+}
+extern "C" int surface_sound_check(void)
+{
+    if (!gSound || native_audio_service[0] != 1) return -1;
+    __atomic_store_n(&gCheckAsked, 1u, __ATOMIC_RELEASE);
+    return 0;
 }
 extern "C" int surface_tone_ask(int percent)
 {
