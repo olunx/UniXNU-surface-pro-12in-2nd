@@ -213,6 +213,10 @@ unixnu = "../UniXNU"
 chip_id = "6050"
 unique_chip_id = "required"
 packed_data_ramdisk = true
+# Data is saved on partition 5 of the system disk (surface-data), so macOS must not be told that its storage is lost at power-off:
+# with /chosen/ephemeral-storage set, usermanagerd leaves its persona manager out and then aborts on it, five times at every start
+# (its own message in the logs: "_gPersonaManager != nil"). Same finding and setting in the OPPO Pad Mini and OnePlus Pad 2 Pro ports.
+persistent_data = true
 owned_memory_size = "0x180000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
