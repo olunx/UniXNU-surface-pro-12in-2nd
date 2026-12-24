@@ -55,6 +55,8 @@ extern "C" { void surface_audio_sleep(int s) { told += s ? 'A' : 'a'; } void sur
 uint32_t surface_battery_reading(uint32_t out[4]) { if (out) memcpy(out, reading, sizeof reading); return readings; } }
 extern "C" { void surface_trackpad_woke(void) { ++padWoke; } void surface_sleep_actions_report(void) {} int cpu_number(void) { return 0; } volatile uint32_t armcpu_quiesce_calls, armcpu_halt_calls; boolean_t ml_is_quiescing(void) { return armcpu_halt_calls != 0; } }
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
+static uint32_t coverWords;                                 // words waiting in the cover's serial port
+extern "C" uint32_t surface_cover_received(void) { return coverWords; }
 
 void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }
 void press(bool down) { regs[key + 0x18] = down ? 0x80 : 0; }
@@ -149,7 +151,18 @@ int main()
     pin(71, false); after({{5, [] { pin(71, true); }}, {8, [] { pin(71, false); }}, {25, [] { pin(71, true); }}}); assert(sleepFor(9) == 0 && gLast == Keys);
     steps(20); assert(active == 1);                                                                     // the person of the sleep before does not count for this one
     pin(71, false); pin(2, false); after({{15, [] { pin(71, true); }}}); assert(sleepFor(4) == 4 && gLast == Nothing);   // not through a closed cover
-    pin(2, true); pin(71, false); surface_sleep_held(0); world = [] {}; claims.clear(); active = 0;
+    pin(2, true); pin(71, false); world = [] {}; claims.clear(); active = 0;
+    // Round 83: the cover's reports come to the serial port with the display off (boot 64). More words than when the wait began end the sleep.
+    after({{15, [] { coverWords = 9; }}}); assert(sleepFor(60) == 1 && gLast == Keys && !lit());
+    surface_sleep_person(); steps(1); assert(active == 1 && lit() && claims.size() == 1 && claims[0] == "keyboard cover");
+    after({}); assert(sleepFor(4) == 4 && gLast == Nothing);                                            // what waited from the start is not new
+    after({{15, [] { coverWords = 20; }}}); assert(sleepFor(60) == 1 && gLast == Keys);                // more of it is
+    coverWords = 0; pin(2, false); after({{15, [] { coverWords = 5; }}}); assert(sleepFor(4) == 4 && gLast == Nothing);   // not through a closed cover
+    pin(2, true); coverWords = 0; regs[0x0f100000 + 71 * 0x1000] = 0x200; surface_sleep_held(1);       // the line unusable: the serial port alone
+    after({{15, [] { pin(71, true); }}}); assert(sleepFor(4) == 4 && gLast == Nothing); pin(71, false);
+    after({{15, [] { coverWords = 3; }}}); assert(sleepFor(60) == 1 && gLast == Keys);
+    coverWords = 0; regs[0x0f100000 + 71 * 0x1000] = 0x3; surface_sleep_held(0); world = [] {}; claims.clear(); active = 0;
+    after({{15, [] { coverWords = 7; }}}); assert(sleepFor(4) == 4 && gLast == Nothing); coverWords = 0;  // nothing told to the controller: not looked at
     gLast = Keys; sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.empty());   // claimed only when a person's report has come
     gLast = Nothing;
     sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.empty());
@@ -158,7 +171,7 @@ int main()
     sleepNow("cover"); assert(!asleepCalls); now += 6 * second; sleepNow("cover"); assert(asleepCalls == 1);                                // not right after waking
     // A sleep called off: the light that went out at the announcement is on again.
     assert(lit()); sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); assert(!lit());
-    sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit() && surface_sleep_phase() == 0 && strstr(lines, "the controller's line: events held back 0"));
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit() && surface_sleep_phase() == 0 && strstr(lines, "the controller's line: display told off 0"));
 
     // A supply: on, voltage, full strength, in that order, in the second set, and the set given back.
     auto put16 = [](uint32_t o, uint16_t v) { uint32_t &w = regs[0x81c60000 + (o & ~3u)]; w = o & 2 ? (w & 0xffff) | uint32_t(v) << 16 : (w & 0xffff0000) | v; };

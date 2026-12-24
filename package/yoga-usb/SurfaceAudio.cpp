@@ -1134,12 +1134,17 @@ bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r)
     const uint64_t began = milliseconds();
     ++s->starts;
     gGraphQuiet = !say;
-    amplifiers(r, 1, say);
     bzero(soundBuffer(0), kSlots * kSlotBytes);
     publish();
     const bool up = graphUp(&s->graph, "sound", false, a, token, kLow, kLowBytes);
     bool sent = up;
-    for (unsigned i = 0; sent && i < kDepth; ++i) sent = soundSend(s, token, i);    // silence first: what the processor holds while sound runs
+    for (unsigned i = 0; sent && i < kDepth; ++i) sent = soundSend(s, token, i);    // silence first
+    // Round 83: the amplifiers' output stages come on now, into a graph that already plays silence; until round 82 they came on first
+    // and the graph started behind them, which the owner still heard before the first sound of a start (boots 62 and 64). They take
+    // 190 ms, longer than the silence just sent lasts, so the same again goes into the other four buffers: what the processor
+    // holds while sound runs.
+    if (sent) amplifiers(r, 1, say);
+    for (unsigned i = kDepth; sent && i < 2 * kDepth && i < kSlots; ++i) sent = soundSend(s, token, i);
     if (!sent) {
         ++s->failures;
         IOLog("Surface audio: sound: start %u failed (graph %u, after %llu ms); %u failures so far\n", s->starts, unsigned(up), milliseconds() - began, s->failures);

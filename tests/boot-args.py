@@ -50,7 +50,10 @@ with tempfile.TemporaryDirectory() as temp:
 
     entry = {v['id']: ' '.join(v.get('add', [])) for v in tomllib.loads((root / 'boot-menu.toml').read_text())['variant']}
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
-    assert ask(entry['all'], *names) == ['0', '4', '2', '0', '0', '3'] and ask(entry['modem'], *names) == ['0', '0', '0', '0', '0', '3']
+    assert ask(entry['all'], *names) == ['0', '4', '2', '0', '0', '3'] and ask(entry['modem'], *names) == ['0', '4', '0', '0', '0', '3']
+    # Round 83: Wi-Fi in both, on different board data: the reference in the everyday entry, the file from the owner's drivers in the one under test.
+    assert ask(entry['modem'], 'wifi-ref', 'audio', 'wifi') == ['1', '9', '4'] and ask(entry['all'], 'wifi-ref', 'audio') == ['0', '8']
+    assert ask('surface-on=wifi-ref', 'wifi', 'wifi-ref') == ['0', '1'] and ask('surface-wifi-ref=0 surface-on=wifi-ref,wifi:4', 'wifi-ref', 'wifi') == ['0', '4']
     # A data connection, and one when roaming, only where the entry's title says so.
     for name, line in entry.items():
         assert ask(line, '5g')[0] == {'all': '3', 'modem': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name

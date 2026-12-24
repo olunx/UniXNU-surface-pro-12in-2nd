@@ -21,6 +21,12 @@
 //   keyboard the keys' light goes out). The wait looks at that line too: high with the cover open ends the sleep "in the dark",
 //   the cover's driver lets the events come, and only a report from the keys or the pad makes it a wake by a person
 //   (surface_sleep_person); a battery event does not, and macOS goes back to sleep by itself. surface-cover-sleep=0: none of it.
+// - Round 83, after boots 63 and 64 (2026-12-24, build 77363ed): the controller took "display off" (answer 0) and the panel went dark
+//   at once, but the keys and the pad did not end a sleep and the wake line was never high (some 700 looks in 16 s). The first thing
+//   after a wake by touch was a report from the cover, read before "display on" was told: this controller goes on sending the cover's
+//   reports with the display off, and they wait in the serial port while the cores are off. So the wait also looks at that port:
+//   more received words waiting than when it began end the sleep in the dark, the same way as the line (surface_cover_received,
+//   SurfaceInput.cpp).
 // Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
 // tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
 #include <IOKit/IODeviceMemory.h>
@@ -50,6 +56,7 @@ struct armcpu_sleep_stats {
 static_assert(sizeof(armcpu_sleep_board) == 56 && sizeof(armcpu_sleep_stats) == 48, "not the CPU driver's layout");
 
 extern "C" {
+uint32_t surface_cover_received(void);                      // SurfaceInput.cpp: words waiting in the cover's serial port; a register read, nothing else
 extern int armcpu_sleep_register(const struct armcpu_sleep_board *board);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 extern volatile int32_t armcpu_sleep_last_cpu_off_rc;
@@ -101,8 +108,9 @@ Page gPins, gReads;
 uint32_t gKeyChannel;                                       // where the arbiter reads the power key's block, 0: not found
 volatile uint32_t gReason, gLast;                           // what asks for the wake; what ended the last sleep
 bool gCoverClosed, gTouchReady, gKeyUp, gLightOff, gLineLow; // as the wait began, or since
-volatile uint32_t gHeld, gPerson;                           // the controller holds its events back (the cover's driver says); a person is at the cover's keys or pad
-uint32_t gLightMode = 2, gLineLooks, gLineHigh;
+volatile uint32_t gHeld, gPerson;                           // the controller was told the display is off (the cover's driver says); a person is at the cover's keys or pad
+uint32_t gLightMode = 2, gLineLooks, gLineHigh, gWordsBegan, gWordsMost;
+bool gLineUsable;                                           // pin 71 is what the device tree says, a plain input
 uint32_t gLightWas;
 uint64_t gBegan;
 volatile uint32_t gSleeping, gSleeps, gHaltsBefore, gQuiescesBefore;
@@ -173,11 +181,14 @@ void look()
     const int key = powerKey();
     if (!key) gKeyUp = true;
     else if (key > 0 && gKeyUp) gReason = Key;
-    if (gHeld) {                                            // the controller's line: an event waits. Not through a closed cover, and not one that waited already
+    if (gHeld) {                                            // the cover: its controller's line, or bytes of it in the serial port. Not through a closed cover
         ++gLineLooks;
-        const bool waits = high(kWakeLine);
+        const bool waits = gLineUsable && high(kWakeLine);
         if (!waits) gLineLow = true;
         else { ++gLineHigh; if (gLineLow && !closed && !gReason) gReason = Keys; }
+        const uint32_t words = surface_cover_received();
+        if (words > gWordsMost) gWordsMost = words;
+        if (words > gWordsBegan && !closed && !gReason) gReason = Keys;      // more than waited as the cores stopped
     }
 }
 void prepare()
@@ -187,7 +198,8 @@ void prepare()
     gTouchReady = high(kTouch);
     gKeyUp = powerKey() == 0;
     gBegan = ticks();
-    gLineLow = gHeld && !high(kWakeLine);
+    gLineLow = gHeld && !(gLineUsable && high(kWakeLine));
+    gWordsBegan = gWordsMost = gHeld ? surface_cover_received() : 0;
     lightOff();
 }
 int shouldWake(uint32_t) { return gReason != Nothing; }
@@ -279,7 +291,8 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         IOLog("Surface sleep: %s by %s%s after %llu s; phase %u, reason %u, looks %u, cores that would not go off %u (%d), light %u\n",
               gSleeps == before ? "did not get to sleep, stopped" : "woken", name(gLast), s.last_reason == 2 ? " (time limit)" : "", s.asleep_ticks / hz, s.phase,
               s.last_reason, s.ticks, s.cpu_off_failures, armcpu_sleep_last_cpu_off_rc, unsigned(gLightOff));
-        IOLog("Surface sleep: the controller's line: events held back %u, looked at %u times, high %u, low as the wait began %u\n", unsigned(gHeld), gLineLooks, gLineHigh, unsigned(gLineLow));
+        IOLog("Surface sleep: the controller's line: display told off %u, looked at %u times, high %u, low as the wait began %u; words waiting in the cover's serial port as it began %u, most %u\n",
+              unsigned(gHeld), gLineLooks, gLineHigh, unsigned(gLineLow), gWordsBegan, gWordsMost);
         gLineLooks = gLineHigh = 0;
         if (root && message == kIOMessageSystemHasPoweredOn) root->requestUserActive(root, "surface wake");
         if (message == kIOMessageSystemHasPoweredOn) surface_trackpad_woke();
@@ -424,8 +437,12 @@ extern "C" uint32_t surface_sleep_waking(void) { return (gSleeping && gDark) || 
 // and when a report from the keys or the pad has come in the dark: a person is there.
 extern "C" uint32_t surface_sleep_phase(void) { return !gSleeping ? 0 : gDark ? 2 : 1; }
 extern "C" uint32_t surface_sleep_count(void) { return gSleeps; }
-// Only where the line is what the device tree says: a plain input (function 0, not driven).
-extern "C" void surface_sleep_held(int held) { gHeld = held != 0 && gPins.at && (gPins.read(kWakeLine * 0x1000) & 0x23c) == 0; }
+// The line counts only where it is what the device tree says: a plain input (function 0, not driven).
+extern "C" void surface_sleep_held(int held)
+{
+    gLineUsable = gPins.at && (gPins.read(kWakeLine * 0x1000) & 0x23c) == 0;
+    gHeld = held != 0;
+}
 extern "C" void surface_sleep_person(void) { if (gSleeping && gDark) gPerson = 1; }
 
 extern "C" void surface_sleep_probe(void)

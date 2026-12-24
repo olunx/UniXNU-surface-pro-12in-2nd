@@ -6,6 +6,7 @@
 // WifiNet.cpp and ShengEthernet.cpp, compiled from its pinned checkout: en0 as a Wi-Fi interface with the Apple80211 requests macOS uses, so the Wi-Fi
 // menu works. The card is polled every millisecond; its interrupts are not used yet.
 #include "SurfaceFirmware.h"
+#include "SurfaceSwitch.h"
 #include "SurfaceWifiStack.h"
 #include "nw_abi.h"
 #include "nw_control_endpoint.h"
@@ -173,10 +174,9 @@ int firmwareFile(const char *path, const uint8_t **data, size_t *size)
             k.asked = true;
             strlcpy(k.name, base, sizeof(k.name));
             // Round 82: board.bin is this machine's own board data when the owner's export of the Windows drivers had it
-            // (tools/fetch-wireless-fw.py); Qualcomm's reference module's is then board-ref.bin. surface-wifi-board=0 takes that one.
-            unsigned own = 1;
-            PE_parse_boot_argn("surface-wifi-board", &own, sizeof(own));
-            const bool reference = !own && !strcmp(k.name, "board.bin");
+            // (tools/fetch-wireless-fw.py); Qualcomm's reference module's is then board-ref.bin. The switch wifi-ref takes that one
+            // (surface-wifi-ref=1, or wifi-ref in the list surface-on; round 83, the name of round 82 did not fit the 1023 characters).
+            const bool reference = surfaceSwitch("wifi-ref") && !strcmp(k.name, "board.bin");
             int r = reference ? surface_firmware_get("board-ref.bin", &k.data, &k.size) : -1;
             const bool took = reference && !r;
             if (!took) r = surface_firmware_get(k.name, &k.data, &k.size);

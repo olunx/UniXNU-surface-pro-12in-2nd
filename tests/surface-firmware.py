@@ -62,18 +62,25 @@ with tempfile.TemporaryDirectory() as temp:
         return data, said.getvalue()
 
     elf = lambda letter, size=20000: b'\x7fELF' + letter * (size - 4)
+    wanted = 'bdwlan_wcn785x_2p0_ncm825.elf'
+    assert fw.BOARD_FILE == wanted
     assert look() == (None, '') and fw.surface_board_data(None) is None and fw.surface_board_data(drivers / 'none') is None
-    package('other.inf_arm64_1', 'DriverVer = 01/01/2030,1.0\n%x% = d, PCI\\VEN_17CB&DEV_1103\n', {'bdwlan.elf': elf(b'A')})          # another card
-    package('variants.inf_arm64_2', 'DriverVer = 01/01/2030,1.0\nPCI\\ven_17cb&dev_1107&SUBSYS_00AC1414\n', {'bdwlan.e01': elf(b'D'), 'BDWLAN.b02': elf(b'D')})
-    data, said = look()                                         # the card's package, without the file for board 255: nothing taken, and said
-    assert data is None and 'variants.inf_arm64_2 names the card and holds BDWLAN.b02, bdwlan.e01: no bdwlan.elf' in said
-    package('generic.inf_arm64_3', 'DriverVer = 06/30/2026,2.0\nPCI\\VEN_17CB&DEV_1107\n', {'bdwlan.elf': elf(b'B')})
+    package('other.inf_arm64_1', 'DriverVer = 01/01/2030,1.0\n%x% = d, PCI\\VEN_17CB&DEV_1103\n', {wanted: elf(b'A')})                # another card
+    package('default.inf_arm64_2', 'DriverVer = 01/01/2030,1.0\nPCI\\ven_17cb&dev_1107\n', {'bdwlan.elf': elf(b'D'), 'bdwlan.e36': elf(b'D')})
+    data, said = look()                                         # the card's package with only the default file (boot 62: the firmware went down on it): not taken
+    assert data is None and 'default.inf_arm64_2 names the card and holds 2 bdwlan files, none called ' + wanted in said
+    package('generic.inf_arm64_3', 'DriverVer = 06/30/2026,2.0\nPCI\\VEN_17CB&DEV_1107\n', {'bdwlan.elf': elf(b'X'), wanted.upper(): elf(b'B'), 'bdwlan_wcn785x_2p0_ncm825_DE01.elf': elf(b'E')})
     data, said = look()
-    assert data == elf(b'B') and 'without the machine\'s subsystem named, driver of 2026-06-30' in said and 'not for passing on' in said
-    package('surface.inf_arm64_4', 'DriverVer = 03/01/2025,1.0\nPCI\\VEN_17CB&DEV_1107&SUBSYS_00AC1414&REV_01\n', {'BdWlan.ELF': elf(b'C', 90000)}, 'utf-16')
-    data, said = look()                                         # the package that names this machine goes first, though it is older
-    assert data == elf(b'C', 90000) and '90000 bytes from surface.inf_arm64_4 (the machine\'s subsystem named, driver of 2025-03-01)' in said
-    package('surface.inf_arm64_5', 'DriverVer = 09/15/2026,1.1\nPCI\\VEN_17CB&DEV_1107&SUBSYS_00AC1414\n', {'bdwlan.elf': b'MZ' + bytes(50000)})
+    assert data == elf(b'B') and 'driver of 2026-06-30' in said and 'not for passing on' in said and 'no reference to compare' in said
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):                      # another file by name; the same bytes as the reference: nothing new
+        assert fw.surface_board_data(drivers, elf(b'R'), 'BDWLAN_wcn785x_2p0_ncm825_de01.elf') == elf(b'E')
+        assert fw.surface_board_data(drivers, elf(b'B')) is None and fw.surface_board_data(drivers, elf(b'R', 30000)) == elf(b'B')
+    assert 'byte for byte the reference already in use (20000 bytes)' in said.getvalue() and 'the reference has 30000' in said.getvalue()
+    package('surface.inf_arm64_4', 'DriverVer = 03/01/2025,1.0\nPCI\\VEN_17CB&DEV_1107&SUBSYS_00AC1414&REV_01\n', {wanted: elf(b'C', 90000)}, 'utf-16')
+    data, said = look()                                         # a package that names this machine goes first, though it is older
+    assert data == elf(b'C', 90000) and 'surface.inf_arm64_4 (driver of 2025-03-01)' in said
+    package('surface.inf_arm64_5', 'DriverVer = 09/15/2026,1.1\nPCI\\VEN_17CB&DEV_1107&SUBSYS_00AC1414\n', {wanted: b'MZ' + bytes(50000)})
     data, said = look()                                         # the newest for this machine is not board data: nothing taken, not the next best either
-    assert data is None and 'surface.inf_arm64_5/bdwlan.elf is not board data as expected (50002 bytes)' in said
+    assert data is None and 'surface.inf_arm64_5/' + wanted + ' is not board data as expected (50002 bytes)' in said
 print('PASS: firmware image packed, found, and refused when damaged; this machine\'s Wi-Fi board data chosen from exported driver packages')

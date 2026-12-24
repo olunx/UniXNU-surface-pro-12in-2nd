@@ -45,6 +45,8 @@ public:
         if (memory) memory->release();
         return map != nullptr;
     }
+    // Where a register is, for a reader that may call nothing (the wait of a sleep): 0 before open().
+    const volatile uint32_t *place(uint32_t at) { return map ? reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress() + at) : nullptr; }
     uint32_t read(uint32_t at)
     {
         uint32_t value = 0;
@@ -152,6 +154,7 @@ volatile int gCoverState, gTouchState, gBluetoothState;                      // 
 
 // ---- The keyboard cover -----------------------------------------------------------------------------------------------------------
 
+const volatile uint32_t *gCoverWords;                        // the port's count of received words, set once the port runs
 struct Cover {
     Registers gcc, uart, pins;
     surfaceCover::Watch sleep;                              // what the controller was told about the display (SurfaceCoverSleep.h)
@@ -233,6 +236,7 @@ int coverStart()
     if (!pinFunction("cover", pins, 90, 1, 0) || !pinFunction("cover", pins, 91, 1, 0)) return -3;
     if (!clocks(kCoverEngine, gCover->gcc)) return -3;
     if (!gCover->uart.open(kCoverEngine.registers, 0x4000)) return -4;
+    gCoverWords = gCover->uart.place(0x804);
     static const geni_uart_io io = {nullptr, [](void *, uint32_t at) { return gCover->uart.read(at); },
                                     [](void *, uint32_t at, uint32_t v) { gCover->uart.write(at, v); }, [](void *, uint32_t us) { IODelay(us); }};
     const int started = geni_uart_start(&gCover->line, &io, wrapperVersion(kCoverEngine), 1);
@@ -651,6 +655,16 @@ void begin(const char *argument, void (*body)(void *, wait_result_t), volatile i
 }
 
 }  // namespace
+
+// For the wait of a sleep (SurfaceSleep.cpp, round 83): how many received words wait in the cover's serial port (GENI RX FIFO status).
+// Called with the other cores off and interrupts masked: one register read.
+extern "C" uint32_t surface_cover_received(void)
+{
+    uint32_t value = 0;
+    uint64_t esr = 0;
+    const volatile uint32_t *at = gCoverWords;
+    return at && yoga_safe_mmio_rd32(at, &value, &esr) ? value & 0x1ffffffu : 0;
+}
 
 extern "C" void surface_input_probe(void)
 {
