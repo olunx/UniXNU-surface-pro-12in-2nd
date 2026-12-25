@@ -7,6 +7,7 @@
 // around can be looked for and one chosen by hand (operators.swift, when that file compiles): their names are shown in the menu only.
 // Since round 60 the menu also holds the screen's sharp sizes (sizes.swift), when that file compiles.
 // Since round 89 it asks for every program's picture once after login (pictures.swift, when that file compiles).
+// Since round 91 it opens the login page of a Wi-Fi network when the system does not (portal.swift, when that file compiles).
 // Built by tools/build-cell-menu.py with -swift-version 5; started for the logged-in user by a launchd agent.
 import AppKit
 import Darwin
@@ -125,6 +126,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = every
 #if PICTURES
         preparePictures()                                          // pictures.swift: every program's picture asked for once after login
+#endif
+#if PORTAL
+        Portal.shared.start()                                      // portal.swift: a Wi-Fi network's login page
 #endif
     }
 

@@ -71,7 +71,12 @@ try:
     # then the tool by itself; each step that fails costs its own part of the menu and nothing else.
     # Branch optim adds "restart to Windows" (windows.swift, written without a Mac too) in front of them, in the same way.
     # Round 89 adds the programs' pictures (pictures.swift), the first to be left out.
-    steps = [(['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS', '-D', 'WINDOWS', '-D', 'PICTURES'], ['main.swift', 'sizes.swift', 'operators.swift', 'windows.swift', 'pictures.swift'],
+    # Round 91 adds a Wi-Fi network's login page (portal.swift, written without a Mac too), the first to be left out.
+    steps = [(['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS', '-D', 'WINDOWS', '-D', 'PICTURES', '-D', 'PORTAL'], ['main.swift', 'sizes.swift', 'operators.swift', 'windows.swift', 'pictures.swift', 'portal.swift'],
+              'with the screen sizes, the choice of network, the restart to Windows, the programs\' pictures and the Wi-Fi login page',
+              'WARNING: the Wi-Fi login page in the menu bar tool did NOT compile (the compiler\'s words are above). The tool is\n'
+              '         built without it; everything else in the menu is as before. Tell Claude.'),
+             (['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS', '-D', 'WINDOWS', '-D', 'PICTURES'], ['main.swift', 'sizes.swift', 'operators.swift', 'windows.swift', 'pictures.swift'],
               'with the screen sizes, the choice of network, the restart to Windows and the programs\' pictures',
               'WARNING: the programs\' pictures in the menu bar tool did NOT compile (the compiler\'s words are above). The tool is\n'
               '         built without them; everything in the menu is as before. Tell Claude.'),

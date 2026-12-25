@@ -32,23 +32,26 @@ def build(fails):
 
 
 done, files, calls, apply = build([])
-assert done.returncode == 0 and 'WARNING' not in done.stdout and "with the screen sizes, the choice of network, the restart to Windows and the programs' pictures" in done.stdout, done.stdout + done.stderr
+assert done.returncode == 0 and 'WARNING' not in done.stdout and "with the screen sizes, the choice of network, the restart to Windows, the programs' pictures and the Wi-Fi login page" in done.stdout, done.stdout + done.stderr
 assert 'bin/surface-cell-menu' in files and 'Library/LaunchAgents/org.surface.cell.menu.plist' in files and len(calls) == 1
-assert '-D DISPLAY_SIZES -D OPERATORS -D WINDOWS -D PICTURES' in calls[0] and calls[0].count('.swift') == 5 and 'windows.swift' in calls[0]
+assert '-D DISPLAY_SIZES -D OPERATORS -D WINDOWS -D PICTURES -D PORTAL' in calls[0] and calls[0].count('.swift') == 6 and 'windows.swift' in calls[0]
 done, files, calls, _ = build(['WINDOWS'])
 assert done.returncode == 0 and '"restart to Windows" in the menu bar tool did NOT compile' in done.stdout and 'with the screen sizes and the choice of network' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 3 and calls[2].count('.swift') == 3 and 'operators.swift' in calls[2]
+assert 'bin/surface-cell-menu' in files and len(calls) == 4 and calls[3].count('.swift') == 3 and 'operators.swift' in calls[3]
 done, files, calls, _ = build(['PICTURES'])
 assert done.returncode == 0 and "the programs' pictures in the menu bar tool did NOT compile" in done.stdout and 'network and the restart to Windows' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 2 and 'pictures.swift' not in calls[1] and 'windows.swift' in calls[1]
+assert 'bin/surface-cell-menu' in files and len(calls) == 3 and 'pictures.swift' not in calls[2] and 'windows.swift' in calls[2]
+done, files, calls, _ = build(['PORTAL'])
+assert done.returncode == 0 and 'the Wi-Fi login page in the menu bar tool did NOT compile' in done.stdout and "Windows and the programs' pictures" in done.stdout
+assert 'bin/surface-cell-menu' in files and len(calls) == 2 and 'portal.swift' not in calls[1] and 'pictures.swift' in calls[1]
 done, files, calls, _ = build(['OPERATORS'])
 assert done.returncode == 0 and 'the choice of network in the menu bar tool did NOT compile' in done.stdout and 'Menu bar tool: with the screen sizes\n' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 4 and 'operators.swift' not in calls[3] and 'sizes.swift' in calls[3]
+assert 'bin/surface-cell-menu' in files and len(calls) == 5 and 'operators.swift' not in calls[4] and 'sizes.swift' in calls[4]
 done, files, calls, _ = build(['OPERATORS', 'DISPLAY_SIZES'])
 assert done.returncode == 0 and 'the screen sizes in the menu bar tool did NOT compile' in done.stdout and 'Menu bar tool: by itself' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 5 and calls[4].count('.swift') == 1
+assert 'bin/surface-cell-menu' in files and len(calls) == 6 and calls[5].count('.swift') == 1
 done, files, calls, _ = build(['swiftc'])
-assert done.returncode == 0 and 'the 5G menu bar tool was NOT built' in done.stdout and len(calls) == 5
+assert done.returncode == 0 and 'the 5G menu bar tool was NOT built' in done.stdout and len(calls) == 6
 assert files == ['Library/LaunchAgents/org.surface.cell.apply.plist', 'etc/cell/apply.sh'], files
 
 
