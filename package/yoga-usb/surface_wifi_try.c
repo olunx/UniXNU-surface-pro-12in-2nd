@@ -1,17 +1,20 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* The Wi-Fi component's start file (UniXNU/Ath12kWifi, src/nw_wifi.c, as it is) and, behind it in the same unit because the radio's handle is
- * private there, one thing for this machine: what to do when nothing that is sent after joining arrives (rounds 86 to 88).
+ * private there, one thing for this machine: why nothing that is sent after joining arrived, and what is done about it (rounds 86 to 89).
  *
- * Every connection so far went the same way: joining is answered, frames come in, and no data frame is acknowledged; the access point then
- * ends the connection for inactivity, so it does not see them either. Boot of build 35cfc12 brought the first two exceptions: with the owner's
- * phone as the access point, the machine's two frames of the key exchange were acknowledged, and nothing after them, not even the next frame
- * 35 ms later on the same way. Those two differ from the others in three things: the firmware sends them at a plain rate, in the highest
- * class, before the card is told that data is allowed; and they are for the access point itself, where the first frames of every other
- * connection are for everyone. So this round
- *   - joins with plain rates only (802.11a/g, no 802.11n and up) the first time: slow, but the kind of frame that is known to arrive;
- *   - when that does not help either, sends a few test frames of its own of each kind, half a second each, and says which are acknowledged;
- *   - joins anew with everything on, and sends the test frames before and after the card is told that data is allowed;
- *   - keeps what helped, in this connection and the next.
+ * Every connection went the same way: joining is answered, frames come in, no data frame of macOS is acknowledged, and the access point ends
+ * the connection for inactivity. The start of build 1a1971e found the difference. Test frames made here were acknowledged, in either class, for
+ * the access point and for everyone, by the ordinary queue and in a command; macOS's frames were not, in the same seconds on the same
+ * way (this card takes no Ethernet frames: the driver writes every header, so the "ways" of round 87 were one and the same). In a
+ * command the firmware sends a frame as it is, and round 87's were not acknowledged there either: so it is the frame. The test frames and the keys'
+ * frames carry the radio's own address as the sender; macOS's carry the one macOS thinks the interface has, and it makes a private one for each
+ * network. A frame with another sender is answered to that other address, which this card does not listen for. So:
+ *   - SurfaceWifiStack.cpp gives the interface its real address back when a join begins, so that what macOS sends and asks for is the radio's;
+ *   - every data frame is looked at here before it goes, and a sender or a receiver that is not right is put right and counted; the first
+ *     few of a connection are described in the log, without an address;
+ *   - the connection is made with all rates again; only when nothing macOS sent is acknowledged come the test frames, which now also take macOS's
+ *     last frame apart (its header, its content, both); and only when none of those arrives either, one more connection with plain rates.
+ * Round 88 also fixed a rate and freed it again; the card started over three seconds later. Nothing here touches the rate now.
  * The test frames carry a protocol number set aside for experiments and zeroes. For every kind the card's own report of what went out is
  * counted: format, rate, width, streams, class, tries and answer. No name, address or content is logged.
  * scripts/build-surface-wifi.py makes the places that read the settings below. */
@@ -25,10 +28,9 @@
 /* The words of this file lie with the data: the kernel's own constant text is full (round 85). */
 #define lx_log(level, words, ...) do { static char say[] __attribute__((section("__DATA,__data"))) = words; (lx_log)(level, say, ##__VA_ARGS__); } while (0)
 
-int nw_tx_form;                                             /* a data frame's way: 0 as the component does it, 1 header by the driver, 2 the same through the firmware, 3 in a command */
+int nw_tx_command;                                          /* 1: data frames go in a command, not through the queue */
 int nw_tx_class;                                            /* 0: the frame's own class, n: class n - 1 for every frame */
-int nw_join_plain = 1;                                      /* 1: the next connection is made without 802.11n and up */
-int nw_join_wait;                                           /* 1: the card is not told by the driver that data is allowed; this file does it */
+int nw_join_plain;                                      /* 1: the next connection is made without 802.11n and up */
 static struct { u32 data[2], other[2]; } nw_command;        /* sent in a command, data and not: acknowledged, not */
 void nw_try_command_done(const u8 *frame, u32 length, u32 status) {
   if (length < 2) return;
@@ -62,65 +64,84 @@ static void nw_air_tell(const char *of) {
   if (nw_air_more) lx_log(6, "wifi: air: %s: %u more of other kinds", of, nw_air_more);
   memset(nw_air, 0, sizeof nw_air); nw_air_more = 0; }
 
+/* Every data frame of the connection, before it goes. */
+static struct { u32 frames, sender, receiver, told; } nw_seen;
+static struct { u32 len, header; u8 class, bytes[200]; } nw_last;      /* the last one as macOS made it, for the tests below; kept in memory, never told */
+void nw_frame_check(struct sk_buff *skb, const u8 *access, const u8 *own) {
+  struct ieee80211_hdr *h = (struct ieee80211_hdr *)skb->data;
+  if (skb->protocol == htons(0x88b5)) return;               /* one of the test frames below: as it is */
+  if (skb->len < 26 || !ieee80211_is_data(h->frame_control) || !ieee80211_has_tods(h->frame_control) || ieee80211_has_fromds(h->frame_control)) return;
+  const bool sender = ether_addr_equal(h->addr2, own), receiver = ether_addr_equal(h->addr1, access);
+  nw_seen.frames++; nw_seen.sender += !sender; nw_seen.receiver += !receiver;
+  if (nw_seen.told < 8) {
+    nw_seen.told++;
+    lx_log(6, "wifi: frame %u: control %x, %u bytes, class %u, sender %s, receiver %s, for %s, number %u, protocol %x, sums left %d, at %lx", nw_seen.frames, le16_to_cpu(h->frame_control), skb->len, skb->priority,
+           sender ? "the radio" : "another", receiver ? "the access point" : "another", is_multicast_ether_addr(h->addr3) ? "everyone" : ether_addr_equal(h->addr3, access) ? "the access point" : "one",
+           le16_to_cpu(h->seq_ctrl) >> 4, ntohs(skb->protocol), skb->ip_summed == CHECKSUM_PARTIAL, (unsigned long)skb->data & 127); }
+  nw_last.len = min_t(u32, skb_headlen(skb), sizeof nw_last.bytes); nw_last.header = ieee80211_hdrlen(h->frame_control); nw_last.class = skb->priority & 7;
+  if (nw_last.header > nw_last.len) nw_last.len = 0;
+  memcpy(nw_last.bytes, skb->data, nw_last.len);
+  if (!sender) memcpy(h->addr2, own, ETH_ALEN);
+  if (!receiver) memcpy(h->addr1, access, ETH_ALEN); }
+
 /* The test frames. */
-enum { NW_ETHER = 1, NW_KEYWAY = 2, NW_QUEUE = 4, NW_COMMAND = 8, NW_ASK = 16, NW_ALL = 32, NW_PLAIN = 64 };
-static struct nw_test { char name[44]; u8 class; u16 how; u8 keep_form, keep_class; } nw_tests[] = {
+enum { NW_COMMAND = 1, NW_ASK = 2, NW_ALL = 4, NW_HEAD = 8, NW_BODY = 16 };
+static struct nw_test { char name[48]; u8 class, how, command, keep_class; } nw_tests[] = {
   {"a question to the access point, in a command", 0, NW_ASK, 0, 0},
-  {"as data goes, class 0", 0, NW_ETHER, 0, 0},
-  {"as keys go, class 7", 7, NW_KEYWAY, 2, 8},
-  {"as data goes, class 7", 7, NW_ETHER, 0, 8},
-  {"as data goes, class 0, for everyone", 0, NW_ETHER | NW_ALL, 0, 0},
-  {"as keys go, class 0", 0, NW_KEYWAY, 2, 0},
-  {"as keys go, class 7, for everyone", 7, NW_KEYWAY | NW_ALL, 2, 8},
-  {"header by the driver, class 7", 7, NW_QUEUE, 1, 8},
-  {"in a command, class 7", 7, NW_COMMAND, 3, 0},
-  {"as data goes, class 0, plain rate", 0, NW_ETHER | NW_PLAIN, 0, 0},
-  {"as data goes, class 7, plain rate", 7, NW_ETHER | NW_PLAIN, 0, 8},
+  {"class 0, to the access point", 0, 0, 0, 0},
+  {"class 0, for everyone", 0, NW_ALL, 0, 0},
+  {"class 7, to the access point", 7, 0, 0, 8},
+  {"in a command", 0, NW_COMMAND, 1, 0},
+  /* What macOS's own frames have that these have not: its header, its content, and both, from the last one that went out. */
+  {"macOS's header, zeroes", 0, NW_HEAD, 0, 0},
+  {"macOS's content behind a header made here", 0, NW_BODY, 0, 0},
+  {"macOS's frame again", 0, NW_HEAD | NW_BODY, 0, 0},
 };
 #define NW_TESTS ((int)(sizeof nw_tests / sizeof *nw_tests))
 #define NW_EACH 3                                           /* frames of one kind */
-#define NW_PLAIN_CODE ATH12K_HW_RATE_CODE(ATH12K_HW_RATE_OFDM_6M, 0, WMI_RATE_PREAMBLE_OFDM)
 
 static struct sk_buff *nw_test_frame(struct ath12k_link_vif *arvif, const struct nw_test *t, u32 mhz) {
   static const u8 snap[8] = {0xaa, 0xaa, 0x03, 0, 0, 0, 0x88, 0xb5};   /* 0x88b5: IEEE 802's number for local experiments */
   const u8 *own = arvif->ahvif->vif->addr, *ap = arvif->bssid;
-  struct sk_buff *skb = dev_alloc_skb(256); if (!skb) return NULL;
+  struct sk_buff *skb = dev_alloc_skb(512); if (!skb) return NULL;
   skb_reserve(skb, 128);
-  if (t->how & NW_ETHER) {
-    struct ethhdr *e = skb_put(skb, sizeof *e);
-    if (t->how & NW_ALL) memset(e->h_dest, 0xff, 6); else memcpy(e->h_dest, ap, 6);
-    memcpy(e->h_source, own, 6); e->h_proto = htons(0x88b5); skb->protocol = htons(0x88b5);
-    memset(skb_put(skb, 50), 0, 50);
-  } else {
+  {
     const bool ask = t->how & NW_ASK;
     struct ieee80211_hdr_3addr *h = skb_put(skb, sizeof *h); memset(h, 0, sizeof *h);
     h->frame_control = ask ? cpu_to_le16(IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_PROBE_REQ) : cpu_to_le16(IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA | IEEE80211_FCTL_TODS);
+    if (t->how & NW_HEAD && nw_last.len) {                   /* as macOS made it, its sender too */
+      skb_trim(skb, 0); memcpy(skb_put(skb, nw_last.header), nw_last.bytes, nw_last.header);
+      const u32 rest = nw_last.len - nw_last.header; void *to = skb_put(skb, rest);
+      if (t->how & NW_BODY) memcpy(to, nw_last.bytes + nw_last.header, rest); else memset(to, 0, rest);
+      skb->protocol = htons(0x88b5); goto made; }
     memcpy(h->addr1, ap, 6); memcpy(h->addr2, own, 6);
     if (!ask && (t->how & NW_ALL)) memset(h->addr3, 0xff, 6); else memcpy(h->addr3, ap, 6);
     if (ask) { static const u8 body[] = {0, 0, 1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24}; memcpy(skb_put(skb, sizeof body), body, sizeof body); }
     else {
       u8 *q = skb_put(skb, 2); q[0] = t->class; q[1] = 0;
-      memcpy(skb_put(skb, 8), snap, 8); memset(skb_put(skb, 48), 0, 48);
-      skb->protocol = t->how & NW_KEYWAY ? htons(ETH_P_PAE) : htons(0x88b5); }   /* the word that makes the driver take the keys' way; nothing in the frame */
+      const u32 rest = nw_last.len - min(nw_last.len, nw_last.header);
+      if (t->how & NW_BODY && rest) memcpy(skb_put(skb, rest), nw_last.bytes + nw_last.header, rest);
+      else { memcpy(skb_put(skb, 8), snap, 8); memset(skb_put(skb, 48), 0, 48); }
+      skb->protocol = htons(0x88b5); }
   }
-  skb->priority = t->class;
+made:
+  skb->priority = t->how & NW_HEAD && nw_last.len ? nw_last.class : t->class;
   skb_set_queue_mapping(skb, t->class == 7 ? IEEE80211_AC_VO : IEEE80211_AC_BE);
   struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb); memset(info, 0, sizeof *info);
   info->control.vif = arvif->ahvif->vif; info->band = mhz < 3000 ? NL80211_BAND_2GHZ : mhz < 5925 ? NL80211_BAND_5GHZ : NL80211_BAND_6GHZ;
   info->hw_queue = arvif->ahvif->vif->hw_queue[skb_get_queue_mapping(skb)];
-  if (t->how & NW_ETHER) info->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
   return skb; }
 
 static void nw_test_send(struct ath12k *ar, struct ath12k_link_vif *arvif, const struct nw_test *t, u32 mhz) {
   const struct ieee80211_ops *ops = ar->ab->ath12k_ops;
-  const int form = nw_tx_form;
+  const int command = nw_tx_command;
   for (int i = 0; ops && i < NW_EACH; i++) {
     struct sk_buff *skb = nw_test_frame(arvif, t, mhz); if (!skb) return;
     rcu_read_lock();
     struct ieee80211_tx_control control = {.sta = ieee80211_find_sta(arvif->ahvif->vif, arvif->bssid)};
-    nw_tx_form = t->how & NW_COMMAND ? 3 : 0;
+    nw_tx_command = t->how & NW_COMMAND ? 1 : 0;
     if (control.sta) ops->tx(ath12k_ar_to_hw(ar), &control, skb); else kfree_skb(skb);
-    nw_tx_form = form;
+    nw_tx_command = command;
     rcu_read_unlock(); } }
 
 /* What the driver knows of its peers: is the entry the frames point at the access point's? */
@@ -137,11 +158,9 @@ static void nw_try_tell(struct ath12k *ar, struct ath12k_link_vif *sta) {
   lx_log(6, "wifi: sending: %d peers, %d the access point, %d allowed", n, access, allowed);
 }
 
-/* The course of one connection. Kinds of joining: 0 plain rates only, 1 everything, data allowed in steps (this file tells the card), 2 everything as the component does it. */
-static char nw_join_name[][32] = {"plain rates only", "all rates, data allowed in steps", "all rates"};
-static struct {
-  int join, joined, done, test, phase, asked_anew, kept; u32 since, step_at; u32 acked, given, command[2], other[2];
-  int plain_set, best; } nw_try;
+/* The course of one connection. Kinds of joining: 0 all rates, as the component does it; 1 plain rates only. */
+static char nw_join_name[][20] = {"all rates", "plain rates only"};
+static struct { int join, joined, done, test, best, asked_anew; u32 since, step_at, acked, given, command[2], other[2]; } nw_try;
 
 static void nw_counts(struct ath12k *ar, u32 *acked, u32 *given) {
   const struct ath12k_device_dp_stats *st = &ath12k_ab_to_dp(ar->ab)->device_stats;
@@ -150,77 +169,55 @@ static void nw_counts(struct ath12k *ar, u32 *acked, u32 *given) {
 static void nw_mark(struct ath12k *ar) {
   nw_counts(ar, &nw_try.acked, &nw_try.given);
   memcpy(nw_try.command, nw_command.data, sizeof nw_command.data); memcpy(nw_try.other, nw_command.other, sizeof nw_command.other); }
-static void nw_plain_rate(struct ath12k *ar, struct ath12k_link_vif *sta, int on) {
-  if (nw_try.plain_set == on) return;
-  nw_try.plain_set = on;
-  const int r = ath12k_wmi_set_peer_param(ar, sta->bssid, sta->vdev_id, WMI_PEER_PARAM_FIXED_RATE, on ? NW_PLAIN_CODE : WMI_FIXED_RATE_NONE);
-  lx_log(6, "wifi: sending: plain rate %s (%d)", on ? "fixed" : "free again", r); }
 
-/* The next connection's kind. A place for the settings the mainline parts read when a connection is made. */
-static void nw_next_join(int kind) { nw_try.join = kind; nw_join_plain = kind == 0; nw_join_wait = kind == 1; }
-void nw_wifi_try_setup(int kind) { nw_next_join(kind); }
-
-/* Steps of the second kind: 0 nothing said yet, 1 the card is told that data is allowed, 2 the country's list is sent again, as the driver does it then. */
-static void nw_allow(struct ath12k *ar, struct ath12k_link_vif *sta, int phase) {
-  int r = 0;
-  if (phase == 1) r = ath12k_wmi_set_peer_param(ar, sta->bssid, sta->vdev_id, WMI_PEER_AUTHORIZE, 1);
-  else if (ath12k_wmi_supports_6ghz_cc_ext(ar) && ar->ab->reg_info[ar->pdev_idx]) {
-    ath12k_ar_to_ah(ar)->regd_updated = false;
-    r = ath12k_reg_handle_chan_list(ar->ab, ar->ab->reg_info[ar->pdev_idx], sta->ahvif->vdev_type, sta->ahvif->vif->bss_conf.power_type); }
-  else r = 1;
-  lx_log(6, "wifi: sending: %s (%d)", phase == 1 ? "the card is told that data is allowed" : "the country's list again", r); }
+/* The next connection's kind. A place for the setting the mainline part reads when a connection is made. */
+void nw_wifi_try_setup(int kind) { nw_try.join = kind; nw_join_plain = kind; }
 
 /* About twice a second from the board's thread, the one that calls nw_wifi_step. `allowed` 0: only watch. */
 void nw_wifi_tx_follow(u32 now, int allowed) {
   struct nw_wifi_status state; nw_wifi_status_get(&state);
   if (!g_hw || state.state != NW_STA_UP) {
-    if (nw_try.joined) { nw_try.joined = 0; nw_try.plain_set = 0; if (!nw_try.kept) { nw_tx_form = 0; nw_tx_class = 0; } nw_air_tell("until the end"); }
+    if (nw_try.joined) {
+      nw_try.joined = 0;
+      lx_log(6, "wifi: sending: the connection ended after %u ms: %u data frames, %u with another sender, %u with another receiver, put right", now - nw_try.since, nw_seen.frames, nw_seen.sender, nw_seen.receiver);
+      memset(&nw_seen, 0, sizeof nw_seen); nw_air_tell("until the end"); }
     return; }
   struct ath12k *ar = ath12k_ah_to_ar(g_hw->priv, 0);
   struct ath12k_link_vif *arvif, *sta = NULL;
   list_for_each_entry(arvif, &ar->arvifs, list) if (arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA && arvif->is_up) { sta = arvif; break; }
   if (!sta) return;
   if (!nw_try.joined) {
-    nw_try.joined = 1; nw_try.done = 0; nw_try.test = -1; nw_try.phase = 0; nw_try.best = -1; nw_try.since = now; nw_try.step_at = now;
-    lx_log(6, "wifi: sending: joined, %s, form %d, class %d", nw_join_name[nw_try.join], nw_tx_form, nw_tx_class - 1);
+    nw_try.joined = 1; nw_try.done = 0; nw_try.test = -1; nw_try.best = -1; nw_try.since = now; nw_try.step_at = now;
+    lx_log(6, "wifi: sending: joined, %s, command %d, class %d", nw_join_name[nw_try.join], nw_tx_command, nw_tx_class - 1);
     nw_try_tell(ar, sta); nw_mark(ar); return; }
   u32 acked, given; nw_counts(ar, &acked, &given);
   const u32 commands = nw_command.data[0] - nw_try.command[0];
   if (nw_try.done) return;
   if (nw_try.test < 0) {                                    /* what macOS sends by itself, for three seconds */
-    if (acked != nw_try.acked || commands) {
-      if (nw_try.join == 1 && !nw_try.phase) { nw_allow(ar, sta, 1); nw_allow(ar, sta, 2); nw_try.phase = 2; }
-      if (now - nw_try.since < 3000) return;
-      nw_try.done = 1; nw_try.kept = 1;
-      lx_log(6, "wifi: sending: acknowledged with \"%s\": %u of %u after %u ms; kept", nw_join_name[nw_try.join], acked - nw_try.acked + commands, given - nw_try.given, now - nw_try.since);
-      nw_air_tell("what macOS sent"); return; }
-    if (now - nw_try.since < (nw_try.join == 1 ? 1000u : 3000u)) return;
-    lx_log(6, "wifi: sending: none of %u frames acknowledged in %u ms with \"%s\"", given - nw_try.given, now - nw_try.since, nw_join_name[nw_try.join]);
+    if (now - nw_try.since < 3000) return;
+    if (given == nw_try.given && !commands && now - nw_try.since < 20000) return;      /* nothing was sent yet: nothing to judge */
+    if (given == nw_try.given) allowed = 0;
+    lx_log(6, "wifi: sending: %u of %u acknowledged in %u ms with \"%s\"; %u frames of data, %u with another sender, %u with another receiver, put right", acked - nw_try.acked + commands, given - nw_try.given,
+           now - nw_try.since, nw_join_name[nw_try.join], nw_seen.frames, nw_seen.sender, nw_seen.receiver);
     nw_air_tell("what macOS sent");
-    if (!allowed) { nw_try.done = 1; return; }
+    if (acked != nw_try.acked || commands || !allowed) { nw_try.done = 1; return; }
     nw_try.test = 0; nw_mark(ar); nw_try.step_at = now; nw_test_send(ar, sta, &nw_tests[0], state.freq_mhz); return; }
   if (now - nw_try.step_at < 600) return;
   /* The result of the test that ran. */
   const struct nw_test *t = &nw_tests[nw_try.test];
   const u32 good = t->how & NW_ASK ? nw_command.other[0] - nw_try.other[0] : acked - nw_try.acked + commands;
   const u32 all = t->how & NW_ASK ? good + nw_command.other[1] - nw_try.other[1] : given - nw_try.given + commands + nw_command.data[1] - nw_try.command[1];
-  lx_log(6, "wifi: test: %s%s: %u of %u acknowledged", nw_try.join == 1 ? nw_try.phase == 0 ? "[not allowed yet] " : nw_try.phase == 1 ? "[allowed] " : "[allowed, list sent] " : "", t->name, good, all);
+  lx_log(6, "wifi: test: %s: %u of %u acknowledged", t->name, good, all);
   nw_air_tell("this test");
-  if (good && !(t->how & NW_ASK) && nw_try.best < 0) nw_try.best = nw_try.test;
-  int next = nw_try.test + 1;
-  if (nw_try.join == 1 && nw_try.phase < 2 && next == 3) { nw_allow(ar, sta, ++nw_try.phase); next = 0; }   /* the first three once more after each step */
-  if (next < NW_TESTS) {
-    nw_plain_rate(ar, sta, (nw_tests[next].how & NW_PLAIN) != 0);
-    nw_try.test = next; nw_mark(ar); nw_try.step_at = now; nw_test_send(ar, sta, &nw_tests[next], state.freq_mhz); return; }
+  if (good && !(t->how & (NW_ASK | NW_HEAD | NW_BODY)) && nw_try.best < 0) nw_try.best = nw_try.test;
+  const int next = nw_try.test + 1;
+  if (next < NW_TESTS) { nw_try.test = next; nw_mark(ar); nw_try.step_at = now; nw_test_send(ar, sta, &nw_tests[next], state.freq_mhz); return; }
   nw_try.done = 1;
   if (nw_try.best >= 0) {                                   /* something arrived: everything goes that way from now on */
-    t = &nw_tests[nw_try.best]; nw_try.kept = 1;
-    nw_plain_rate(ar, sta, (t->how & NW_PLAIN) != 0); nw_tx_form = t->keep_form; nw_tx_class = t->keep_class;
-    lx_log(6, "wifi: sending: from now on \"%s\"", t->name); return; }
-  nw_plain_rate(ar, sta, 0);
-  if (nw_try.asked_anew < 2) {                              /* the next kind of joining, twice a start at most; macOS joins a network it knows by itself */
-    nw_try.asked_anew++; nw_next_join((nw_try.join + 1) % 3);
-    lx_log(6, "wifi: sending: nothing arrived; the connection is ended, the next is made with \"%s\"", nw_join_name[nw_try.join]);
+    t = &nw_tests[nw_try.best]; nw_tx_command = t->command; nw_tx_class = t->keep_class;
+    lx_log(6, "wifi: sending: frames made here arrive (\"%s\"), macOS's did not: command %d, class %d from now on", t->name, nw_tx_command, nw_tx_class - 1); }
+  if (nw_try.best < 0 && !nw_try.asked_anew) {                                 /* nothing arrives, not even these: the other kind of joining, once a start; macOS joins a network it knows by itself */
+    nw_try.asked_anew = 1; nw_wifi_try_setup(!nw_try.join);
+    lx_log(6, "wifi: sending: the connection is ended, the next is made with \"%s\"", nw_join_name[nw_try.join]);
     ieee80211_connection_loss(sta->ahvif->vif); }
-  else lx_log(6, "wifi: sending: nothing arrived");
 }

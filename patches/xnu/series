@@ -28,3 +28,4 @@ surface-pipe2-registers.patch
 surface-shared-region-signal.patch
 surface-no-zero-cpu-frequency.patch
 surface-necp-signing-identifier.patch
+surface-own-clock-name.patch

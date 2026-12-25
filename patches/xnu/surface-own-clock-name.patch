@@ -1,0 +1,36 @@
+The kernel's name for the clock that goes on through a sleep (round 89). surface_clock_ctl.c answers it since round 84 under Apple's name,
+kern.monotonicclock_usecs. macOS's own time library looks for that name too: where it is there, it takes the machine for one with Apple's clock chip and
+asks for more of it (kern.monotonicclock_rate_usecs), which is not here, and ends the program ("Invalid RTC bear trap"). The location service
+ended that way a second after every start since the first start with that build (2026-12-24, 05:40 UTC), and the Wi-Fi settings waited for it. Under a name of our
+own only the kernel finds it.
+
+diff --git a/osfmk/kern/clock.c b/osfmk/kern/clock.c
+index 119f8ba..ce62a32 100644
+--- a/osfmk/kern/clock.c
++++ b/osfmk/kern/clock.c
+@@ -1054,12 +1054,12 @@ clock_initialize_calendar(void)
+ 
+ #if ENABLE_LEGACY_CLOCK_CODE
+ 	/*
+-	 * If the platform has a monotonic clock, use kern.monotonicclock_usecs
++	 * If the platform has a monotonic clock, use kern.surface_clock_usecs
+ 	 * to estimate the sleep/wake time, otherwise use the UTC time to estimate
+ 	 * the sleep time.
+ 	 */
+ 	size = sizeof(monotonic_time);
+-	if (kernel_sysctlbyname("kern.monotonicclock_usecs", &monotonic_time, &size, NULL, 0) != 0) {
++	if (kernel_sysctlbyname("kern.surface_clock_usecs", &monotonic_time, &size, NULL, 0) != 0) {
+ 		has_monotonic_clock = 0;
+ 		os_log(OS_LOG_DEFAULT, "%s system does not have monotonic clock\n", __func__);
+ 	} else {
+@@ -1281,8 +1281,8 @@ clock_wakeup_calendar_legacy(void)
+ 		 * Get monotonic time with corresponding sys time
+ 		 */
+ 		size = sizeof(monotonic_time);
+-		if (kernel_sysctlbyname("kern.monotonicclock_usecs", &monotonic_time, &size, NULL, 0) != 0) {
+-			panic("%s: could not call kern.monotonicclock_usecs", __func__);
++		if (kernel_sysctlbyname("kern.surface_clock_usecs", &monotonic_time, &size, NULL, 0) != 0) {
++			panic("%s: could not call kern.surface_clock_usecs", __func__);
+ 		}
+ 		wake_abs = monotonic_time.mach_time;
+ 		absolutetime_to_microtime(wake_abs, &wake_sys_sec, &wake_sys_usec);

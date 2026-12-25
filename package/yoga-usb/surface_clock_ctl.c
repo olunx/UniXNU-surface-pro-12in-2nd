@@ -12,6 +12,8 @@
  * calendar at the start of IOKit, and this sysctl is registered before that with the kernel's own (CTLFLAG_KERN: the kernel itself
  * reads it, which a sysctl without that flag refuses). The kernel requires the
  * monotonic clock never to be behind the system time: the system time is read first, and a second is added.
+ * Since round 89 the name is our own, kern.surface_clock_usecs, here and in the kernel (patches/xnu/surface-own-clock-name.patch): macOS's time
+ * library took Apple's name for a clock chip that is not here, and the location service ended itself over it at every start.
  * Built with the BSD side's flags, as surface_cell_ctl.c is. */
 #include <kern/clock.h>
 #include <sys/param.h>
@@ -38,5 +40,5 @@ surface_monotonic_clock SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, &now, sizeof(now));
 }
 
-SYSCTL_PROC(_kern, OID_AUTO, monotonicclock_usecs, CTLTYPE_STRUCT | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, NULL, 0, surface_monotonic_clock, "S,latched_time",
+SYSCTL_PROC(_kern, OID_AUTO, surface_clock_usecs, CTLTYPE_STRUCT | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, NULL, 0, surface_monotonic_clock, "S,latched_time",
     "Microseconds that go on through a sleep, with the system time at the same moment");
