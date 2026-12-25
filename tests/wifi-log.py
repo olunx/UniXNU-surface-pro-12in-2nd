@@ -59,11 +59,17 @@ ICONS = '''2026-12-24 10:01:00.100 E  iconservicesagent[467:1a] Failed to draw i
 2026-12-24 10:01:00.200 E  iconservicesagent[467:1b] Failed to draw icon 0x7ff1 11111111-2222-3333-4444-555555555556
 2026-12-24 10:01:01.200 Df iconservicesagent[467:1b] drew one
 '''
+PORTAL = '''2026-12-25 10:02:00.100 Df captiveagent[1067:1a] en0: probing http://captive.apple.com/hotspot-detect.html
+2026-12-25 10:02:01.100 Df captiveagent[1067:1a] en0: result captive, SSID CafeGuest, page https://login.example.net/x?mac=12:34:56:78:9a:bc from 10.1.2.3
+'''
+SETTINGS = '''2026-12-25 10:03:00.100 Df Wi-Fi[900:1a] hotspot list 0x7ff0 is empty
+2026-12-25 10:03:01.100 Df Wi-Fi[900:1b] hotspot list 0x7ff1 is empty
+'''
 REPORT = '{"app_name":"usermanagerd","timestamp":"2026-12-23 13:10:55.00 +0800"}\n{\n  "exception" : {"type":"EXC_CRASH","signal":"SIGABRT"},\n' \
          '  "termination" : {"code":6,"indicator":"Abort trap: 6"},\n  "asi" : {"libsystem_c.dylib":["abort() called"]},\n  "threads" : []\n}\n'
 
 
-def run(script, bootargs, sample=True, wake=False, pictures=None, location='well'):
+def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / 'log.txt').write_text(LOG)
@@ -80,11 +86,15 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         (work / 'db/locationd').mkdir(parents=True)
         (store / 'one.isdata').touch()
         (store / 'two.isdata').touch()
+        (work / 'portal.txt').write_text(PORTAL)
+        (work / 'settings.txt').write_text(SETTINGS)
+        if portal:
+            (work / 'surface-portal.txt').write_text(portal)
         if pictures:
             (work / 'surface-pictures.txt').write_text(pictures)
         (work / 'place.txt').write_text("2026-12-24 10:00:01.000 E  locationd[90:1] *** Terminating app due to uncaught exception 'X', reason: 'no such clock'\n2026-12-24 10:00:01.100 Df locationd[90:1] at 1.23, 4.56\n")
         (work / 'reports/usermanagerd-2026-12-23-131055.ips').write_text(REPORT)
-        tools = {'log': 'case "$*" in config*) ;; *locationd*) cat "%s";; *iconservices*) cat "%s";; *coreaudiod*) cat "%s";; *xpcproxy*) cat "%s";; *launchd*) cat "%s";; *) cat "%s";; esac' % (work / 'place.txt', work / 'icons.txt', work / 'audio.txt', work / 'proxy.txt', work / 'launchd.txt', work / 'log.txt'),
+        tools = {'log': 'case "$*" in config*) ;; *captiveagent*) cat "%s";; *ControlCenter*) cat "%s";; *locationd*) cat "%s";; *iconservices*) cat "%s";; *coreaudiod*) cat "%s";; *xpcproxy*) cat "%s";; *launchd*) cat "%s";; *) cat "%s";; esac' % (work / 'portal.txt', work / 'settings.txt', work / 'place.txt', work / 'icons.txt', work / 'audio.txt', work / 'proxy.txt', work / 'launchd.txt', work / 'log.txt'),
                  'ps': 'echo "  205 01:11 /usr/libexec/airportd"; echo "  311 00:40 /private/var/ngpu/bin/unixnu-absentd"; echo "  9 00:01 /usr/sbin/other"; echo "  310 01:02 /usr/sbin/coreaudiod"',
                  'sample': ('while [ $# -gt 0 ]; do [ "$1" = -file ] && out=$2; shift; done; cat > "$out" <<\'EOF\'\n' + SAMPLE + 'EOF') if sample
                            else 'echo "sample: cannot examine process" >&2; exit 1',
@@ -132,10 +142,11 @@ kept = [l[len('Surface icons kept: '):] for l in lines if l.startswith('Surface 
 draws = [l for l in lines if l.startswith('Surface icons sample: ')]
 icons = [l[len('Surface icons: '):] for l in lines if l.startswith('Surface icons: ')]
 page = [l for l in lines if l.startswith('Surface settings sample: ')]
-assert sorted(s for s in slept if s not in ('20', '15')) == ['30', '300', '45', '60'] and slept.count('20') == 90 and slept.count('15') == 40
+assert sorted(s for s in slept if s not in ('20', '15')) == ['30', '300', '40', '45', '60'] and slept.count('20') == 90 and slept.count('15') == 40
+assert [l.split() for l in out.splitlines() if 'settings log' in l] == ['Surface settings log: 2 Wi-Fi[N] hotspot list 0xN is empty'.split()] and 'Surface login' not in out, out
 place = lambda: [l[len('Surface location: '):] for l in out.splitlines() if l.startswith('Surface location: ')]
 assert place() == ['started 1 times'], place()
-assert len(p2p) + len(respawn) + len(why) + len(later) + len(sample) + len(icons) + len(page) + len(kept) + len(draws) + 1 == len(lines)
+assert len(p2p) + len(respawn) + len(why) + len(later) + len(sample) + len(icons) + len(page) + len(kept) + len(draws) + 2 == len(lines)
 assert len(page) == 2 * len(sample) and 'mach_msg2_trap' in page[3]          # the page's, then airportd's
 assert len(icons) == 2 and icons[0] == icons[1], icons
 assert icons[0].split()[0] == '2' and 'iconservicesagent[N] Failed to draw icon 0xN <id>' in icons[0], icons
@@ -180,4 +191,8 @@ out, slept, did = run(script, 'surface-on=wifi:4', location='never', pictures='l
 assert did['killed'] == [] and 'icons seen' not in out              # the tool is not done: nothing is ended
 assert place()[0] == 'started 9 times' and "reason: 'no such clock'" in place()[1] and place()[-1].startswith('still ends itself: left out') and '4.56' not in out, place()
 assert did['place'] == ['enable system/com.apple.locationd', 'disable system/com.apple.locationd', 'bootout system/com.apple.locationd'] and did['set'] == [], did
+out, slept, did = run(script, 'surface-on=wifi:4', portal='connection 1: an address\nconnection 1, question 1: a login page answers (302)\n')
+login = [l for l in out.splitlines() if l.startswith('Surface login')]
+assert login[:2] == ['Surface login page: connection 1: an address', 'Surface login page: connection 1, question 1: a login page answers (302)'] and len(login) == 4, login      # told once
+assert 'probing http://<page>' in login[2] and 'result captive' in login[3] and not any(w in out for w in ('CafeGuest', 'example.net', '12:34', '10.1.2.3')), login
 print('PASS: Wi-Fi service log job: who runs, how crashes ended, the peer-to-peer service\'s state, the later lines, the sample\'s call graph; the audio service\'s lines when the sound device is asked for; the Wi-Fi page\'s sample; the power service\'s lines after a wake; the store of app pictures and its services; the location service; names and addresses out; nothing without Wi-Fi')

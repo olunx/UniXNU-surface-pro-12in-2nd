@@ -53,6 +53,10 @@ Round 89, on what the log of build 1a1971e says:
    program's picture after login (package/cell-menu/pictures.swift) and counts how many are the program's own ('Surface icons seen:'); then the
    program that shows the list is ended once, and the system starts it again when the list is opened: it asks the filled store.
 
+Round 91, on what the owner saw in build 0cd59d3: the network with the login page is joined and has an address, and the system's assistant
+does not open: the menu bar tool's note about the login page ('Surface login page:') and the assistant's own words ('Surface login log:', web addresses
+left out); and a phone's hotspot that the menu bar lists and System Settings does not: what that page says ('Surface settings log:').
+
 It also removes the launchd agent of round 62 (GIGACAGE_ENABLED), which stays on the Data volume once written. No program of Apple's
 is changed, taken apart or run by hand.
 
@@ -146,11 +150,24 @@ PAGE = ("/usr/bin/sample Wi-Fi 5 20 -wait -mayDie -file /private/tmp/surface-pag
         "/usr/bin/sample airportd 3 20 -mayDie -file /private/tmp/surface-page-b.txt > /dev/null 2>&1; "
         "for part in a b; do " + GRAPH + " /private/tmp/surface-page-$part.txt 2>/dev/null | /usr/bin/head -n 150; done | "
         "/usr/bin/cut -c1-200 | /usr/bin/sed 's/^/Surface settings sample: /' > /dev/console; "
-        "/bin/rm -f /private/tmp/surface-page-a.txt /private/tmp/surface-page-b.txt")
-WAKES = ("wakes=0; round=0; woke=$(/usr/sbin/sysctl -n kern.waketime); "
-         "while [ $round -lt 90 ] && [ $wakes -lt 3 ]; do round=$((round + 1)); /bin/sleep 20; "
+        "/bin/rm -f /private/tmp/surface-page-a.txt /private/tmp/surface-page-b.txt; "
+        # Round 91: a phone's hotspot is in the menu bar's list and not in this page's: what the page and airportd say of hotspots and of the list.
+        "/bin/sleep 40; /usr/bin/log show --last 90s --info --style compact --predicate "
+        "'process == \"Wi-Fi\" OR ((process == \"airportd\" OR process == \"ControlCenter\" OR process == \"sharingd\") AND (eventMessage CONTAINS[c] \"hotspot\" OR eventMessage CONTAINS[c] \"tether\"))' 2>&1 | "
+        "/usr/bin/grep -v -E 'Timestamp|iconservices|SkyLight|AppKit' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' -e 's/0x[0-9a-f]+/0xN/g' | "
+        "/usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | /usr/bin/head -n 90 | " + MASK + " | /usr/bin/sed 's/^/Surface settings log: /' > /dev/console")
+# Round 91: the menu bar tool notes each new Wi-Fi connection and what answered there (package/cell-menu/portal.swift). A minute or so after a new note:
+# the note, and what the system's own login assistant said in that time (six times at most).
+PORTAL = ("if [ $portals -lt 6 ] && [ -f $note ] && [ ! -L $note ]; then size=$(/usr/bin/wc -l < $note); if [ \"$size\" != \"$had\" ]; then "
+          "if [ \"$size\" = \"$seen\" ]; then had=$size; portals=$((portals + 1)); /usr/bin/tail -n 8 $note | /usr/bin/cut -c1-160 | /usr/bin/sed 's/^/Surface login page: /' > /dev/console; "
+          "/usr/bin/log show --last 3m --info --style compact --predicate "
+          "'process == \"captiveagent\" OR process CONTAINS \"Captive\" OR ((process == \"configd\" OR process == \"airportd\" OR process == \"symptomsd\") AND eventMessage CONTAINS[c] \"captive\")' 2>&1 | "
+          "/usr/bin/grep -v Timestamp | /usr/bin/sed -E -e 's/^[0-9-]+ //' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' -e 's#(https?)://[^ ,;)]*#\\1://<page>#g' | /usr/bin/tail -n 70 | " + MASK +
+          " | /usr/bin/sed 's/^/Surface login log: /' > /dev/console; else seen=$size; fi; fi; fi; ")
+WAKES = ("wakes=0; round=0; woke=$(/usr/sbin/sysctl -n kern.waketime); portals=0; had=; seen=; note=/private/tmp/surface-portal.txt; "
+         "while [ $round -lt 90 ]; do round=$((round + 1)); /bin/sleep 20; " + PORTAL +
          "now=$(/usr/sbin/sysctl -n kern.waketime); "
-         "if [ \"$now\" != \"$woke\" ]; then woke=$now; wakes=$((wakes + 1)); "
+         "if [ $wakes -lt 3 ] && [ \"$now\" != \"$woke\" ]; then woke=$now; wakes=$((wakes + 1)); "
          "/usr/bin/pmset -g log 2>&1 | /usr/bin/grep -E 'is slow|[Tt]imed ?out|Delays|Entering Sleep|DarkWake|Wake from|Wake reason' | /usr/bin/tail -n 25 | "
          "/usr/bin/tr -s ' \t' ' ' | " + MASK + " | /usr/bin/sed 's/^/Surface power log: /' > /dev/console; fi; done")
 SCRIPT = (
