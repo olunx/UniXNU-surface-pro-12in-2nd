@@ -177,6 +177,8 @@ jobs:
           # The display driver at the revision this port's display code is written against (tools/build-local.sh, GOP_REVISION, says why).
           git -C "$UNIXNU_OUT_DIR/tree/drivers/GopFramebuffer" fetch --quiet origin 2bb3503f0d6206a14011abe5104448e82700f19d
           git -C "$UNIXNU_OUT_DIR/tree/drivers/GopFramebuffer" checkout --quiet --detach 2bb3503f0d6206a14011abe5104448e82700f19d
+          # Without this the framework's next step moves it back to its own revision (tools/build-local.sh says where).
+          git config submodule.drivers/GopFramebuffer.update none
           python3 "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/tests/weak-imports.py" . "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu"
           ./unixnu build kernel --skip-prelink
 
