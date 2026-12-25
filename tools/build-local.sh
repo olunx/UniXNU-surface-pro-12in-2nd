@@ -363,6 +363,11 @@ gop="$UNIXNU_OUT_DIR/tree/drivers/GopFramebuffer"
 as_pinned "$gop"
 git -C "$gop" cat-file -e "$GOP_REVISION^{commit}" 2>/dev/null || git -C "$gop" fetch --quiet origin "$GOP_REVISION"
 git -C "$gop" checkout --quiet --detach "$GOP_REVISION"
+# Every build step of the framework brings each component without local changes back to the framework's own revision (its
+# scripts/unixnu/feeds.py, update_submodules: git submodule update), which undid the line above in the first local build of the new
+# framework (2026-12-25; the display step then met revision c24022f). Git's own setting for a submodule that is not to be moved keeps
+# it; it is set here, after the component exists, because the same setting would also keep a new checkout from fetching it.
+git -C UniXNU config submodule.drivers/GopFramebuffer.update none
 # The kernel's link cannot leave a weak import undefined, and it is the build's last step: see now that the CPU driver's all have a definition.
 python3 UniXNU-surface-pro-12in-2nd/tests/weak-imports.py UniXNU "$armcpu"
 (cd UniXNU && ./unixnu build kernel --skip-prelink)
