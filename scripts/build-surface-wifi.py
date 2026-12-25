@@ -77,6 +77,30 @@ change('mac80211/mlme.c',
 change('ath12k-src/dp_htt.c',
        ("\t\t\tif (peer->delayba_flag)\n\t\t\t\tath12k_copy_to_bar(peer, usr_stats);\n\t\t}\n\t}\n",
         "\t\t\tif (peer->delayba_flag)\n\t\t\t\tath12k_copy_to_bar(peer, usr_stats);\n\t\t}\n\t}\n\t{ extern void nw_try_ppdu(const struct htt_ppdu_stats_info *p); nw_try_ppdu(ppdu_info); }\n"))
+# Round 90: an open network after one with a password (build 91cc3ac: the phone's hotspot, then a network with a login page, 5 tries, every access
+# point answered the first step and the second never went out). The joining program names the encryption version of the network before
+# along with "no encryption"; the component refuses that pair. Without a cipher there is no version: the network is open. A refused
+# step is now said in the log, with its number. The changed copy is written beside the prepared sources; the component's own stays.
+def open_join(text):
+    for old, new in (
+        ("    if ((wpa_versions & ~valid_versions) || (pairwise ? !wpa_versions : wpa_versions != 0)) return -EINVAL;\n",
+         "    if (!pairwise && !group && !akm && wpa_versions && !(wpa_versions & ~valid_versions)) {\n"
+         "      lx_log(6, \"wifi: joining: an open network with encryption version %x of the last one: taken as open\", wpa_versions); wpa_versions = 0; }\n"
+         "    if ((wpa_versions & ~valid_versions) || (pairwise ? !wpa_versions : wpa_versions != 0)) {\n"
+         "      lx_log(6, \"wifi: joining: versions %x with ciphers %x, %x, %x do not fit\", wpa_versions, pairwise, group, akm); return -EINVAL; }\n"),
+        ("  case NW_CONTROL_ASSOCIATE: return common_error(associate(rdev, request));\n",
+         "  case NW_CONTROL_ASSOCIATE: {\n    int result = associate(rdev, request);\n"
+         "    if (result) lx_log(6, \"wifi: joining: the second step was refused: %d\", result);\n    return common_error(result);\n  }\n"),
+        ("    int result = authenticate(rdev, request);\n",
+         "    int result = authenticate(rdev, request);\n    if (result) lx_log(6, \"wifi: joining: the first step was refused: %d\", result);\n")):
+        if text.count(old) != 1:
+            raise SystemExit('the Wi-Fi component changed: look at the join of an open network again')
+        text = text.replace(old, new)
+    return text
+
+
+control = module / 'out/nw_cfg80211_control.c'
+control.write_text(open_join((module / 'src/nw_cfg80211_control.c').read_text()))
 clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
 resource = subprocess.run([clang, '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip() + '/include'
 flags = ['-target', TRIPLE, '-mkernel', '-Os', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing', '-fwrapv',
@@ -113,6 +137,8 @@ for line in (module / 'tools/sources.txt').read_text().splitlines():
         src = module / name
     if name == 'src/nw_wifi.c':                             # the same file with this machine's addition behind it
         src = Path(__file__).resolve().parents[1] / 'package/yoga-usb/surface_wifi_try.c'
+    if name == 'src/nw_cfg80211_control.c':
+        src = control
     obj = out / (('w7_' if '/wifi7/' in str(src) else tree + '_' if tree else '') + src.stem + '.o')
     extra = trees.get(tree, trees['ath12k'] if name.startswith('src/') else [])
     if name.startswith('src/nw_cfg80211_') or name == 'src/nw_awdl_bridge.c': extra = trees['cfg80211']

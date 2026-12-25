@@ -112,7 +112,8 @@ void logLine(int level, const char *line)
     if (level > 6 || has(line, "chan scan list") || has(line, "mac channel [") || has(line, "scan result") || has(line, "address") || has(line, "ssid ")) return;
     uint32_t h = 2166136261u;
     for (const char *c = line; *c; ++c) h = (h ^ static_cast<uint8_t>(*c)) * 16777619u;
-    for (const uint32_t r : recent) if (r == h) return;
+    // The steps of a join are always told: in build 91cc3ac each access point's "authenticated" but the first was left out as a repetition.
+    if (strncmp(line, "wlan0:", 6)) for (const uint32_t r : recent) if (r == h) return;
     memmove(&recent[1], &recent[0], sizeof(recent) - sizeof(recent[0]));
     recent[0] = h;
     // The firmware's own counts (round 85) come as many lines, rarely: they have their own allowance.
