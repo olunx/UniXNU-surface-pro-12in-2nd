@@ -85,7 +85,8 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Cost of the sharp sizes | 🟡 | Every frame is reduced on the CPU (about 16 ms a frame for 2560×1706 on the build host); the GPU's direct path is not used for them |
 | Menu bar height | 🧪 | Changed to fit this panel; no report yet |
 | CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. No scaling |
-| CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain |
+| CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain. The framework's CPU driver has a way to power idle cores down since the upgrade (off; it needs a kernel hook this port does not carry yet) |
+| Native Metal (no Vulkan layer) | ⬜ | The framework's NativeMetal drives the Adreno 740 and 750 only; see [What is next](#what-is-next) |
 | Memory above 6 GiB | ❌ | A 14 GiB window was tried and is unreliable |
 | System disk speed | ✅ | USB 3 at 10 Gb/s with a cable that carries the fast lanes (build `9e014ea`): the plain start finds the disk on the fast port, on the firmware's settings. With a USB 2 cable it runs at about 18 MB/s and booting is slow; every trial before that build was made with such a cable. Moving the system to the internal disk is still the plan |
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
@@ -185,11 +186,13 @@ The menu holds only what is in use. Every other switch is still in the code and 
 
 ## What is next
 
-On the `framework` branch (not yet built or run): the move to the present UniXNU framework, `UniXNU/UniXNU` `4a9aab7`, from the fork revision this port was built against. Everything follows the framework's pins except the display driver, which stays at its old revision for the first start. `main` keeps the last version that ran on the device until the new one has too. After it: signing in to an Apple account, the display driver brought up to date, the framework's newer Metal path.
+Layer 1's basics run on `main`. One thing is open there: System Settings shows no Personal Hotspot section (the menu bar does, and joining works).
 
-Layer 1 first, in this order: Wi‑Fi, sound, and sleep's remaining parts (waking by a touch, sleep with a radio on).
+Now, on the `framework` branch (written, not yet built or run): the move to the present UniXNU framework, `UniXNU/UniXNU` `4a9aab7`, from the fork revision this port was built against. Everything follows the framework's pins except the display driver, which stays at its old revision for the first start. `main` keeps the last version that ran on the device until the new one has too. After it boots: signing in to an Apple account, then the display driver brought up to date.
 
-Then layer 2: the system on the internal disk for speed (this erases Windows and waits for the owner's backup and explicit go-ahead), CPU idle states, multi-touch, more memory, an external display, the cameras.
+Then layer 2: macOS on the internal disk beside Windows (Windows stays for emergencies; nothing is written to the internal disk until the owner says so), CPU idle states and the power used while asleep, multi-touch, more memory, an external display, the cameras. Several of these are written on the `optim` branch and have not run on the device.
+
+The framework's native Metal path was read on 2026-12-25 and is not taken. `NativeMetal` `7b8620c` accepts the Adreno 740 and 750 only: its command emitter (about 28,000 lines) is written for the A7xx register layout and has no A8xx code. This machine's X2-45 is a second-generation A8xx part, so the port stays on metal2vulkan + Turnip, which the framework marks as deprecated but keeps, and whose A8xx support is Mesa's own. A fork with an Adreno 830 emitter exists ([mccding/Snapdragon8Elite-Hackintosh](https://github.com/mccding/Snapdragon8Elite-Hackintosh)); it is for the first A8xx generation, another kernel driver and an older NativeMetal. The kernel driver here is the one NativeMetal talks to, so what is missing is the A8xx emitter: a large layer 2 item, or this GPU's parameters only once A8xx support exists upstream.
 
 ## Repository layout
 
@@ -220,7 +223,7 @@ A built bundle holds the account you made and firmware that may not be passed on
 - This is a research port of one machine. It can hang, restart, run hot and lose the data on its Data volume.
 - Do not run it on another model. Register addresses and power settings here are this board's.
 - Turning Secure Boot off makes Windows ask for the BitLocker recovery key. Save the key first.
-- Nothing here writes to the internal disk today. The planned install to the internal disk will erase Windows.
+- Nothing here writes to the internal disk today. The planned install puts macOS beside Windows, in space the owner frees on the internal disk, and waits for his explicit go-ahead; its code is on the `optim` branch with the writing switched off.
 - A 5G data connection costs what your plan charges, and more when roaming.
 - Ask Microsoft about your warranty before changing how the machine boots.
 - Apple's software licence allows macOS only on Apple-branded hardware. Check what applies to you; this is not legal advice.
