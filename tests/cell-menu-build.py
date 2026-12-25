@@ -32,17 +32,20 @@ def build(fails):
 
 
 done, files, calls, apply = build([])
-assert done.returncode == 0 and 'WARNING' not in done.stdout and 'with the screen sizes and the choice of network' in done.stdout, done.stdout + done.stderr
+assert done.returncode == 0 and 'WARNING' not in done.stdout and "with the screen sizes, the choice of network and the programs' pictures" in done.stdout, done.stdout + done.stderr
 assert 'bin/surface-cell-menu' in files and 'Library/LaunchAgents/org.surface.cell.menu.plist' in files and len(calls) == 1
-assert '-D DISPLAY_SIZES -D OPERATORS' in calls[0] and calls[0].count('.swift') == 3 and 'operators.swift' in calls[0]
+assert '-D DISPLAY_SIZES -D OPERATORS -D PICTURES' in calls[0] and calls[0].count('.swift') == 4 and 'pictures.swift' in calls[0]
+done, files, calls, _ = build(['PICTURES'])
+assert done.returncode == 0 and "the programs' pictures in the menu bar tool did NOT compile" in done.stdout and 'with the screen sizes and the choice of network' in done.stdout
+assert 'bin/surface-cell-menu' in files and len(calls) == 2 and 'pictures.swift' not in calls[1] and 'operators.swift' in calls[1]
 done, files, calls, _ = build(['OPERATORS'])
 assert done.returncode == 0 and 'the choice of network in the menu bar tool did NOT compile' in done.stdout and 'Menu bar tool: with the screen sizes\n' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 2 and 'operators.swift' not in calls[1] and 'sizes.swift' in calls[1]
+assert 'bin/surface-cell-menu' in files and len(calls) == 3 and 'operators.swift' not in calls[2] and 'sizes.swift' in calls[2]
 done, files, calls, _ = build(['OPERATORS', 'DISPLAY_SIZES'])
 assert done.returncode == 0 and 'the screen sizes in the menu bar tool did NOT compile' in done.stdout and 'Menu bar tool: by itself' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 3 and calls[2].count('.swift') == 1
+assert 'bin/surface-cell-menu' in files and len(calls) == 4 and calls[3].count('.swift') == 1
 done, files, calls, _ = build(['swiftc'])
-assert done.returncode == 0 and 'the 5G menu bar tool was NOT built' in done.stdout and len(calls) == 3
+assert done.returncode == 0 and 'the 5G menu bar tool was NOT built' in done.stdout and len(calls) == 4
 assert files == ['Library/LaunchAgents/org.surface.cell.apply.plist', 'etc/cell/apply.sh'], files
 
 

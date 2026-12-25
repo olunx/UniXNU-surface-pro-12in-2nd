@@ -84,7 +84,7 @@ int main()
         captureStore(ring, 8, 6, both, 4, peak);                             // around the ring's end: the mean of the two channels
         assert(ring[6] == 200 && ring[7] == -300 && ring[0] == 32767 && ring[1] == -16384 && ring[2] == 9 && peak[0] == 32768 && peak[1] == 32767);
     }
-    {   // The hiss: taken down by 14 dB or more alone, and beside a tone; the tone itself stays, 512 samples late.
+    {   // The hiss: taken down by 24 dB or more alone, and beside a tone; the tone itself stays, 512 samples late.
         static Denoise clean;
         clean.prepare();
         uint32_t seed = 1;
@@ -100,9 +100,9 @@ int main()
             if (i >= 48000 && i < 4 * 48000) { in += static_cast<uint64_t>(hiss * hiss); out += static_cast<uint64_t>(w * w); }
             if (i >= 4 * 48000 && (i - 512) % 9600 >= 1024 && (i - 512) % 9600 < 9600 - 1024 && was) { heard += static_cast<uint64_t>(was * was); wrong += static_cast<uint64_t>((w - was) * (w - was)); }
             if (i == 4 * 48000 - 1) clean.reset();                                                            // a new recording: the noise is still known
-            if (i >= 4 * 48000 + 512 && i < 4 * 48000 + 4096) assert(w < 700 && w > -700);
+            if (i >= 4 * 48000 + 512 && i < 4 * 48000 + 4096) assert(w < 400 && w > -400);
         }
-        assert(out * 25 < in);
+        assert(out * 250 < in);
         assert(wrong * 100 < heard);                                                                          // a few hundredths of its strength at most
         clean.prepare();                                                                                      // full scale does not run over
         for (unsigned i = 0; i < 48000; ++i) { const int32_t v = i / 40 % 2 ? 32767 : -32768, w = clean.take(v); assert(w <= 32767 && w >= -32768); }

@@ -8,7 +8,9 @@
 // The usual way: 512 samples at a time (10.7 ms), every 128, under Hann's window; for each of the 257 frequencies the steady noise is the
 // least its smoothed power has been in the last two seconds (R. Martin's minimum statistics, simplified), how much of what is there now
 // is voice is estimated from the last moment's result and the present power (Ephraim and Malah's "decision directed" estimate, 1984), and the
-// frequency is turned down by Wiener's rule, never by more than 18 dB, so that what is left does not warble. What was learnt of the noise
+// frequency is turned down by Wiener's rule, never by more than 30 dB. Round 88 stopped at 18 dB and took the noise at its mean: the owner
+// heard a little noise left (build 1a1971e), single frequencies that rise above the mean for a moment. Now the noise is taken at three
+// quarters above its mean, so that they stay down: made-up hiss alone comes out 29 dB lower instead of 17. What was learnt of the noise
 // is kept from one recording to the next. Whole numbers only: the kernel has no floating point. What comes out is 512 samples late.
 #pragma once
 #include <stdint.h>
@@ -16,7 +18,7 @@
 namespace surfaceSound {
 struct Denoise {
     static constexpr uint32_t kSize = 512, kHop = 128, kBins = kSize / 2 + 1, kWindows = 8, kWindow = 94;     // a window: a quarter of a second
-    static constexpr int32_t kFull = 1 << 15, kLeast = 4096;                                                 // the gain; an eighth is 18 dB
+    static constexpr int32_t kFull = 1 << 15, kLeast = 1024;                                                 // the gain; a 32nd is 30 dB
     static constexpr uint64_t kMost = 1ull << 35;                                                            // no hiss is louder: a held note is none
     struct Pair { int64_t re, im; };
     Pair turn[kSize / 2];                                   // cosine and sine, 28 bits below the point
@@ -100,9 +102,9 @@ private:
                 if (low == ~0ull) low = smooth[k] / 2;      // the very first moments
                 low += low;                                 // the least of a noise is about half its mean at this smoothing
                 noise[k] = (low > kMost ? kMost : low) / 2;
-                const uint64_t mean = noise[k] * 2 + 1;
+                const uint64_t mean = noise[k] * 7 / 2 + 1;                                                   // the mean, and what a noise is above it now and then
                 const uint64_t above = power > mean ? power - mean : 0;
-                const uint64_t voice = clean[k] - clean[k] / 32 + above / 32;                                // 0.97 of the last moment
+                const uint64_t voice = clean[k] - clean[k] / 48 + above / 48;                                // 0.98 of the last moment
                 // voice / (voice + mean), 15 bits; both under 2^57
                 const uint64_t whole = (voice + mean) >> 15;
                 uint64_t g = whole ? voice / whole : (voice << 15) / (voice + mean);

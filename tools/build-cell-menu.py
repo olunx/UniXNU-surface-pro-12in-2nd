@@ -69,7 +69,12 @@ try:
     # mistake there costs that part of the menu and nothing else.
     # Round 80 adds the networks (operators.swift, also written without a Mac): first with both parts, then with the sizes alone,
     # then the tool by itself; each step that fails costs its own part of the menu and nothing else.
-    steps = [(['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS'], ['main.swift', 'sizes.swift', 'operators.swift'], 'with the screen sizes and the choice of network',
+    # Round 89 adds the programs' pictures (pictures.swift, written without a Mac too), the first to be left out.
+    steps = [(['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS', '-D', 'PICTURES'], ['main.swift', 'sizes.swift', 'operators.swift', 'pictures.swift'],
+              'with the screen sizes, the choice of network and the programs\' pictures',
+              'WARNING: the programs\' pictures in the menu bar tool did NOT compile (the compiler\'s words are above). The tool is\n'
+              '         built without them; everything in the menu is as before. Tell Claude.'),
+             (['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS'], ['main.swift', 'sizes.swift', 'operators.swift'], 'with the screen sizes and the choice of network',
               'WARNING: the choice of network in the menu bar tool did NOT compile (the compiler\'s words are above). The tool is\n'
               '         built without it; everything else in the menu is as before. Tell Claude.'),
              (['-D', 'DISPLAY_SIZES'], ['main.swift', 'sizes.swift'], 'with the screen sizes',

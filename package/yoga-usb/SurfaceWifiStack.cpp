@@ -16,6 +16,7 @@
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSData.h>
+#include <net/kpi_interface.h>
 #include <stdarg.h>
 #include <string.h>
 #include <sys/errno.h>
@@ -329,6 +330,34 @@ void publishAddress(const uint8_t mac[6])
         wlan->release();
     }
 }
+// macOS gives the interface a private address of its own for each network before it joins. The radio goes on with its real one (a change would take the
+// interface down and up again), so frames went out under a sender the access point does not know and whose answers the card does not hear: joined, and no
+// frame acknowledged (rounds 41 to 88; surface_wifi_try.c). From the first step of a join on, the interface has the radio's address again: what
+// macOS sends, asks an address for and listens to is the same station. Rounds 41's private address is thereby not in use; surface-wifi-own=0 leaves it.
+void ownAddress()
+{
+    static int wanted = -1;
+    static unsigned told;
+    if (wanted < 0) {
+        uint32_t v = 1;
+        PE_parse_boot_argn("surface-wifi-own", &v, sizeof(v));
+        wanted = v != 0;
+    }
+    nw_wifi_status now = {};
+    nw_wifi_status_get(&now);
+    if (now.state < NW_STA_AUTH) return;
+    ifnet_t en0 = nullptr;
+    if (ifnet_find_by_name("en0", &en0) || !en0) return;
+    uint8_t has[6] = {};
+    if (!ifnet_lladdr_copy_bytes(en0, has, sizeof(has)) && memcmp(has, now.mac, sizeof(has))) {
+        const errno_t e = wanted ? ifnet_set_lladdr(en0, now.mac, sizeof(now.mac)) : 0;
+        if (told++ < 12) IOLog("Surface Wi-Fi stack: macOS gave the interface another address than the radio's: %s (%d)\n", wanted ? "the radio's set again" : "left so", e);
+    } else if (!told) {
+        ++told;
+        IOLog("Surface Wi-Fi stack: the interface has the radio's address\n");
+    }
+    ifnet_release(en0);
+}
 uint32_t gRounds;
 }  // namespace
 
@@ -431,15 +460,16 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
         if (__atomic_exchange_n(&gWake, 0u, __ATOMIC_ACQ_REL)) continue;
         if (!busy) { IOSleep(1); slice = nowNs(); }
         else if (nowNs() - slice >= 4000000) { thread_yield_to_preemption(); slice = nowNs(); }
+        static uint64_t address;
+        if (gNetUp && nowMs() >= address) { address = nowMs() + 20; ownAddress(); }
         static uint64_t follow;
         static unsigned tries = 1;                          // surface-wifi-try=0: only watch, change nothing
         if (nowMs() >= follow) {
             if (!follow) {
-                // surface-wifi-join: how the first connection is made: 0 with plain rates only (round 88's default, the frames known to
-                // arrive), 1 all rates with data allowed in steps, 2 all rates as the component does it.
+                // surface-wifi-join: how the first connection is made: 0 with all rates (round 89's default), 1 with plain rates only.
                 unsigned join = 0;
                 PE_parse_boot_argn("surface-wifi-try", &tries, sizeof(tries));
-                if (PE_parse_boot_argn("surface-wifi-join", &join, sizeof(join)) && join <= 2) nw_wifi_try_setup(static_cast<int>(join));
+                if (PE_parse_boot_argn("surface-wifi-join", &join, sizeof(join)) && join <= 1) nw_wifi_try_setup(static_cast<int>(join));
             }
             follow = nowMs() + 500;
             nw_wifi_tx_follow(static_cast<uint32_t>(nowMs()), tries != 0);

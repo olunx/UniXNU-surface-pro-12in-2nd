@@ -51,24 +51,22 @@ def change(name, *pairs):
     path.write_text(text)
 
 
-# The ways a data frame can take, chosen by nw_tx_form (package/yoga-usb/surface_wifi_try.c, which says why); 0 leaves each place as it is.
-change('mac80211/tx.c',
-       ("netdev_tx_t ieee80211_subif_start_xmit_8023(struct sk_buff *skb,\n", "extern int nw_tx_form;\nnetdev_tx_t ieee80211_subif_start_xmit_8023(struct sk_buff *skb,\n"),
-       ("sdata->control_port_protocol == ehdr->h_proto))\n\t\tgoto skip_offload;", "sdata->control_port_protocol == ehdr->h_proto || nw_tx_form))\n\t\tgoto skip_offload;"))
-change('ath12k-src/wifi7/dp_tx.c',
-       ("!(skb_cb->flags & ATH12K_SKB_CIPHER_SET)) || is_null_frame)\n\t\t\t\tis_diff_encap = true;",
-        "!(skb_cb->flags & ATH12K_SKB_CIPHER_SET)) || is_null_frame ||\n\t\t\t    ({ extern int nw_tx_form; nw_tx_form == 2; }))\n\t\t\t\tis_diff_encap = true;"))
+# Data frames in a command instead of through the queue (nw_tx_command), and a look at each before it goes (nw_frame_check); package/yoga-usb/surface_wifi_try.c
+# says why.
 change('ath12k-src/wifi7/hw.c',
-       ("static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,", "extern int nw_tx_form;\nstatic void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,"),
+       ("static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,", "extern int nw_tx_command;\nvoid nw_frame_check(struct sk_buff *skb, const u8 *access, const u8 *own);\nstatic void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,"),
+       ("\tskb_cb->ar = ar;\n\tis_prb_rsp = ieee80211_is_probe_resp(hdr->frame_control);\n",
+        "\tskb_cb->ar = ar;\n\tif (vif->type == NL80211_IFTYPE_STATION && !(info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) && !ieee80211_vif_is_mld(vif))\n"
+        "\t\tnw_frame_check(skb, arvif->bssid, vif->addr);\n\tis_prb_rsp = ieee80211_is_probe_resp(hdr->frame_control);\n"),
        ("} else if (ieee80211_is_mgmt(hdr->frame_control) ||\n\t\t   vif->type == NL80211_IFTYPE_P2P_DEVICE) {\n\t\tif (!ieee80211_is_mgmt(hdr->frame_control)) {",
-        "} else if (ieee80211_is_mgmt(hdr->frame_control) || nw_tx_form == 3 ||\n\t\t   vif->type == NL80211_IFTYPE_P2P_DEVICE) {\n"
+        "} else if (ieee80211_is_mgmt(hdr->frame_control) || nw_tx_command ||\n\t\t   vif->type == NL80211_IFTYPE_P2P_DEVICE) {\n"
         "\t\tif (!ieee80211_is_mgmt(hdr->frame_control) && vif->type == NL80211_IFTYPE_P2P_DEVICE) {"))
 change('ath12k-src/wmi.c',
        ("\tinfo = IEEE80211_SKB_CB(msdu);\n\tmemset(&info->status, 0, sizeof(info->status));\n\n\t/* skip tx rate update from ieee80211_status*/",
         "\t{ extern void nw_try_command_done(const u8 *frame, u32 length, u32 status); nw_try_command_done(msdu->data, msdu->len, status); }\n"
         "\tinfo = IEEE80211_SKB_CB(msdu);\n\tmemset(&info->status, 0, sizeof(info->status));\n\n\t/* skip tx rate update from ieee80211_status*/"))
-# Round 88: the class of every data frame (nw_tx_class), a connection with plain rates only (nw_join_plain), the word to the card that data is
-# allowed left to that file (nw_join_wait), and the card's report of every transmission given to it.
+# The class of every data frame (nw_tx_class), a connection with plain rates only (nw_join_plain), and the card's report of every transmission given
+# to that file.
 change('ath12k-src/wifi7/dp_tx.c',
        ("\tti.tid = ath12k_dp_tx_get_tid(skb);\n", "\tti.tid = ({ extern int nw_tx_class; nw_tx_class ? nw_tx_class - 1 : ath12k_dp_tx_get_tid(skb); });\n"))
 change('mac80211/mlme.c',
@@ -76,12 +74,6 @@ change('mac80211/mlme.c',
         "\t{ extern int nw_join_plain;\n\t  if (nw_join_plain && !req->ap_mld_addr && req->bss && req->bss->channel->band != NL80211_BAND_6GHZ)\n"
         "\t\treq->flags |= ASSOC_REQ_DISABLE_HT | ASSOC_REQ_DISABLE_VHT | ASSOC_REQ_DISABLE_HE | ASSOC_REQ_DISABLE_EHT; }\n\n"
         "\t/* FIXME: no support for 4-addr MLO yet */\n\tif (sdata->u.mgd.use_4addr && req->link_id >= 0)\n\t\treturn -EOPNOTSUPP;\n\n\tassoc_data = kzalloc("))
-change('ath12k-src/mac.c',
-       ("static int ath12k_mac_station_authorize(struct ath12k *ar,\n", "extern int nw_join_wait;\nstatic int ath12k_mac_station_authorize(struct ath12k *ar,\n"),
-       ("\tif (vif->type == NL80211_IFTYPE_STATION && arvif->is_up) {\n\t\tret = ath12k_wmi_set_peer_param(ar, arsta->addr,\n\t\t\t\t\t\tarvif->vdev_id,\n\t\t\t\t\t\tWMI_PEER_AUTHORIZE,",
-        "\tif (vif->type == NL80211_IFTYPE_STATION && arvif->is_up && !nw_join_wait) {\n\t\tret = ath12k_wmi_set_peer_param(ar, arsta->addr,\n\t\t\t\t\t\tarvif->vdev_id,\n\t\t\t\t\t\tWMI_PEER_AUTHORIZE,"),
-       ("\t\tif (ath12k_wmi_supports_6ghz_cc_ext(ar) &&\n\t\t    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {",
-        "\t\tif (ath12k_wmi_supports_6ghz_cc_ext(ar) && !nw_join_wait &&\n\t\t    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {"))
 change('ath12k-src/dp_htt.c',
        ("\t\t\tif (peer->delayba_flag)\n\t\t\t\tath12k_copy_to_bar(peer, usr_stats);\n\t\t}\n\t}\n",
         "\t\t\tif (peer->delayba_flag)\n\t\t\t\tath12k_copy_to_bar(peer, usr_stats);\n\t\t}\n\t}\n\t{ extern void nw_try_ppdu(const struct htt_ppdu_stats_info *p); nw_try_ppdu(ppdu_info); }\n"))
