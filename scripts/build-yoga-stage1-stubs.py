@@ -16,6 +16,18 @@ extern "C" {
 
 /* arm64_platform_sleep_hook, which ArmCpu names, was a slot here until the kernel got its own (patches/xnu/surface-platform-sleep.patch). */
 
+/* ArmCpu 13a27d4 names these behind weak_import; the kernel link cannot leave a weak import undefined, so each has a slot here.
+ * All of them belong to the driver's own way of powering idle cores down (armcpu-psci-idle, off unless asked for), which also needs a
+ * kernel patch this port does not carry: the two hooks are the kernel's side of it, so with the slots here nothing ever calls them.
+ * The rest is what that path asks before it powers a core down. native_legacy_panel_off is the display driver's from GopFramebuffer
+ * a9a9503 on; this port still builds 2bb3503 (tools/build-local.sh), and the slot goes when the display driver is brought up to date. */
+int (*arm64_platform_idle_enter_hook)(void *cpu_id, int no_local_timer, int (*migrate_local_timers)(void)) = nullptr;
+void (*arm64_platform_idle_resume_hook)(void *cpu_id) = nullptr;
+volatile uint32_t native_legacy_panel_off = 0;
+volatile uint32_t native_external_display_active = 0;
+volatile uint32_t sheng_system_sleeping = 0;
+bool sheng_sched_has_active_gpu_render(void) { return false; }
+
 /* macos-droidvm-k27-parity.patch checks if native_exit_trace is non-null on exit(). */
 void native_exit_trace(int pid, const char *name, int status) {
     (void)pid;

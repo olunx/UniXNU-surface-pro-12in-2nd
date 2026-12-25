@@ -185,6 +185,8 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 
 ## 接下来做什么
 
+`framework` 分支（还没有构建，也没有上机）：把框架从本项目原先用的分叉版本换到现在的 UniXNU 框架 `UniXNU/UniXNU` `4a9aab7`。除显示驱动第一次启动先留在旧版本外，各组件都跟框架固定的版本走。新版本在实机跑通之前，`main` 保持最近一个实机能用的版本。之后依次是：登录 Apple 账户、显示驱动跟到新版本、框架新的 Metal 路线。
+
 先做第一层，按这个顺序：Wi‑Fi、声音，以及睡眠剩下的部分（触摸唤醒、开着无线时睡眠）。
 
 然后做第二层：把系统装进内置硬盘解决速度问题（会清空 Windows，要等机主做好备份并明确同意）、处理器空闲省电、多点触控、更多内存、外接显示器、摄像头。
@@ -228,7 +230,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 - [UniXNU](https://github.com/UniXNU/UniXNU)：引导程序、引导链和本移植所依赖的框架。
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)：本仓库从它的 `2ad5ffd` 派生。X1E 基线（引导链、补丁、驱动源码、CI）是该项目的成果；沿用下来的文件保留 `yoga` 前缀。
 - UniXNU-sheng（小米平板 6S Pro 的移植）：Wi‑Fi、蓝牙、睡眠的参考。
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：原样取用了它的一个内核补丁，APSL-2.0（`patches/xnu/surface-kqueue-discover-only.patch`：macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：有一处内核改动来自它（macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃；框架自带同样的改动 `kqueue-wl-discover-only.patch` 之前，本仓库一直以补丁形式带着它）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。
 - [nansi00/OPPO-Pad-Mini-macOS-Release](https://github.com/nansi00/OPPO-Pad-Mini-macOS-Release)：USB 主机模式和外接显示器的对照参考。
 - 主线 Linux（`glymur.dtsi`、`kalambo.dtsi`，Surface Aggregator、Adreno、MHI、ath12k 驱动）和 Omarchy 为这台机器写的设备树：硬件描述的来源。
 - Mesa（Turnip）：显卡的用户态驱动。

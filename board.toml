@@ -135,7 +135,7 @@ kernel_args = [
   # processor leave it out: their drivers do not yet know about sleep. Entry nosleep: as before round 53.
   "platform-sleep=1",
   # The 6 GiB window (owned_memory_size). Without this argument the loader takes everything above 4 GiB, 14 GiB on this machine,
-  # which the kernel's bootstrap table pool holds since patches/xnu/surface-bootstrap-pool-34.patch. That configuration gave a
+  # which the kernel's bootstrap table pool holds at 34 pages (this port's patch until the framework's own pool grew to 34). That configuration gave a
   # picture once (boot 30) and later, with the same arguments, only the pointer, so it is a menu entry ("mem14g") again.
   "window-auto=0",
   # Round 85 (2026-12-24, the owner: one start for everything): what the menu's third entry added until now is in every start:

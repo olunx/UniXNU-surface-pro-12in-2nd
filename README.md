@@ -185,6 +185,8 @@ The menu holds only what is in use. Every other switch is still in the code and 
 
 ## What is next
 
+On the `framework` branch (not yet built or run): the move to the present UniXNU framework, `UniXNU/UniXNU` `4a9aab7`, from the fork revision this port was built against. Everything follows the framework's pins except the display driver, which stays at its old revision for the first start. `main` keeps the last version that ran on the device until the new one has too. After it: signing in to an Apple account, the display driver brought up to date, the framework's newer Metal path.
+
 Layer 1 first, in this order: Wi‑Fi, sound, and sleep's remaining parts (waking by a touch, sleep with a radio on).
 
 Then layer 2: the system on the internal disk for speed (this erases Windows and waits for the owner's backup and explicit go-ahead), CPU idle states, multi-touch, more memory, an external display, the cameras.
@@ -228,7 +230,7 @@ A built bundle holds the account you made and firmware that may not be passed on
 - [UniXNU](https://github.com/UniXNU/UniXNU): the loader, the boot chain and the framework this port stands on.
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x): forked at `2ad5ffd`. The X1E baseline (boot chain, patches, package sources, CI) is that project's work; files keep their `yoga` names where they started there.
 - UniXNU-sheng (the Xiaomi Pad 6S Pro port): the reference for Wi‑Fi, Bluetooth and sleep.
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): one kernel patch is taken from it unchanged, APSL-2.0 (`patches/xnu/surface-kqueue-discover-only.patch`: the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part.
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): one kernel change came from it (the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again; this repository carried it as a patch until the framework brought the same change, `kqueue-wl-discover-only.patch`); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part.
 - [nansi00/OPPO-Pad-Mini-macOS-Release](https://github.com/nansi00/OPPO-Pad-Mini-macOS-Release): read for USB host mode and the external display.
 - Mainline Linux (`glymur.dtsi`, `kalambo.dtsi`, the Surface Aggregator, Adreno, MHI and ath12k drivers) and Omarchy's device tree for this machine: the hardware descriptions.
 - Mesa (Turnip): the GPU's user-space driver.

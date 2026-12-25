@@ -24,11 +24,11 @@ jobs:
           path: UniXNU-surface-pro-12in-2nd
           persist-credentials: false
 
-      - name: Check out ccmd16/UniXNU
+      - name: Check out UniXNU/UniXNU
         uses: actions/checkout@v4
         with:
-          repository: ccmd16/UniXNU
-          ref: 6f346bb4616a5e04e97f7d8fbc5d6a301fb2e7f4
+          repository: UniXNU/UniXNU
+          ref: 4a9aab78c1f42c1819ad8e994da7743e4ad1e14a
           path: UniXNU
           persist-credentials: false
 
@@ -87,6 +87,8 @@ jobs:
         working-directory: UniXNU
         run: |
           set -euo pipefail
+          # The one change to the framework itself (the patch file says what and why).
+          git apply ../UniXNU-surface-pro-12in-2nd/patches/unixnu/adt-apple-phandle.patch
           ./unixnu defconfig surface_pro_12in_2nd_macos_defconfig -D ../UniXNU-surface-pro-12in-2nd
           ./unixnu status --json
           ./unixnu fetch
@@ -158,9 +160,9 @@ jobs:
             UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/.cache/fakeroot
             UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/.cache/xnu-work
             UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/xnu-inputs.json
-          key: yoga-xnu-v1-6f346bb4-${{ hashFiles('UniXNU-surface-pro-12in-2nd/feeds.toml', 'UniXNU-surface-pro-12in-2nd/configs/surface_pro_12in_2nd_macos_defconfig', 'UniXNU-surface-pro-12in-2nd/patches/**') }}
+          key: yoga-xnu-v2-4a9aab7-${{ hashFiles('UniXNU-surface-pro-12in-2nd/feeds.toml', 'UniXNU-surface-pro-12in-2nd/configs/surface_pro_12in_2nd_macos_defconfig', 'UniXNU-surface-pro-12in-2nd/patches/**') }}
           restore-keys: |
-            yoga-xnu-v1-6f346bb4-
+            yoga-xnu-v2-4a9aab7-
 
       - name: Build the Yoga USB System and Data kernel
         working-directory: UniXNU
@@ -171,6 +173,11 @@ jobs:
           git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/patches/armcpu/surface-el2-secondary.patch"
           git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/patches/armcpu/surface-sleep-poll.patch"
           git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/patches/armcpu/surface-cpu-done.patch"
+          git -C "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu" apply "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/patches/armcpu/surface-spi-boot-core.patch"
+          # The display driver at the revision this port's display code is written against (tools/build-local.sh, GOP_REVISION, says why).
+          git -C "$UNIXNU_OUT_DIR/tree/drivers/GopFramebuffer" fetch --quiet origin 2bb3503f0d6206a14011abe5104448e82700f19d
+          git -C "$UNIXNU_OUT_DIR/tree/drivers/GopFramebuffer" checkout --quiet --detach 2bb3503f0d6206a14011abe5104448e82700f19d
+          python3 "$GITHUB_WORKSPACE/UniXNU-surface-pro-12in-2nd/tests/weak-imports.py" . "$UNIXNU_OUT_DIR/tree/drivers/ArmCpu"
           ./unixnu build kernel --skip-prelink
 
       - name: Prelink the macOS kernel and extensions

@@ -207,6 +207,14 @@ def adapt_store(native):
     native = replace(native, '  const int ok = hostSyncCache () == kIOReturnSuccess;\n'
                              '  storeAccount (&native_ufs_store_sync_ops', '  const int ok = yogaUsbDataSync ();\n'
                              '  storeAccount (&native_ufs_store_sync_ops')
+    # ShengUfs 1a86531 reads several runs of the store at once by keeping them in flight on the UFS controller (hostReadRuns), and
+    # RamBlock e073e06 calls it for long reads. This store is on the USB disk and the UFS controller is never brought up here, so
+    # the runs are read one after another through the read above.
+    native = body(native, 'extern "C" int native_ufs_store_readv (', '''  if (!gStoreRegionBlocks || !runs || !count || count > 16) return 0;
+  for (uint32_t i = 0; i < count; ++i) if (!native_ufs_store_read (runs[i].rel, runs[i].blocks, runs[i].dst)) return 0;
+  return 1;''')
+    if 'hostReadRuns (' in native:
+        raise ValueError('A read of the store still goes to the UFS controller (hostReadRuns)')
     # The partition table of the tablet's UFS, which the store must not have damaged: there is none to compare here.
     return body(native, 'extern "C" unsigned native_ufs_store_gpt_check (', '  return 0;')
 

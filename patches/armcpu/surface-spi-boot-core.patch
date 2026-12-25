@@ -1,0 +1,28 @@
+Device interrupts stay on the boot core by default. ArmCpu 13a27d4 routes the SPIs that drivers attach to the other cores
+in turn once all cores run (retargetSpisAfterSmp); this port's drivers have only run with their interrupts on the boot core.
+armcpu-spi-cpu=-1 is the framework's spreading, armcpu-spi-cpu=N one core.
+
+diff --git a/ArmCpu.cpp b/ArmCpu.cpp
+index 68dadca..b425017 100644
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -433,7 +433,7 @@ static uint64_t gCoreAffinity[ARMCPU_SMP_SLOTS];
+ static uint8_t gCoreClusterType[ARMCPU_SMP_SLOTS];
+ static volatile uint32_t gCoreOnlineMask = 0;
+ static uint32_t gExpectedOnlineMask = 0;
+-static int32_t gSpiCpuArg = -1;            // -1: auto P-core RR (excl. prime); 0: keep CPU0; 1..15: pin logical CPU
++static int32_t gSpiCpuArg = 0;             // -1: auto P-core RR (excl. prime); 0: keep CPU0 (Surface: the default); 1..15: pin logical CPU
+ static volatile uint32_t gSmpSpiReady = 0;
+ static volatile uint32_t gSpiSleepPendingRestore = 0;
+ static uint32_t gSpiRrCursor = 0;
+@@ -737,7 +737,9 @@ bool ArmCpu::start (IOService *provider)
+   unsigned idleLatencyUs = 0;
+   PE_parse_boot_argn ("armcpu-idle-latency-us", &idleLatencyUs, sizeof (idleLatencyUs));
+   gIdleLatencyNs = idleLatencyUs > 4000000U ? 4000000000U : idleLatencyUs * 1000U;
+-  int32_t spiCpu = -1;
++  // Surface: device interrupts stay on the boot core, where every driver of this port has taken them on the machine so far
++  // (ArmCpu 13a27d4 would spread them over the other cores once those run). armcpu-spi-cpu=-1 spreads them, 1..15 names one core.
++  int32_t spiCpu = 0;
+   if (PE_parse_boot_argn ("armcpu-spi-cpu", &spiCpu, sizeof (spiCpu))) { gSpiCpuArg = spiCpu; }
+   uint32_t physical;
+   OSData *reg = OSDynamicCast (OSData, provider->getProperty ("reg"));

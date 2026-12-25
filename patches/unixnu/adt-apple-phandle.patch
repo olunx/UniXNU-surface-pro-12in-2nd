@@ -1,0 +1,24 @@
+The framework's own change that this port's device tree needs and UniXNU/UniXNU does not carry: an interrupt provider gets
+AAPL,phandle beside phandle, which XNU uses to resolve interrupt-parent in the device tree it is handed. It is commit 6f346bb
+("Export Apple phandles for ADT interrupt providers", ccmd, 2026-12-10) of ccmd16/UniXNU, the fork this port built against until
+the framework upgrade; tools/build-local.sh applies it to the framework checkout. With it the generated tree is the one the old
+framework made, plus the OS profile's two new /defaults properties (compared property by property, 2026-12-25).
+Licence: the framework's (BSD-2-Clause-Patent).
+
+diff --git a/scripts/unixnu/devicetree.py b/scripts/unixnu/devicetree.py
+index 398af9b..7b416aa 100644
+--- a/scripts/unixnu/devicetree.py
++++ b/scripts/unixnu/devicetree.py
+@@ -216,7 +216,11 @@ def hardware_properties(entry, handles, base=0):
+             entry.strings(key)
+             properties.append((key, raw))
+         elif key in U32:
+-            properties.append((key, struct.pack('<I', entry.scalar(key))))
++            value = struct.pack('<I', entry.scalar(key))
++            properties.append((key, value))
++            # XNU indexes interrupt providers by AAPL,phandle in the ADT.
++            if key == 'phandle' and '#interrupt-cells' in entry.properties:
++                properties.append(('AAPL,phandle', value))
+         elif key in U64:
+             cells = entry.cells(key)
+             if len(cells) not in (1, 2):

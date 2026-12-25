@@ -1,8 +1,8 @@
 diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
-index 04e3322..ee0f0c4 100644
+index 1b7508d..ec7f13c 100644
 --- a/NativeAdrenoSubmit.cpp
 +++ b/NativeAdrenoSubmit.cpp
-@@ -1522,6 +1522,54 @@ IOReturn NativeAdrenoSubmit::finishRetireCompleted(const RetireBatch &batch)
+@@ -1798,6 +1798,57 @@ IOReturn NativeAdrenoSubmit::finishRetireCompleted(const RetireBatch &batch)
      }
      return result;
  }
@@ -12,19 +12,21 @@ index 04e3322..ee0f0c4 100644
 +extern "C" {volatile uint32_t native_adreno_hang_checks=1;}
 +/* What the hung job was, for the board's restart hook: [0] the hang's number, [1] the process, [2] its IBs, [3] their bytes, [4] 1 for
 + * the compositor, [5] milliseconds since its submission; then the newest dwords of the IB1 the CP was in and of its IB2: address
-+ * (two words), dwords, how many of the last ones follow. */
++ * (two words), dwords, how many of the last ones follow (0xdeadbeef: not read). Like the snapshot's scans this runs under the driver
++ * lock and reads memory word by word, so it has a bound of its own on top of theirs: both tails together, and 10 ms. */
++static constexpr uint64_t kHangTailMaxUs=10000ull;
 +extern "C" {
 +volatile uint32_t native_adreno_hang_job[6];
 +volatile uint32_t native_adreno_hang_ib[2][4+NativeAdrenoHangTail];
 +}
-+static void hangTail(const NativeAdrenoVm *vm,uint64_t iova,uint32_t dwords,volatile uint32_t *out)
++static void hangTail(const NativeAdrenoVm *vm,uint64_t iova,uint32_t dwords,volatile uint32_t *out,SnapshotScanBudget &budget)
 +{
 +    const uint32_t take=dwords<NativeAdrenoHangTail?dwords:uint32_t(NativeAdrenoHangTail);
 +    out[0]=(uint32_t)iova;out[1]=(uint32_t)(iova>>32);out[2]=dwords;out[3]=take;
 +    for(uint32_t at=0;at<take;at+=16) {
 +        uint32_t words[16]={};
 +        const uint32_t n=take-at<16?take-at:16;
-+        const bool read=vm->peekWordsUncached(iova+4ull*(dwords-take+at),words,n)==kIOReturnSuccess;
++        const bool read=budget.take(n)==n && vm->peekWordsUncached(iova+4ull*(dwords-take+at),words,n)==kIOReturnSuccess;
 +        for(uint32_t i=0;i<n;++i)out[4+at+i]=read?words[i]:0xdeadbeef;
 +    }
 +}
@@ -49,15 +51,16 @@ index 04e3322..ee0f0c4 100644
 +        base=start;dwords=size;
 +        if(at>=start && at<=start+4ull*size)break;
 +    }
-+    if(dwords)hangTail(vm,base,dwords,native_adreno_hang_ib[0]);
++    SnapshotScanBudget budget{2u*NativeAdrenoHangTail,clock_now_ && now?now+kHangTailMaxUs:0,clock_now_,clock_cookie_};
++    if(dwords)hangTail(vm,base,dwords,native_adreno_hang_ib[0],budget);
 +    /* findIb2 found the packet that names the IB2 the CP was in: words [5..10] are the two before it and its four. */
 +    if(native_adreno_stall_find[0] && indirectBuffer(native_adreno_stall_find[7]))
-+        hangTail(vm,(uint64_t)native_adreno_stall_find[9]<<32|native_adreno_stall_find[8],native_adreno_stall_find[10]&0xfffffu,native_adreno_hang_ib[1]);
++        hangTail(vm,(uint64_t)native_adreno_stall_find[9]<<32|native_adreno_stall_find[8],native_adreno_stall_find[10]&0xfffffu,native_adreno_hang_ib[1],budget);
 +}
  bool NativeAdrenoSubmit::madeProgress()
  {
      if(progress_retries_>=3)return false;
-@@ -1574,13 +1622,16 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
+@@ -1850,13 +1901,16 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
      NativeAdrenoRing *const r=ringOfFence(last)?ringOfFence(last):ring(0);
      uint32_t fence=0;
      if(r->observeFence(last,nullptr,0,&fence)==NativeAdrenoRingFencePoisoned)return poison();
@@ -78,10 +81,10 @@ index 04e3322..ee0f0c4 100644
  }
  IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,const NativeAdrenoRingClock *clock,
 diff --git a/NativeAdrenoSubmit.h b/NativeAdrenoSubmit.h
-index bd8ca7c..0952580 100644
+index e987090..ff44b84 100644
 --- a/NativeAdrenoSubmit.h
 +++ b/NativeAdrenoSubmit.h
-@@ -83,6 +83,7 @@ struct NativeAdrenoSubmitStats {
+@@ -91,6 +91,7 @@ struct NativeAdrenoSubmitStats {
   * unmapped handle, table pool or a range that includes unreadable bytes.
   * A failed ring commit that poisons the ring keeps every reference and the
   * submit object unusable; only an independent reset may reclaim them. */
@@ -89,7 +92,7 @@ index bd8ca7c..0952580 100644
  class NativeAdrenoSubmit final {
  public:
      /* Everything the switch needs beyond the rings: the GPU's register window for the trigger registers, the GPU addresses of
-@@ -137,7 +138,9 @@ private:
+@@ -147,7 +148,9 @@ private:
      /* msm hangcheck state: the fence seen at the last check, the progress retries spent on it and the CP state then (a6xx_progress),
       * with the BV thread's (NativeAdrenoRing::bvProgressState): a visibility pass that BR waits for is progress too. */
      uint32_t hang_fence_=0,progress_retries_=0,last_cp_[6]{},last_bv_[5]{};
@@ -100,18 +103,18 @@ index bd8ca7c..0952580 100644
      /* Page table switching between processes: mode 0 none (one table for everything), 1 the CPU writes TTBR0 while the GPU is idle,
       * 2 the CP switches in the ring (CP_SMMU_TABLE_UPDATE). table_vm_ is the VM whose table the GPU runs after the queued work. */
 diff --git a/tests/test_submit.cpp b/tests/test_submit.cpp
-index 78a64cd..0cb5981 100644
+index 8c192d0..5830d52 100644
 --- a/tests/test_submit.cpp
 +++ b/tests/test_submit.cpp
-@@ -14,6 +14,7 @@ extern volatile uint32_t native_adreno_stall_capture_status;
- extern volatile uint32_t native_adreno_stall[24];
+@@ -15,6 +15,7 @@ extern volatile uint32_t native_adreno_stall[24];
+ extern volatile uint32_t native_adreno_stall_find[14];
  extern volatile uint32_t native_adreno_stall_fault[32];
  extern volatile uint32_t native_adreno_switch_timeouts;
 +extern volatile uint32_t native_adreno_hang_checks,native_adreno_hang_job[6],native_adreno_hang_ib[2][4+NativeAdrenoHangTail];
  }
  static bool test_boot_aging_set=false;
  static uint32_t test_boot_aging_val=0;
-@@ -388,6 +389,26 @@ int main()
+@@ -389,6 +390,26 @@ int main()
          CHECK(p.submit.recover([](void *,NativeAdrenoRing *,uint32_t)->IOReturn {return kIOReturnIOError;},nullptr,&ringclock,&result)==kIOReturnIOError);
          CHECK(p.submit.poisoned());
      }
@@ -138,3 +141,12 @@ index 78a64cd..0cb5981 100644
      /* The BV thread's progress counts as the CP's: with concurrent binning BR waits for the visibility pass, so BR's own words stand
       * still while BV's dwords left go down. Three such checks are progress; with BV still too the fence is hung. */
      {
+@@ -1241,7 +1262,7 @@ int main()
+             for(unsigned i=0;i<4 && !hung;++i)CHECK(p.submit.hangCheck(&hung)==kIOReturnSuccess);
+             native_adreno_dram_read32=nullptr;
+             const uint32_t total_scanned=native_adreno_stall_find[12]+native_adreno_stall_fault[31];
+-            CHECK(hung && total_scanned<=16384u && dram_calls<=16384u+64u);
++            CHECK(hung && total_scanned<=16384u && dram_calls<=16384u+64u+2u*NativeAdrenoHangTail);   /* Surface: plus the hung job's two tails */
+             CHECK(native_adreno_stall_find[0]>=1u && native_adreno_stall_find[4]==kReached+10u);
+             CHECK(native_adreno_stall_fault[0]>=1u && native_adreno_stall_fault[5]==kReached+40u);
+             fencemem[1]=fence;
