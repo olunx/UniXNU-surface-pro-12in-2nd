@@ -668,7 +668,7 @@ index 62abf77..a5f0b59 100644
  enum { NativeAdrenoGpuSteps = 6 };
  class NativeAdrenoGpu final {
 diff --git a/NativeAdrenoGpuContext.cpp b/NativeAdrenoGpuContext.cpp
-index 27f0fe6..aaa514b 100644
+index 15aeeb8..2319b64 100644
 --- a/NativeAdrenoGpuContext.cpp
 +++ b/NativeAdrenoGpuContext.cpp
 @@ -11,13 +11,16 @@ static const uint64_t kIovas[GpuBufferCount]={GpuSqeIova,GpuRingIova,GpuMemptrsI
@@ -701,7 +701,7 @@ index 27f0fe6..aaa514b 100644
          /* The CPU's users of these buffers keep the GPU's view current themselves (a non-cacheable view, as the header asks, or a clean
           * after each store through the kernel's mapping, as probeBuffer does), so no table that maps them and no submission cleans
           * them. Every process table maps all of them: cleaning their 8548 KiB at each submission was 351 of a submission's 579 us
-@@ -54,6 +58,16 @@ IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
+@@ -60,6 +64,16 @@ IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
          report->program_readback_valid=p->readback_valid;report->program_enabled=p->enabled;
          report->id1=p->id1;report->program_status=smmu_.programStatus();
          report->image=p->readback;
@@ -718,24 +718,25 @@ index 27f0fe6..aaa514b 100644
      }
      if(!status) {
          step(Attach);
-@@ -72,9 +86,10 @@ IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
-     }
+@@ -79,10 +93,11 @@ IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
      if(!status) {
          step(Map);
--        /* adreno_fw_create_bo maps the SQE MSM_BO_GPU_READONLY without NOEXEC; every other kernel BO read/write. */
+         /* adreno_fw_create_bo maps the SQE MSM_BO_GPU_READONLY without NOEXEC; every other kernel BO read/write.
+-         * Map the 64 KiB read-only zero page at VA 0x0..0xFFFF (read-only, no execute) for null-CBV reads. */
++         * Map the 64 KiB read-only zero page at VA 0x0..0xFFFF (read-only, no execute) for null-CBV reads.
++         * Gen8: both microcodes (SQE and AQE) are read/execute. */
+         status=vm_.map(&zero_page_,0,GpuZeroPageIova,1u,0,2,&zero_handle_);
 -        for(unsigned i=0;!status && i<GpuBufferCount;++i)
 -            status=vm_.map(&buffers_[i],0,kIovas[i],i?3u:5u,0,2,&handles_[i]);
-+        /* adreno_fw_create_bo maps the SQE MSM_BO_GPU_READONLY without NOEXEC; every other kernel BO read/write.
-+         * Gen8: both microcodes (SQE and AQE) are read/execute. */
 +        for(unsigned i=0;!status && i<buffer_count_;++i)
 +            status=vm_.map(&buffers_[i],0,a830_ && i==5?GpuAqeIova:kIovas[i],(i==0 || (a830_ && i==5))?5u:3u,0,2,&handles_[i]);
          report->spans=uint32_t(vm_.spanCount());
      }
      if(!status) {
-@@ -125,9 +140,9 @@ IOReturn NativeAdrenoGpuContext::createVm(NativeAdrenoProcessVm **out)
-         if(status)native_adreno_table_switches[7]=0x30|uint32_t(p->vm_.lastResult().operation)<<8;
+@@ -134,9 +149,9 @@ IOReturn NativeAdrenoGpuContext::createVm(NativeAdrenoProcessVm **out)
          if(!status)p->attached_=true;
      }
+     if(!status)status=p->vm_.map(&zero_page_,0,GpuZeroPageIova,1u,0,2,&p->zero_handle_);
 -    for(unsigned i=0;!status && i<GpuBufferCount;++i) {
 +    for(unsigned i=0;!status && i<buffer_count_;++i) {
          native_adreno_table_switches[7]=4+i;
@@ -744,7 +745,7 @@ index 27f0fe6..aaa514b 100644
      }
      if(status) {
          native_adreno_table_switches[6]=uint32_t(status);
-@@ -260,15 +275,32 @@ extern "C" IOReturn NativeAdrenoGpuContextBringup(volatile uint8_t *smmu,size_t
+@@ -271,15 +286,32 @@ extern "C" IOReturn NativeAdrenoGpuContextBringup(volatile uint8_t *smmu,size_t
      const uint16_t sids[2]={uint16_t(sid0),uint16_t(sid1)};
      return board_gpu_context->bringUp(&io,bank,asid,slots,sids,progress,report);
  }
@@ -780,10 +781,10 @@ index 27f0fe6..aaa514b 100644
      return kIOReturnSuccess;
  }
 diff --git a/NativeAdrenoGpuContext.h b/NativeAdrenoGpuContext.h
-index 6270cae..bd0abe8 100644
+index 73a9d10..2e3c162 100644
 --- a/NativeAdrenoGpuContext.h
 +++ b/NativeAdrenoGpuContext.h
-@@ -11,11 +11,12 @@
+@@ -11,12 +11,13 @@
   *   memptrs  msm_rbmemptrs layout: +0 rptr, +4 fence, +8 bv_rptr, +12 bv_fence, R+W
   *   pwrup    the a7xx power-up register list (cpu_gpu_lock header + pairs), R+W
   *   scratch  one page the first submissions may write, R+W
@@ -791,13 +792,14 @@ index 6270cae..bd0abe8 100644
   * All mappings are Normal non-cacheable (Linux maps kernel BOs write-combined) and outer shareable; the CPU must use
   * a matching non-cacheable view. Bank, ASID, SMR slots and stream IDs are caller inputs. Nothing is torn down. */
  enum : uint64_t {
+     GpuZeroPageIova=0x0,
      GpuSqeIova=0x100000, GpuRingIova=0x200000, GpuMemptrsIova=0x300000, GpuPwrupIova=0x301000,
 -    GpuScratchIova=0x302000,
 +    GpuScratchIova=0x302000, GpuAqeIova=0x180000,
      /* The two rings' CP preemption state (NativeAdrenoPreempt): a record per ring of PREEMPT_RECORD_SIZE (4192 KiB, what the CP
       * writes its save area into; msm's PREEMPT_RECORD_SIZE) and the a7xx_cp_smmu_info page its switch reads, then the second
       * ring and its memptrs. */
-@@ -31,7 +32,8 @@ enum : size_t {
+@@ -33,7 +34,8 @@ enum : size_t {
      /* PREEMPT_RECORD_SIZE(adreno_gpu) = info->preempt_record_size, 4192 KiB where the catalog has none (a6xx_gpu.h); the CP stores
       * its save area in it, so the size is the firmware's, not ours. */
      GpuPreemptRecordBytes=4192*1024,
@@ -807,23 +809,25 @@ index 6270cae..bd0abe8 100644
  };
  struct NativeAdrenoGpuBuffer {uint64_t physical,bytes,iova;};
  /* One GPU process's own address space: a table of the kernel table's shape (the same 0..2^ias aperture and attributes) under its
-@@ -45,7 +47,7 @@ class NativeAdrenoProcessVm final {
+@@ -47,7 +49,7 @@ class NativeAdrenoProcessVm final {
      ArmSmmu4KLiveVisibility visibility_{};
      ArmSmmu4KContextConfig config_{};
      NativeAdrenoVm vm_;
 -    uint64_t handles_[GpuBufferCount]{};
 +    uint64_t handles_[GpuMaxBufferCount]{};
+     uint64_t zero_handle_=0;
      unsigned asid_=0;
      bool attached_=false;
- public:
-@@ -56,12 +58,13 @@ public:
+@@ -59,14 +61,15 @@ public:
  };
  class NativeAdrenoGpuContext final {
      NativeAdrenoTablePages tables_;
 -    NativeAdrenoMemory buffers_[GpuBufferCount];
--    uint64_t handles_[GpuBufferCount]{};
 +    NativeAdrenoMemory buffers_[GpuMaxBufferCount];
+     NativeAdrenoMemory zero_page_;
+-    uint64_t handles_[GpuBufferCount]{};
 +    uint64_t handles_[GpuMaxBufferCount]{};
+     uint64_t zero_handle_=0;
      NativeAdrenoSmmuContext smmu_;
      NativeAdrenoVm vm_;
      unsigned input_bits_=0;
@@ -833,7 +837,7 @@ index 6270cae..bd0abe8 100644
  public:
      enum Step : uint32_t {Allocate=1,Prepare,Program,Attach,VmAttach,Map,Ready};
      NativeAdrenoGpuContext()=default;
-@@ -69,10 +72,12 @@ public:
+@@ -74,10 +77,12 @@ public:
      NativeAdrenoGpuContext &operator=(const NativeAdrenoGpuContext &)=delete;
      /* The report is the GMU context's: route counts cover both streams. */
      IOReturn bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,const unsigned slots[2],
@@ -845,9 +849,9 @@ index 6270cae..bd0abe8 100644
      unsigned inputBits() const {return input_bits_;}
 +    unsigned bufferCount() const {return buffer_count_;}
      const NativeAdrenoMemory &buffer(unsigned index) const {return buffers_[index];}
+     const NativeAdrenoMemory &zeroPage() const {return zero_page_;}
      NativeAdrenoVm *vm() {return ready_?&vm_:nullptr;}
-     /* From now on the bank's TTBR0 may hold a process table: the kernel table's updates stop comparing the bank's TTBR0 with it. */
-@@ -107,6 +112,10 @@ extern "C" IOReturn NativeAdrenoGpuContextBringup(volatile uint8_t *smmu,size_t
+@@ -113,6 +118,10 @@ extern "C" IOReturn NativeAdrenoGpuContextBringup(volatile uint8_t *smmu,size_t
      unsigned slot0,unsigned sid0,unsigned slot1,unsigned sid1,void (*progress)(uint32_t),
      NativeAdrenoGmuContextReport *report);
  /* sqe, ring, memptrs, pwrup, scratch: physical base, size and GPU address, only after Ready. */
@@ -958,7 +962,7 @@ index 3640610..cfe4b42 100644
      /* The exact A7XX enable set: AHB, ATB async, GPC, CP_SW, CP_HW, PM4,
       * RB_DONE_TS, CACHE_FLUSH_TS, ATB bus, hang, UCHE OOB/trap, TSB, fuse. */
 diff --git a/NativeAdrenoRing.cpp b/NativeAdrenoRing.cpp
-index 9847ef9..14e2102 100644
+index 3d0394a..fce93d8 100644
 --- a/NativeAdrenoRing.cpp
 +++ b/NativeAdrenoRing.cpp
 @@ -54,6 +54,8 @@ enum : uint32_t {
@@ -1112,7 +1116,7 @@ index 9847ef9..14e2102 100644
      if(!record || !smmu_info || fence_bytes_<RingTableSnapshotOffset+12)return kIOReturnBadArgument;
      record_iova_=record;smmu_iova_=smmu_info;bv_rptr_iova_=bv_rptr_addr;
      preempt_=true;
-@@ -440,9 +466,14 @@ IOReturn NativeAdrenoRing::program()
+@@ -457,9 +483,14 @@ IOReturn NativeAdrenoRing::program()
      const uint32_t base_lo=(uint32_t)ring_iova_,base_hi=(uint32_t)(ring_iova_>>32);
      const uint32_t rptr_lo=(uint32_t)fence_iova_,rptr_hi=(uint32_t)(fence_iova_>>32);
      const uint32_t writes[]={RingBase,base_lo,RingBase+1,base_hi,RingControl,control,
@@ -1128,7 +1132,7 @@ index 9847ef9..14e2102 100644
      uint32_t rptr=0;IOReturn status=readRptr(&rptr);
      if(status)return status;
      next_=rptr;return kIOReturnSuccess;
-@@ -517,7 +548,9 @@ IOReturn NativeAdrenoRing::submitUnfenced(const uint32_t *words,size_t word_coun
+@@ -534,7 +565,9 @@ IOReturn NativeAdrenoRing::submitUnfenced(const uint32_t *words,size_t word_coun
  }
  IOReturn NativeAdrenoRing::idle(const NativeAdrenoRingClock *clock,uint32_t timeout_us)
  {
@@ -1139,7 +1143,7 @@ index 9847ef9..14e2102 100644
      if(!attached_ || poisoned_)return kIOReturnNotReady;
      if(!clock || !clock->now_us)return kIOReturnBadArgument;
      const uint64_t start=clock->now_us(clock->cookie);
-@@ -535,7 +568,11 @@ IOReturn NativeAdrenoRing::idle(const NativeAdrenoRingClock *clock,uint32_t time
+@@ -552,7 +585,11 @@ IOReturn NativeAdrenoRing::idle(const NativeAdrenoRingClock *clock,uint32_t time
  }
  IOReturn NativeAdrenoRing::progressState(uint32_t out[6])
  {
@@ -1152,7 +1156,7 @@ index 9847ef9..14e2102 100644
      if(!out)return kIOReturnBadArgument;
      if(!attached_)return kIOReturnNotReady;
      uint32_t roq1=0,roq2=0;
-@@ -553,6 +590,8 @@ IOReturn NativeAdrenoRing::bvProgressState(uint32_t out[5])
+@@ -570,6 +607,8 @@ IOReturn NativeAdrenoRing::bvProgressState(uint32_t out[5])
      enum : uint32_t {BvRptr=0x0a66,BvIb1Base=0x0a6d,BvIb1Rem=0x0a70,BvIb2Base=0x0a71,BvIb2Rem=0x0a74,BvRoqAvailIb1=0x0a90,BvRoqAvailIb2=0x0a91};
      if(!out)return kIOReturnBadArgument;
      if(!attached_)return kIOReturnNotReady;
@@ -1161,7 +1165,7 @@ index 9847ef9..14e2102 100644
      uint32_t roq1=0,roq2=0;
      if(io_.read32(io_.cookie,BvRptr,&out[0]) || io_.read32(io_.cookie,BvIb1Base,&out[1]) || io_.read32(io_.cookie,BvIb2Base,&out[2]) ||
          io_.read32(io_.cookie,BvIb1Rem,&out[3]) || io_.read32(io_.cookie,BvIb2Rem,&out[4]) ||
-@@ -562,7 +601,9 @@ IOReturn NativeAdrenoRing::bvProgressState(uint32_t out[5])
+@@ -579,7 +618,9 @@ IOReturn NativeAdrenoRing::bvProgressState(uint32_t out[5])
  }
  IOReturn NativeAdrenoRing::busHalt(bool gx_off,unsigned spins)
  {
@@ -1172,7 +1176,7 @@ index 9847ef9..14e2102 100644
      if(!attached_)return kIOReturnNotReady;
      uint32_t ack=0;unsigned i=0;
      if(gx_off) {
-@@ -611,7 +652,7 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
+@@ -628,7 +669,7 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
      const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
      const bool reset=framed && reset_pending_,table=reset && table_pending_;
      /* A plain (kernel) submission cannot carry the switch: a pending table waits for the next framed one. */

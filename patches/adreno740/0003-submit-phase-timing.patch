@@ -1,19 +1,19 @@
 diff --git a/NativeAdrenoUserClient.cpp b/NativeAdrenoUserClient.cpp
-index d983796..0373c35 100644
+index 5c085fe..1ff3669 100644
 --- a/NativeAdrenoUserClient.cpp
 +++ b/NativeAdrenoUserClient.cpp
-@@ -512,6 +512,10 @@ IOReturn NativeAdrenoUserClient::submitManifest(const NativeAdrenoAbiSubmitManif
-     }
-     return submitInner(&request->base,&snap,reply,clock);
+@@ -616,6 +616,10 @@ IOReturn NativeAdrenoUserClient::submitManifestFlex(const void *input,size_t inp
+     memcpy(submit_request_.buffers,raw_ibs,size_t(hdr.buffer_count)*sizeof(NativeAdrenoAbiSubmitBuffer));
+     return submitInner(&submit_request_,NativeAdrenoAbiMaxManifestFlexBuffers,&snap,reply,clock);
  }
 +/* Surface Pro 12-inch 2nd Edition: where a submit's time goes. Boots 25 and 26 spent 97 % of the wall time inside SubmitManifest
 + * (132 to 385 ms a call) and no counter said in which half. [0] submits that waited for a dependency fence, [1] the microseconds,
 + * [2] the longest; [3] calls of the ring's submit, [4] the microseconds, [5] the longest. */
 +extern "C" {volatile uint64_t native_adreno_submit_phase[6];}
- IOReturn NativeAdrenoUserClient::submitInner(const NativeAdrenoAbiSubmit *request,
-     const NativeAdrenoSubmitManifest *manifest,NativeAdrenoAbiSubmitReply *reply,
+ IOReturn NativeAdrenoUserClient::submitInner(const NativeAdrenoAbiSubmitScoped *request,
+     uint32_t max_buffers,const NativeAdrenoSubmitManifest *manifest,NativeAdrenoAbiSubmitReply *reply,
      const NativeAdrenoRingClock *clock)
-@@ -529,7 +533,12 @@ IOReturn NativeAdrenoUserClient::submitInner(const NativeAdrenoAbiSubmit *reques
+@@ -640,7 +644,12 @@ IOReturn NativeAdrenoUserClient::submitInner(const NativeAdrenoAbiSubmitScoped *
          const uint32_t wait_us=request->wait_timeout_ns==0?0:
              (request->wait_timeout_ns>UINT64_C(0xffffffff)*1000u?0xffffffffu:
              (uint32_t)(request->wait_timeout_ns/1000));
@@ -26,13 +26,13 @@ index d983796..0373c35 100644
          if(waited)return nativeAdrenoSubmitRejected(waited,NativeAdrenoSubmitDependency,
              UINT32_MAX,0,0,0,0,request->wait_timeout_ns,request->wait_fence);
      }
-@@ -551,8 +560,13 @@ IOReturn NativeAdrenoUserClient::submitInner(const NativeAdrenoAbiSubmit *reques
+@@ -677,8 +686,13 @@ IOReturn NativeAdrenoUserClient::submitInner(const NativeAdrenoAbiSubmitScoped *
      submit_->nextIsCompositor(stats_slot_==0);
      submit_->nextPriority(submitPriority());
      submit_->nextRole(task_get_gpu_role(current_task()));
 +    const uint64_t ring_began=clock && clock->now_us?clock->now_us(clock->cookie):0;
      const IOReturn status=submit_->submit(vm_,buffers,request->buffer_count,
-         queue_base_+request->queue,&fence,clock,manifest);
+         queue_base_+request->queue,&fence,clock,scoped_imports,imports,import_count,manifest);
 +    const uint64_t ring_us=clock && clock->now_us?clock->now_us(clock->cookie)-ring_began:0;
 +    native_adreno_submit_phase[3]=native_adreno_submit_phase[3]+1;
 +    native_adreno_submit_phase[4]=native_adreno_submit_phase[4]+ring_us;

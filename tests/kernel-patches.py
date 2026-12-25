@@ -34,9 +34,16 @@ with tempfile.TemporaryDirectory() as work:
     stubs = (device / 'scripts/build-yoga-stage1-stubs.py').read_text().split('STUB_SOURCE = """')[1].split('"""')[0]
     stubs = re.sub(r'/\*.*?\*/', '', stubs, flags=re.S)
     names = re.findall(r'^\w[\w \t\*]*?\(?\*?(\w+)\)?\(', stubs, re.M)
+    names += [name for name in re.findall(r'^\w[\w \t\*]*?\b(\w+)[ \t]*=', stubs, re.M) if name not in names]   # plain variables
     for name in names:
         found = subprocess.run(['git', '-C', work, 'grep', '-n', '-E', rf'^[A-Za-z_].*\b{name}\b', '--', '*.c', '*.cpp'], stdout=subprocess.PIPE, text=True).stdout
         twice = [line for line in found.splitlines() if 'extern' not in line.split(':', 2)[2]]
         if twice:
             raise SystemExit(f'FAIL: {name} is defined by the placeholder file and by the kernel: {twice[0]}')
+        # Nor by this port's own kernel code (package/), which is linked into the same kernel.
+        ours = subprocess.run(['grep', '-rnE', rf'^[A-Za-z_].*\b{name}\b[ \t]*(=|\()', str(device / 'package'), '--include=*.c', '--include=*.cpp'],
+                              stdout=subprocess.PIPE, text=True).stdout
+        ours = [line for line in ours.splitlines() if 'extern' not in line.split(':', 2)[2]]
+        if ours:
+            raise SystemExit(f'FAIL: {name} is defined by the placeholder file and by this port: {ours[0]}')
 print(f'PASS: {len(selected)} kernel patches apply in order; the placeholder file defines {", ".join(names) or "nothing"} alone')

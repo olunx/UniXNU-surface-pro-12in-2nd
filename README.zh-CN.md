@@ -84,8 +84,9 @@
 | 多窗口时整屏闪烁 | ✅ | 已消除 |
 | 清晰尺寸的开销 | 🟡 | 每一帧都由处理器缩小（2560×1706 在构建机上约 16 毫秒一帧），这些帧不走显卡的直通路径 |
 | 菜单栏高度 | 🧪 | 已按这块屏幕调整，还没有反馈 |
-| 处理器频率 | 🟡 | 核心运行在固件留下的 3.9 GHz。`optim` 分支 🧪：频率跟随负载，走本簇自己的快速通道，档位靠实测学出来（`kern.surface_cpu_governor=0` 关闭）。还没构建和上机 |
-| 处理器空闲省电 | ⬜ | 六个核心一直满频：发热和耗电的主要原因 |
+| 处理器频率 | 🟡 | 核心运行在固件留下的 3.9 GHz。`optim` 分支 🧪：频率跟随负载，走本簇自己的快速通道，档位靠实测学出来（启动菜单第 6 项；`kern.surface_cpu_governor=0` 关闭）。还没构建和上机 |
+| 处理器空闲省电 | ⬜ | 六个核心一直满频：发热和耗电的主要原因。框架升级后，处理器驱动自带了让空闲核心断电的办法（默认关闭；还需要一处本项目尚未加入的内核改动） |
+| 原生 Metal（不经过 Vulkan 转译） | ⬜ | 框架的 NativeMetal 只支持 Adreno 740 和 750，见[接下来做什么](#接下来做什么) |
 | 6 GiB 以上内存 | 🟡 | 试过 14 GiB：一次有画面，一次只有鼠标指针。`optim` 分支 🧪：内核启动时按实际剩余的地址空间分配，菜单第 5 项，16 GiB 里约 14 GiB 可用。还没构建和上机，默认仍是 6 GiB |
 | 系统盘速度 | ✅ | 用带高速线芯的线时走 USB 3，10 Gb/s（构建 `9e014ea`）：普通启动沿用固件的设置，直接在高速端口上找到系统盘。用只有 USB 2 的线时约 18 MB/s，开机很慢；这个构建之前的试验用的都是这样一根线。把系统搬到内置硬盘的计划不变 |
 | macOS 装进内置硬盘，和 Windows 并存 | 🧪 | `optim` 分支，已写好并上锁：安装程序从 USB 盘拷贝正在运行的系统（系统、日志和固件、正在使用的数据、引导分区），内核能从内置硬盘启动（`surface-inner=1`），引导程序能把自己排到固件启动顺序里 Windows 的前面，也能撤回。在模型上跑通，引导部分在两块硬盘的模拟器里跑通；没构建、没上机。每个构建里都有一道编译开关（`SURFACE_INNER_WRITES`，固定为 0）挡住所有写入，等机主放行。`sudo sysctl kern.surface_inner=2` 只做计划、只读。更新：用试好的版本从 USB 系统盘启动，执行 `sudo sysctl kern.surface_inner=4`；数据和日志保留，写进去的每一段都读回核对，中途断掉也不会启动成新旧混合的系统，再执行一次就能补完。日志：插上 USB 系统盘，在菜单栏工具里点“把日志拷到 D500”（或 `sysctl kern.surface_logs_copy=1`），再到 Mac 上照常 `--dump-log` |
@@ -190,9 +191,13 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 
 ## 接下来做什么
 
-先做第一层，按这个顺序：Wi‑Fi、声音，以及睡眠剩下的部分（触摸唤醒、开着无线时睡眠）。
+第一层的基础功能在 `main` 上都能用。那里还剩一处：系统设置里没有“个人热点”一栏（菜单栏里有，能正常连接）。
 
-然后做第二层：把系统装进内置硬盘解决速度问题（和 Windows 并存；已写好并上锁，要等机主做好恢复 U 盘并明确同意）、处理器空闲省电、多点触控、更多内存、外接显示器、摄像头。
+现在在做的是 `framework` 分支（已写完，还没有构建，也没有上机）：把框架从本项目原先用的分叉版本换到现在的 UniXNU 框架 `UniXNU/UniXNU` `4a9aab7`。除显示驱动第一次启动先留在旧版本外，各组件都跟框架固定的版本走。新版本在实机跑通之前，`main` 保持最近一个实机能用的版本。新框架能启动之后：登录 Apple 账户，然后把显示驱动跟到新版本。
+
+再往后是第二层：把 macOS 装进内置硬盘、和 Windows 并存（Windows 留作应急；机主明确同意之前不写内置硬盘）、处理器空闲省电和睡眠耗电、多点触控、更多内存、外接显示器、摄像头。其中几项已经写在 `optim` 分支上，还没有上机。该分支从 2026-12-25 起已并入 `framework` 分支，所以要等新框架上机启动之后再试。
+
+框架新的原生 Metal 路线已在 2026-12-25 读过源码，这次不采用。`NativeMetal` `7b8620c` 只认 Adreno 740 和 750：生成显卡指令的部分（约 2.8 万行）按 A7xx 的寄存器布局写死，没有 A8xx 的代码。本机的 X2-45 属于 A8xx 第二代，所以继续用 metal2vulkan + Turnip；框架把这条路线标为弃用但仍保留，它对 A8xx 的支持来自 Mesa 主线。已有一个带 Adreno 830 指令生成的分叉（[mccding/Snapdragon8Elite-Hackintosh](https://github.com/mccding/Snapdragon8Elite-Hackintosh)），针对的是 A8xx 第一代、另一套内核驱动和较旧的 NativeMetal。本机的内核驱动正是 NativeMetal 对接的那一个，缺的只是 A8xx 的指令生成：算第二层里的大项；上游有了 A8xx 支持之后，就只剩补这款显卡的参数。
 
 ## 仓库结构
 
@@ -223,7 +228,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 - 这是针对一台机器的研究性移植，可能卡死、重启、发烫，也可能丢失数据卷里的数据。
 - 不要在其他型号上运行。这里的寄存器地址和供电设置只属于这块主板。
 - 关闭 Secure Boot 后，Windows 会要求输入 BitLocker 恢复密钥。先把密钥保存好。
-- 目前不会写入内置硬盘。“装进内置硬盘”（`optim` 分支）在每个构建里都是锁上的；它的设计是不动 Windows 和它的分区。
+- 目前没有任何代码写入内置硬盘。计划中的安装是把 macOS 放在内置硬盘上机主腾出的空间里，和 Windows 并存，要等机主明确同意；相关代码在 `optim` 分支上，写入开关是关着的。
 - 5G 上网按你的套餐计费，漫游更贵。
 - 改动启动方式之前，先向微软确认保修。
 - 苹果的软件许可只允许在 Apple 品牌的硬件上安装 macOS。请自行确认适用于你的条款；这不是法律意见。
@@ -233,8 +238,8 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 - [UniXNU](https://github.com/UniXNU/UniXNU)：引导程序、引导链和本移植所依赖的框架。
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)：本仓库从它的 `2ad5ffd` 派生。X1E 基线（引导链、补丁、驱动源码、CI）是该项目的成果；沿用下来的文件保留 `yoga` 前缀。
 - UniXNU-sheng（小米平板 6S Pro 的移植）：Wi‑Fi、蓝牙、睡眠的参考。
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：`patches/xnu/surface-compressor-fit.patch`（8 GiB 以上内存的地址分配）的做法和头文件来自它，APSL-2.0；另外原样取用了它的一个内核补丁，APSL-2.0（`patches/xnu/surface-kqueue-discover-only.patch`：macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。
-- [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)（原在 nansi00 名下）和它的 [UniXNU](https://github.com/GuangYiDing/UniXNU)：USB 主机模式、外接显示器和摄像头的对照参考；`optim` 分支有四处内核修复照它们做（补丁里写明出处）。
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：有一处内核改动来自它（macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃；框架自带同样的改动 `kqueue-wl-discover-only.patch` 之前，本仓库一直以补丁形式带着它）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。`patches/xnu/surface-compressor-fit.patch`（8 GiB 以上内存的地址空间划分，`optim` 分支）的方法和头文件也来自它，APSL-2.0。
+- [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)（原在 nansi00 名下）和它的 [UniXNU](https://github.com/GuangYiDing/UniXNU)：USB 主机模式、外接显示器和摄像头的对照参考；`optim` 分支有两处内核修复照它们做（补丁里写明出处；另有两处在框架带来同样改动之前也是照它们做的）。
 - 主线 Linux（`glymur.dtsi`、`kalambo.dtsi`，Surface Aggregator、Adreno、MHI、ath12k 驱动）和 Omarchy 为这台机器写的设备树：硬件描述的来源。
 - Mesa（Turnip）：显卡的用户态驱动。
 - [Snapintosh](https://github.com/Snapintosh)：X2 显卡部分的对照参考。

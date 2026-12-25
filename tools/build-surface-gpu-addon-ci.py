@@ -173,7 +173,19 @@ def main():
         pins['patches'].append(X2_PATCH)
         pins_path.write_text(json.dumps(pins, indent=2) + '\n')
     mesa = tree / '.cache/mesa-work'
-    if checkout(mesa, pins['mesa']):
+    fresh = checkout(mesa, pins['mesa'])
+    if not fresh:
+        # A checkout an earlier build patched. The framework's patch list can have changed since (the framework upgrade of
+        # 2026-12-25 added three at the same Mesa revision): the checkout then holds another list's patches, which the
+        # framework's validation refuses. Put it back as the pinned revision has it and patch it again.
+        try:
+            validate_recorded_patches(tree, mesa, pins)
+        except SystemExit as stale:
+            print(f'The Mesa checkout does not hold the present patch list ({str(stale).splitlines()[0]}): patching it afresh', flush=True)
+            run('git', '-C', mesa, 'checkout', '--quiet', '--', '.')
+            run('git', '-C', mesa, 'clean', '--quiet', '-fd')
+            fresh = True
+    if fresh:
         for patch in pins['patches']:
             run('git', '-C', mesa, 'apply', tree / patch)
     validate_recorded_patches(tree, mesa, pins)

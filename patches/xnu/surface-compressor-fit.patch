@@ -11,12 +11,12 @@ options. This port's kernel has the embedded ones, so here the swap files' segme
 way, the limit on the pool in memory follows, and a second sizing (app swap) is held to the same budget. The swap file count
 is as before.
 
-The idle compressor's target (3200 MiB, chosen beside 6 GiB) follows the memory above 8 GiB.
+The idle compressor's target above 8 GiB is the framework's own since its revision 4a9aab7 (70 % of memory; this patch set it before).
 
 SPDX-License-Identifier: APSL-2.0
 
 diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
-index 729ee54..5965dc5 100644
+index f203058..4f73296 100644
 --- a/osfmk/vm/vm_compressor.c
 +++ b/osfmk/vm/vm_compressor.c
 @@ -75,6 +75,7 @@
@@ -189,13 +189,13 @@ index 0000000..d4738a9
 +
 +#endif /* _VM_VM_COMPRESSOR_KVA_POLICY_H_ */
 diff --git a/osfmk/vm/vm_compressor_xnu.h b/osfmk/vm/vm_compressor_xnu.h
-index 7afe53d..ff15f45 100644
+index 2f19658..b477ac6 100644
 --- a/osfmk/vm/vm_compressor_xnu.h
 +++ b/osfmk/vm/vm_compressor_xnu.h
-@@ -586,6 +586,7 @@ extern bool vm_compressor_swapout_conditions_met(void);
- extern bool vm_compressor_low_on_space(void);
- extern bool vm_compressor_compressed_pages_nearing_limit(void);
- extern bool vm_compressor_out_of_space(void);
+@@ -591,6 +591,7 @@ extern uint32_t vm_swap_high_pct;
+ extern bool vm_compressor_incore_pool_high(void);
+ extern bool vm_compressor_incore_pool_urgent(void);
+ #endif /* XNU_TARGET_OS_OSX && defined(__arm64__) && !defined(ARM_LARGE_MEMORY) */
 +extern vm_map_size_t vm_compressor_fit_kva(vm_map_size_t avail_va);
  
  #if HAS_MTE
@@ -233,18 +233,3 @@ index 95a033f..c771d58 100644
  	/*
  	 * Determine size of data and pointer kmem_ranges
  	 */
-diff --git a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
-index 41cc4aa..9abee94 100644
---- a/osfmk/vm/vm_pageout.c
-+++ b/osfmk/vm/vm_pageout.c
-@@ -6206,6 +6206,10 @@ vm_pageout_idle_compress_start(void)
- 	    max_mem <= (4ULL * 1024ULL * 1024ULL * 1024ULL)) {
- 		return;
- 	}
-+	/* 3200 MiB was chosen beside 6 GiB of memory; above 8 GiB the same share of it, or most of the memory would lie idle. */
-+	if (max_mem > (8ULL * 1024ULL * 1024ULL * 1024ULL)) {
-+		vm_idle_compress_target_mb = (uint32_t)((max_mem >> 20) * 3200ULL / 6144ULL);
-+	}
- 	PE_parse_boot_argn("vm_idle_compress_target_mb",
- 	    &vm_idle_compress_target_mb, sizeof(vm_idle_compress_target_mb));
- 	PE_parse_boot_argn("vm_idle_compress_interval_sec",

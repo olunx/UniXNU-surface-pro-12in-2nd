@@ -366,7 +366,7 @@ ENTRY_S_NEW = """  ic iallu
   isb
   // The loader validated this rectangle against the GOP dimensions.
   // Yellow means EL2 setup reached the last instructions before ERET.
-  mov x4, x14
+  mov x4, x19
   cbz x4, 7f
   movz w6, #0xFF00
   movk w6, #0xFFFF, lsl #16
@@ -377,7 +377,7 @@ ENTRY_S_NEW = """  ic iallu
   subs x9, x9, #4
   str w6, [x4, x9]
   b.ne 9b
-  add x4, x4, x15
+  add x4, x4, x20
   subs x7, x7, #1
   b.ne 8b
   dsb sy
@@ -558,6 +558,7 @@ SURFACE_MAP_OLD = """    MapSize = Capacity;
     Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &Stride, &Version);
     if (EFI_ERROR (Status)) {
       if (Attempt == 0) { goto Fail; }
+      DEBUG ((DEBUG_ERROR, "EBS FAIL(GetMap): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
       CpuDeadLoop ();
     }"""
 SURFACE_MAP_NEW = """    MapSize = Capacity;
@@ -566,6 +567,7 @@ SURFACE_MAP_NEW = """    MapSize = Capacity;
     if (EFI_ERROR (Status)) {
       SurfaceMark (Video, VideoBytes, 1, 0xFFFF0000);         // slot 1 red: no memory map
       if (Attempt == 0) { goto Fail; }
+      DEBUG ((DEBUG_ERROR, "EBS FAIL(GetMap): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
       CpuDeadLoop ();
     }
     SurfaceMark (Video, VideoBytes, 1, 0xFF00FFFF);           // slot 1 cyan: memory map read"""
@@ -590,11 +592,12 @@ SURFACE_TAIL_B_NEW = """      if (Address + WindowSize > Cursor) { SurfaceFlushT
       SurfaceMark (Video, VideoBytes, 7, 0xFF4080FF);           // slot 7 blue: tail done, entering DarwinEnter"""
 
 SURFACE_ASM = r"""// Surface bring-up: a 24x24 square, "back" bytes left of the rectangle the loader validated
-// (x14, row bytes in x15). x9-x13 are scratch. With "flush" set, each row leaves the data cache at
+// (x19, row bytes in x20: DarwinEnter does not return, and since DarwinBoot 44dd5f0 its green square uses x14 and
+// x15 for its own cache flush). x9-x13 are scratch. With "flush" set, each row leaves the data cache at
 // once, for use while the MMU is still on.
 .macro surface_mark back, lo, hi, flush
-  cbz x14, 99f
-  sub x9, x14, #\back
+  cbz x19, 99f
+  sub x9, x19, #\back
   movz w10, #\lo
   movk w10, #\hi, lsl #16
   mov x11, #24
@@ -611,7 +614,7 @@ SURFACE_ASM = r"""// Surface bring-up: a 24x24 square, "back" bytes left of the 
   add x13, x9, #92
   dc cvac, x13
 .endif
-  add x9, x9, x15
+  add x9, x9, x20
   subs x11, x11, #1
   b.ne 97b
   dsb sy
@@ -780,7 +783,7 @@ def main():
     handoff = 'ASM_FUNC(DarwinEnter)\n  msr daifset, #15'
     entry_source = replace_once(entry_path, entry_source, handoff,
                                 handoff + '\n  ldr x8, [sp] // The ninth argument is the APSS armed flag.\n'
-                                '  mov x14, x6\n  mov x15, x7')
+                                '  mov x19, x6\n  mov x20, x7')
     entry_source = replace_once(entry_path, entry_source, 'ASM_FUNC(DarwinCurrentEl)',
                                 SURFACE_ASM + WATCHDOG_ASM + 'ASM_FUNC(DarwinCurrentEl)')
     entry_source = replace_once(entry_path, entry_source, ENTRY_S_OLD, ENTRY_S_NEW)

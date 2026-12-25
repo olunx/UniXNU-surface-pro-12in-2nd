@@ -34,7 +34,7 @@
 timeout = 8
 # Windows, once: the firmware is asked for it (BootNext) and the machine restarts; the start after that is as always. After the variants,
 # so its key is one more than theirs.
-windows = "6  Windows, this once"
+windows = "7  Windows, this once"
 # quiet = 1000 would start the first entry without showing this menu, unless a key comes within that many milliseconds. For the internal
 # disk, when both systems are on it; not while things are tested by key.
 
@@ -88,3 +88,12 @@ add = ["surface-looks=0", "surface-backlight=0"]
 id = "mem14g"
 title = "5  Under test: 14 GB of memory (about 14 of 16 usable; without a picture, restart)"
 remove = ["window-auto"]
+
+# Two optimisation items that have not run on the device (branch optim, 2026-12-25; in the main entry until then): the processor's speed
+# follows the load (perf:3; sudo sysctl kern.surface_cpu_governor=0 stops it) and an external display that is plugged in is asked what
+# it is (dp:2; no picture yet; sudo sysctl kern.surface_dp=1 stops the asking). No key or a restart: without both.
+[[variant]]
+id = "tune"
+title = "6  Under test: processor speed by load, external display asked"
+remove = ["surface-on"]
+add = ["surface-on=wifi:4,5g:3,audio:9,perf:3,dp:2"]

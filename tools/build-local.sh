@@ -36,6 +36,8 @@ WORKFLOW="$DEVICE/.github/workflows/stage1-kernel.yml"
 # The workflow's list, plus what GitHub's image already carries (cmake, and unifdef when Xcode does not provide it) and Python.
 BREW_PACKAGES=(llvm lld mtools dtc openssl@3 glslang shaderc spirv-tools bison pkgconf ninja cmake rustup python@3.13 blacktop/tap/ipsw)
 RUST_VERSION=1.98.0
+# drivers/GopFramebuffer, where "Build the kernel" says why (the framework itself pins c24022f).
+GOP_REVISION=2bb3503f0d6206a14011abe5104448e82700f19d
 BUNDLE_NAME=surface-pro-12in-2nd-usb-root-esp.zip
 OUT_DIR="${SURFACE_OUT:-$WORK/bundles}"
 
@@ -54,11 +56,13 @@ esac
 
 say() { printf '\n== %s\n' "$*"; }
 # Puts the files of a component's checkout back as its pinned revision has them, before this repository's changes go in again: a checkout from an
-# earlier run still holds that run's changes, and changes that have been edited since would go in on top of them.
+# earlier run still holds that run's changes, and changes that have been edited since would go in on top of them. Files a patch of this
+# repository created go too (git clean leaves ignored files alone); these checkouts hold nothing but what the build fetched and patched.
 as_pinned() {
     git -C "$1" rev-parse --is-inside-work-tree >/dev/null || fail "$1 is not a git checkout"
     [[ "$(git -C "$1" rev-parse --show-toplevel)" == "$(cd "$1" && pwd -P)" ]] || fail "$1 is not its own checkout"
     git -C "$1" checkout --quiet -- .
+    git -C "$1" clean --quiet -fd
 }
 fail() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
 
@@ -198,9 +202,24 @@ PY
 while read -r repository revision directory; do
     say "Check out $repository at $revision into $directory"
     [[ -d "$directory/.git" ]] || git clone --quiet "https://github.com/$repository" "$directory"
+    # The framework's repository changed with the framework upgrade (ccmd16/UniXNU to UniXNU/UniXNU): an existing checkout follows.
+    git -C "$directory" remote set-url origin "https://github.com/$repository"
+    # This build's own change to the framework (below) must not stand in the way of another revision.
+    git -C "$directory" checkout --quiet -- .
     git -C "$directory" cat-file -e "$revision^{commit}" 2>/dev/null || git -C "$directory" fetch --quiet origin "$revision"
     git -C "$directory" checkout --quiet --detach "$revision"
 done <<<"$checkouts"
+
+# The framework moves a component to the revision it pins only while the component's files are as its present revision has them
+# ("has local changes, not updated"). The build before this one left this repository's patches in several of them; with those in
+# place a new framework revision would keep building the old components.
+say "Put the framework's components back as their revisions have them, so that the framework can move them"
+while read -r component; do
+    if [[ -e "UniXNU/$component/.git" ]]; then as_pinned "UniXNU/$component"; fi
+done < <(git -C UniXNU config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}')
+
+# The one change to the framework itself (patches/unixnu/adt-apple-phandle.patch says what and why).
+git -C UniXNU apply "$DEVICE/patches/unixnu/adt-apple-phandle.patch"
 
 # Wi-Fi: the radio's driver, and the project whose network side presents it to this macOS (scripts/build-yoga-display.py, tools/build-wifi-service.py).
 while read -r repository revision directory; do
@@ -334,9 +353,18 @@ say "Build the kernel"
 # an earlier run cannot be checked patch by patch: put its files back as the pinned revision has them, then apply all of them.
 armcpu="$UNIXNU_OUT_DIR/tree/drivers/ArmCpu"
 as_pinned "$armcpu"
-for patch in hamoa-12-cpu.patch surface-gicv4.patch surface-el2-secondary.patch surface-sleep-poll.patch surface-cpu-done.patch; do
+for patch in hamoa-12-cpu.patch surface-gicv4.patch surface-el2-secondary.patch surface-sleep-poll.patch surface-cpu-done.patch surface-spi-boot-core.patch; do
     git -C "$armcpu" apply "$DEVICE/patches/armcpu/$patch"
 done
+# The display driver stays, for now, at the revision this port's display code is written against (scripts/build-yoga-display.py
+# changes 45 places of it, and the pinned display reference fits that revision): the framework's present one is 4200 lines further
+# on and turns the display hardware's own scan-out on by default, which this board does not use. Everything else is the framework's.
+gop="$UNIXNU_OUT_DIR/tree/drivers/GopFramebuffer"
+as_pinned "$gop"
+git -C "$gop" cat-file -e "$GOP_REVISION^{commit}" 2>/dev/null || git -C "$gop" fetch --quiet origin "$GOP_REVISION"
+git -C "$gop" checkout --quiet --detach "$GOP_REVISION"
+# The kernel's link cannot leave a weak import undefined, and it is the build's last step: see now that the CPU driver's all have a definition.
+python3 UniXNU-surface-pro-12in-2nd/tests/weak-imports.py UniXNU "$armcpu"
 (cd UniXNU && ./unixnu build kernel --skip-prelink)
 
 say "Prelink the kernel and extensions"
