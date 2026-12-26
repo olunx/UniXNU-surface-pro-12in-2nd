@@ -379,7 +379,31 @@ bool yogaUsbStart(const char **reason)
         printf("Surface USB3: the system disk runs at %s speed\n", fast ? "SuperSpeed" : "USB 2");
         if (fast) printf("Surface USB3: linked in try %u\n", gSurfaceLinkedTry);
     }
-    if (!fast && yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes)) {
+    // 2026-12-26: two starts of build 5146ab1 (menu entries 5 and 6, the first starts by a key from this disk) ended here with "xHCI init
+    // step 4, storage step 2": the controller ran and no disk answered within three seconds, after a hand-off that read exactly as the
+    // main entry's does. Nothing of it reached a log, because the log is on that disk. So one failure is no longer the end. Each one
+    // says what the two ports show and where the controller's memory is, and the start is tried again: as it was, then with the fast
+    // lanes' PHY started by this port's own code one way round and the other (what the surface-usb3 trial does), then with that PHY
+    // stopped, which leaves USB 2.
+    int failed = fast ? 0 : yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
+    for (unsigned again = 1; failed && again <= 4; ++again) {
+        static const char *const kWay[4] = {"as before", "fast lanes started", "fast lanes the other way round", "fast lanes stopped"};
+        struct xhci quiet = {};
+        quiet.base = registers->getVirtualAddress();
+        quiet.op = quiet.base + (xhci_rd32(quiet.base) & 0xff);
+        printf("Yoga USB: no disk in try %u: xHCI step %u, storage step %u, ports 0x%x 0x%x, memory at 0x%llx\n", again, storage.controller.stats.init_step,
+               storage.step, xhci_portsc(&quiet, 1), xhci_portsc(&quiet, 2), (unsigned long long)bus);
+        xhci_stop(&quiet);
+        int phy = 0;
+        if (diskController < kXhciCount) {
+            if (again == 2 || again == 3) phy = surface_usb3_start(diskController, surface_usb3_orientation(diskController) ^ (again & 1u));
+            if (again == 4) surface_usb3_stop(diskController);
+        }
+        xhci_delay_us(500 * 1000);
+        failed = yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
+        printf("Yoga USB: try %u, %s (PHY %d): %s\n", again + 1, kWay[again - 1], phy, failed ? "no disk" : "the disk answers");
+    }
+    if (failed) {
         printf("Yoga USB: xHCI init step %u, storage step %u\n", storage.controller.stats.init_step, storage.step);
         *reason = "Yoga right xHCI or USB mass storage initialization failed";
         return false;
