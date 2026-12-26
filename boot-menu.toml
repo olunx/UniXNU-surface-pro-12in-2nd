@@ -34,35 +34,30 @@
 timeout = 8
 # Windows, once: the firmware is asked for it (BootNext) and the machine restarts; the start after that is as always. After the variants,
 # so its key is one more than theirs.
-windows = "6  Windows, this once"
+windows = "5  Windows, this once"
 
 # The menu since 2026-12-26 (the owner: update the menu after build cad920f's starts): what is under test first, then the two ways back.
 # Gone: "all" (Wi-Fi, 5G, Bluetooth and sound under test with the sound processor's older level; all of it is in the main entry since
 # rounds 85 to 91) and "tune" (perf:3 with dp:2: no desktop and a restart 21 s in, twice). perf:3 is in no entry now: its start showed
 # that the clock does not follow the channel it writes ("levels learnt -1"), so it does nothing; --update-loader --args
-# "surface-on=wifi:4,5g:3,audio:9,perf:3" still starts it.
+# "surface-on=wifi:4,5g:3,audio:9,perf:3" still starts it. "mem14g" is gone since build dba8f56: it is the main entry (board.toml).
 
-# More memory. Build cad920f, one start of 94 s: desktop, 13.6 GB free at the start, the system says 16 GB. A sleep with it is not tried.
-[[variant]]
-id = "mem14g"
-title = "2  Under test: 14 GB of memory (16 GB shown; try a sleep)"
-remove = ["window-auto"]
-
-# The external display's first two stages alone (dp:2), each kind of access announced in the log 5 s before it is made (SurfaceDp.cpp):
-# if the machine restarts again, the log's last "Surface DP: next:" line names what did it. No picture on a display yet.
+# The external display's first two stages alone (dp:2). Build dba8f56: the log's last line before the restart was "next: port 0's
+# DisplayPort controller"; its clocks are off with no display, and it is no longer read then (SurfaceDp.cpp). What is left to see
+# without a display: no restart, and the link to the control processor. The owner has no external display at hand (2026-12-26).
 [[variant]]
 id = "display"
-title = "3  Under test: external display asked, step by step (may restart; that is the test)"
+title = "2  Under test: external display's first steps (needs no display; two minutes)"
 remove = ["surface-on"]
 add = ["surface-on=wifi:4,5g:3,audio:9,dp:2"]
 
 [[variant]]
 id = "quiet"
-title = "4  Way back: without 5G, Wi-Fi and sound (the main entry until round 85)"
+title = "3  Way back: without 5G, Wi-Fi and sound"
 remove = ["surface-on"]
 
 [[variant]]
 id = "plain"
-title = "5  Way back: screen at its own size, no brightness control, no radios or sound"
+title = "4  Way back: 6 GB of memory, screen at its own size, no brightness control, no radios or sound"
 remove = ["surface-on"]
-add = ["surface-looks=0", "surface-backlight=0"]
+add = ["surface-looks=0", "surface-backlight=0", "window-auto=0"]

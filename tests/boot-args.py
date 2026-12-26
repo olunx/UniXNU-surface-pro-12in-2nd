@@ -56,10 +56,10 @@ with tempfile.TemporaryDirectory() as temp:
     # 2026-12-25: what has not run on the device is not in the main entry (it is what the installer puts on the internal disk): the
     # processor's speed by load and the external display are the entry "tune", which is the main entry with those two.
     # 2026-12-26: "tune" restarted the machine twice; the display's part is an entry of its own, the speed's part is in none.
-    assert ask(main, 'dp') == ['0'] and ask(entry['mem14g'], 'dp', 'perf') == ['0', '0'] and ask(entry['quiet'], 'dp', 'perf') == ['0', '0']
+    assert ask(main, 'dp') == ['0'] and ask(entry['quiet'], 'dp', 'perf') == ['0', '0']
     assert ask(entry['display'], 'perf', 'dp', 'wifi', '5g', 'audio') == ['0', '2', '4', '3', '9']
     assert ask(main, 'wifi-ref', 'audio', 'wifi') == ['0', '9', '4'] and ask(entry['plain'], 'wifi-ref', 'audio') == ['0', '0']
-    assert 'surface-on' in tomllib.loads((root / 'boot-menu.toml').read_text())['variant'][2]['remove'] and ask(entry['quiet'], 'wifi', 'audio', '5g') == ['0', '0', '0']
+    assert 'surface-on' in tomllib.loads((root / 'boot-menu.toml').read_text())['variant'][1]['remove'] and ask(entry['quiet'], 'wifi', 'audio', '5g') == ['0', '0', '0']
     assert ask('surface-on=wifi-ref', 'wifi', 'wifi-ref') == ['0', '1'] and ask('surface-wifi-ref=0 surface-on=wifi-ref,wifi:4', 'wifi-ref', 'wifi') == ['0', '4']
     # A data connection, and one when roaming, only where the entry's title says so.
     for name, line in entry.items():

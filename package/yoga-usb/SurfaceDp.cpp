@@ -200,11 +200,21 @@ void census()
         }
         const Window &d = g->controller[n];
         uint32_t f = 0;
-        if (n == 0) SURFACE_DP_NEXT("port 0's DisplayPort controller, eight registers");
-        else SURFACE_DP_NEXT("port 1's DisplayPort controller, eight registers");
-        const uint32_t version = d.read(0, &f);
-        IOLog("Surface DP: port %u: controller version=%x reset=%x phy=%x status=%x,%x channel=%x main link=%x state=%x (%u not read)\n", n, version, d.read(0x10, &f),
-              d.read(0x14, &f), d.read(0x20, &f), d.read(0x24, &f), d.read(0x230, &f), d.read(kMainLink, &f), d.read(kMainLink + 4, &f), f);
+        // Build dba8f56 (2026-12-26): the machine restarted, with no panic, five seconds after "next: port 0's DisplayPort controller"; the
+        // clock block had answered just before and had said that this port's clocks are off (aux, link and pixel 88000000, bit 31) with the
+        // display bus clock on. So a controller is read only while its side channel's clock runs, and its link block only while the link's
+        // two clocks run: with them off the read is not answered, and what follows is a restart, not a fault this code could catch.
+        const bool aux = !(c.read(kAuxClock[n], &f) >> 31), link = !(c.read(kLinkClock[n], &f) >> 31) && !(c.read(kLinkBusClock[n], &f) >> 31);
+        if (f || !aux) {
+            IOLog("Surface DP: port %u: its controller's clock is off (as the firmware leaves a port with no display): the controller is not read\n", n);
+        } else {
+            if (n == 0) SURFACE_DP_NEXT("port 0's DisplayPort controller, its clock is on");
+            else SURFACE_DP_NEXT("port 1's DisplayPort controller, its clock is on");
+            const uint32_t version = d.read(0, &f);
+            IOLog("Surface DP: port %u: controller version=%x reset=%x phy=%x status=%x,%x channel=%x (%u not read)\n", n, version, d.read(0x10, &f), d.read(0x14, &f),
+                  d.read(0x20, &f), d.read(0x24, &f), d.read(0x230, &f), f);
+            if (link) IOLog("Surface DP: port %u: main link=%x state=%x (%u not read)\n", n, d.read(kMainLink, &f), d.read(kMainLink + 4, &f), f);
+        }
         if (n == 0) SURFACE_DP_NEXT("port 0's PHY, its DisplayPort registers, read only");
         else SURFACE_DP_NEXT("port 1's PHY, its DisplayPort registers, read only");
         surface_usb3_dp_describe(n, "as found");
@@ -256,7 +266,10 @@ void ask(unsigned n, const struct surface_typec_plan &plan)
     }
     // A controller that drives lanes is somebody's picture (the built-in panel has its own controller, so this is not expected): the
     // steps below reset the controller, so it is left alone.
-    const uint32_t running = g->controller[n].read(kMainLink, &faults);
+    // Its link block answers only while the link's clocks run (census above tells what a read without them did), and without them no
+    // lanes are driven: so the clocks are asked first.
+    const bool linkOn = !(c.read(kLinkClock[n], &faults) >> 31) && !(c.read(kLinkBusClock[n], &faults) >> 31) && !(c.read(kAuxClock[n], &faults) >> 31);
+    const uint32_t running = linkOn && !faults ? g->controller[n].read(kMainLink, &faults) : 0;
     if (faults || (running & 1)) {
         IOLog("Surface DP: port %u: the controller is driving lanes or is not readable (main link %x): nothing done\n", n, running);
         return;

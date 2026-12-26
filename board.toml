@@ -134,11 +134,12 @@ kernel_args = [
   # seen to. On the machine in boot 31 (2026-12-22): asleep and woken by the power key twice. The entries that start a radio or the audio
   # processor leave it out: their drivers do not yet know about sleep. Entry nosleep: as before round 53.
   "platform-sleep=1",
-  # The 6 GiB window (owned_memory_size). Without this argument the loader takes everything above 4 GiB, 14 GiB on this machine,
-  # which the kernel's bootstrap table pool holds at 34 pages (this port's patch until the framework's own pool grew to 34). That configuration gave a
-  # picture once (boot 30) and later, with the same arguments, only the pointer, so it is a menu entry ("mem14g") again,
-  # on branch optim with the kernel dividing its address space at run time (surface-compressor-fit.patch).
-  "window-auto=0",
+  # Memory: all of it since 2026-12-26. window-auto=0 is the 6 GiB window (owned_memory_size) every start had until then; without the
+  # argument the loader takes everything above 4 GiB, 14 GiB on this machine. That gave a picture once (boot 30) and later only the
+  # pointer, until the kernel divided its address space at run time (surface-compressor-fit.patch, surface-memsize-fitted.patch). With
+  # those, builds cad920f and dba8f56 from the entry "mem14g": desktop twice, 13.6 GiB free at the start, 16 GB shown, a sleep and a wake,
+  # and nothing compressed where the 6 GiB start had 1.3 to 3.4 GiB compressed (the stutter after a wake). The owner: update the menu.
+  # The way back "plain" puts window-auto=0 in again.
   # Round 85 (2026-12-24, the owner: one start for everything): what the menu's third entry added until now is in every start:
   # Wi-Fi (surface-wifi=4, on the reference board data), a 5G data connection, not when roaming (surface-5g=3), and the sound
   # device for macOS with the tone's four seconds as silence (surface-audio=9; the microphones come with it). The entry under test
