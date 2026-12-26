@@ -144,8 +144,9 @@ kernel_args = [
   # device for macOS with the tone's four seconds as silence (surface-audio=9; the microphones come with it). The entry under test
   # and the two ways back take this list out and put in their own.
   # Branch optim has two more levels, perf:3 (the processor's speed follows the load, SurfacePerf.cpp) and dp:2 (an external display is
-  # asked what it is, SurfaceDp.cpp; no picture yet). Neither has run on the device, so since 2026-12-25 they are the menu entry "tune"
-  # (boot-menu.toml) and not in this line: what starts without a key, and what the installer puts on the internal disk, is what has run.
+  # asked what it is, SurfaceDp.cpp; no picture yet). They are not in this line: what starts without a key, and what the installer puts on
+  # the internal disk, is what has run. Build cad920f ran both together and restarted twice; dp:2 is the menu entry "display" now and
+  # perf:3 is in none (boot-menu.toml tells why).
   "surface-on=wifi:4,5g:3,audio:9",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

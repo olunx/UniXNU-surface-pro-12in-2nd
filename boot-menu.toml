@@ -34,66 +34,35 @@
 timeout = 8
 # Windows, once: the firmware is asked for it (BootNext) and the machine restarts; the start after that is as always. After the variants,
 # so its key is one more than theirs.
-windows = "7  Windows, this once"
-# quiet = 1000 would start the first entry without showing this menu, unless a key comes within that many milliseconds. For the internal
-# disk, when both systems are on it; not while things are tested by key.
+windows = "6  Windows, this once"
 
-# The drivers under test, in one boot: Wi-Fi's whole driver, a 5G data connection (home network only), Bluetooth given to macOS, the audio
-# processor with its entry in the I/O memory unit. None of them touches another's hardware. Two arguments that only add to the log are
-# left out for the line's length (1023 characters).
-# surface-sbin=1 (round 56): this board's build of the Bluetooth daemon, BlueTool and their library are shown over /usr/sbin and /usr/lib
-# (tools/build-bluetooth-service.py; the owner's exception of 2026-12-22 to the rule about Apple's programs). Without it the system's own run.
-# vmm-hide=wifip2pd (rounds 72 to 76) is gone: the Wi-Fi peer-to-peer daemon it was for never ran. The pinned framework's kernel
-# refuses that program (deny-exec in macos-droidvm-k27-parity.patch, boot 57: 'posix_spawn(/usr/libexec/wifip2pd), error 0x1'), and
-# airportd waited for it for ever because this port's bundle lacked the framework's stand-in for refused services, which answers
-# "not there" at once. Round 77 adds the stand-in (tools/build-absent-service.py); no boot argument is needed for it.
-# audio:8 (round 78): after the test tone of level 6, and only when the tone played to its end, the speakers are given to macOS as a sound
-# device (the reference project's plug-in and service; SurfaceAudio.cpp plays what the system mixes). Full volume is a fifth of full
-# scale until the speakers have been heard (surface-audio-max=<percent> changes that; surface-audio-lead=<ms> the plug-in's lead).
-[[variant]]
-id = "all"
-title = "2  Under test: Wi-Fi, 5G (uses your data plan, not when roaming), Bluetooth, sound"
-remove = ["exec-log", "metal-rows", "platform-sleep", "surface-on"]
-add = ["surface-on=wifi:4,bt:2,5g:3,audio:8", "surface-sbin=1"]
+# The menu since 2026-12-26 (the owner: update the menu after build cad920f's starts): what is under test first, then the two ways back.
+# Gone: "all" (Wi-Fi, 5G, Bluetooth and sound under test with the sound processor's older level; all of it is in the main entry since
+# rounds 85 to 91) and "tune" (perf:3 with dp:2: no desktop and a restart 21 s in, twice). perf:3 is in no entry now: its start showed
+# that the clock does not follow the channel it writes ("levels learnt -1"), so it does nothing; --update-loader --args
+# "surface-on=wifi:4,5g:3,audio:9,perf:3" still starts it.
 
-# A data connection as an Ethernet interface, for use. It uses the SIM's data plan, in the home network only; the menu bar tool "5G" switches
-# data and roaming while the system runs (administrator password).
-# Since round 79 this entry sleeps like the main one: the modem's driver rests the modem for a sleep and brings it back (SurfaceModem.cpp;
-# surface-5gsleep=0 leaves it awake as before). The entry of the drivers under test still leaves sleep out.
-# Round 82: with sound. The speakers were heard in the entry under test (boot 59); here the device for macOS starts at level 9, the
-# tone's four seconds as silence, so no beep at every start.
-# Round 83: with Wi-Fi too, on Qualcomm's reference board data (wifi-ref in the list), the one that joined a network in boot 59; the
-# entry under test takes the board data file from the owner's Windows drivers when the build found one. Two entries, two files: one
-# build shows whether either carries data. Wi-Fi's part of a sleep runs here for the first time.
-# Round 85: all of that is the main entry now (board.toml), so that one start tests everything; both board files tried from the
-# owner's drivers ended the card's firmware, and the reference is the only one packed (wifi-ref is left out of the list). This entry
-# is the way back to the main entry as it was: no Wi-Fi, no 5G, no sound.
-[[variant]]
-id = "quiet"
-title = "3  Way back: without 5G, Wi-Fi and sound (the main entry until round 85)"
-remove = ["surface-on"]
-
-# A way back for the two defaults of round 58: the screen at the panel's own size (1098 x 732 points at two pixels a point, no reducing
-# copy) and no brightness driver.
-[[variant]]
-id = "plain"
-title = "4  Way back: screen at its own size, no brightness control, no radios or sound"
-remove = ["surface-on"]
-add = ["surface-looks=0", "surface-backlight=0"]
-
-# The main entry with all the memory the firmware leaves, about 14 of 16 GiB, in place of the 6 GiB window (branch optim, 2026-12-24).
-# patches/xnu/surface-compressor-fit.patch divides the kernel's address space for it at run time; before, a start with
-# vm_compression_limit=262144 gave a picture once and once only the pointer (boots 30 and after 31). No key or a restart: 6 GiB.
+# More memory. Build cad920f, one start of 94 s: desktop, 13.6 GB free at the start, the system says 16 GB. A sleep with it is not tried.
 [[variant]]
 id = "mem14g"
-title = "5  Under test: 14 GB of memory (about 14 of 16 usable; without a picture, restart)"
+title = "2  Under test: 14 GB of memory (16 GB shown; try a sleep)"
 remove = ["window-auto"]
 
-# Two optimisation items that have not run on the device (branch optim, 2026-12-25; in the main entry until then): the processor's speed
-# follows the load (perf:3; sudo sysctl kern.surface_cpu_governor=0 stops it) and an external display that is plugged in is asked what
-# it is (dp:2; no picture yet; sudo sysctl kern.surface_dp=1 stops the asking). No key or a restart: without both.
+# The external display's first two stages alone (dp:2), each kind of access announced in the log 5 s before it is made (SurfaceDp.cpp):
+# if the machine restarts again, the log's last "Surface DP: next:" line names what did it. No picture on a display yet.
 [[variant]]
-id = "tune"
-title = "6  Under test: processor speed by load, external display asked"
+id = "display"
+title = "3  Under test: external display asked, step by step (may restart; that is the test)"
 remove = ["surface-on"]
-add = ["surface-on=wifi:4,5g:3,audio:9,perf:3,dp:2"]
+add = ["surface-on=wifi:4,5g:3,audio:9,dp:2"]
+
+[[variant]]
+id = "quiet"
+title = "4  Way back: without 5G, Wi-Fi and sound (the main entry until round 85)"
+remove = ["surface-on"]
+
+[[variant]]
+id = "plain"
+title = "5  Way back: screen at its own size, no brightness control, no radios or sound"
+remove = ["surface-on"]
+add = ["surface-looks=0", "surface-backlight=0"]

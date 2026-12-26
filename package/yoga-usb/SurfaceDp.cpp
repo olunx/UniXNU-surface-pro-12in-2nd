@@ -175,11 +175,20 @@ bool send(const uint8_t *bytes, uint32_t length)
 }
 
 // ---- stage 1: what is there, read only ------------------------------------------------------------------------------------------------
+// Build cad920f, entry "tune" (perf:3 and dp:2), two starts: no desktop, the machine restarted by itself 21 to 22 s after the kernel's start, with no
+// panic and no line of this file in the log. This thread's first step comes 20 s after the display driver's start, so the first thing it
+// touches is the likely cause, and which one that is cannot be told: a line written just before the restart is not yet on the disk (the
+// log is saved every 2 s). So each kind of access is announced first and then waited for 5 s: the last "next:" line in the log names it.
+#define SURFACE_DP_NEXT(words) do { IOLog("Surface DP: next: " words "\n"); IOSleep(5000); } while (0)
+
 void census()
 {
     const Window &c = g->dispcc;
     uint32_t faults = 0;
+    SURFACE_DP_NEXT("one read of the display clock block, its bus clock");
     const uint32_t bus = c.read(kBusClock, &faults);
+    IOLog("Surface DP: the display clock block answers: bus clock=%x (%u not read)\n", bus, faults);
+    SURFACE_DP_NEXT("the two ports' clock registers in the same block");
     IOLog("Surface DP: clocks: display bus=%x; port 0 aux=%x source=%x,%x link=%x,%x pixel=%x; port 1 aux=%x source=%x,%x link=%x,%x pixel=%x (%u not read)\n", bus,
           c.read(kAuxClock[0], &faults), c.read(kAuxSource[0], &faults), c.read(kAuxSource[0] + 4, &faults), c.read(kLinkClock[0], &faults), c.read(kLinkBusClock[0], &faults),
           c.read(kPixelClock[0], &faults), c.read(kAuxClock[1], &faults), c.read(kAuxSource[1], &faults), c.read(kAuxSource[1] + 4, &faults), c.read(kLinkClock[1], &faults),
@@ -191,9 +200,13 @@ void census()
         }
         const Window &d = g->controller[n];
         uint32_t f = 0;
+        if (n == 0) SURFACE_DP_NEXT("port 0's DisplayPort controller, eight registers");
+        else SURFACE_DP_NEXT("port 1's DisplayPort controller, eight registers");
         const uint32_t version = d.read(0, &f);
         IOLog("Surface DP: port %u: controller version=%x reset=%x phy=%x status=%x,%x channel=%x main link=%x state=%x (%u not read)\n", n, version, d.read(0x10, &f),
               d.read(0x14, &f), d.read(0x20, &f), d.read(0x24, &f), d.read(0x230, &f), d.read(kMainLink, &f), d.read(kMainLink + 4, &f), f);
+        if (n == 0) SURFACE_DP_NEXT("port 0's PHY, its DisplayPort registers, read only");
+        else SURFACE_DP_NEXT("port 1's PHY, its DisplayPort registers, read only");
         surface_usb3_dp_describe(n, "as found");
     }
 }
@@ -366,6 +379,7 @@ void handle(unsigned n, bool fresh)
 void body(void *, wait_result_t)
 {
     IOSleep(20000);                                         // the desktop first
+    SURFACE_DP_NEXT("mapping the registers and the shared memory (nothing is read yet)");
     g = static_cast<Dp *>(IOMallocZero(sizeof(Dp)));
     if (!g || !g->smem.open(kSmem, kSmemBytes) || !g->mutex.open(kMutex, 0x1000) || !g->bell.open(kIpcc, 0x1000) || !g->dispcc.open(kDispcc, 0x10000) ||
         !g->controller[0].open(kController[0], 0x2000) || !g->controller[1].open(kController[1], 0x2000)) {
@@ -373,7 +387,7 @@ void body(void *, wait_result_t)
         thread_terminate(current_thread());
     }
     census();
-    IOSleep(2200);
+    SURFACE_DP_NEXT("the shared memory with the control processor: its table is read and two items are made for the link");
 
     g->memory = {g->smem.at, static_cast<uint32_t>(kSmemBytes)};
     const int partition = qcom_smem_partition(&g->memory, QCOM_SMEM_HOST_APPS, kHost, &g->shared);
@@ -388,8 +402,8 @@ void body(void *, wait_result_t)
         IOLog("Surface DP: the link's shared memory is not there after making it\n");
         thread_terminate(current_thread());
     }
-    IOLog("Surface DP: opening the link to the control processor (its side of the link %s)\n", item(kLinkIn) ? "is there" : "is not made yet");
-    IOSleep(2200);
+    IOLog("Surface DP: next: opening the link to the control processor, with its doorbell (its side of the link %s)\n", item(kLinkIn) ? "is there" : "is not made yet");
+    IOSleep(5000);
     const QcomGlinkFifo tx = {&words[1], &words[0], out, bytes}, rx = {&words[3], &words[2], nullptr, 0};
     qcom_glink_init(&g->link, tx, rx, ring, nullptr);
     static const QcomGlinkClient client = {channelState, channelIn};
