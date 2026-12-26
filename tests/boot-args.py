@@ -57,13 +57,13 @@ with tempfile.TemporaryDirectory() as temp:
     # processor's speed by load and the external display are the entry "tune", which is the main entry with those two.
     # 2026-12-26: "tune" restarted the machine twice; the display's part is an entry of its own, the speed's part is in none.
     assert ask(main, 'dp') == ['0'] and ask(entry['quiet'], 'dp', 'perf') == ['0', '0']
-    assert ask(entry['display'], 'perf', 'dp', 'wifi', '5g', 'audio') == ['0', '2', '4', '3', '9']
+    assert ask(entry['look'], 'perf', 'dp', 'wifi', '5g', 'audio') == ['2', '1', '4', '3', '9']          # both only look
     assert ask(main, 'wifi-ref', 'audio', 'wifi') == ['0', '9', '4'] and ask(entry['plain'], 'wifi-ref', 'audio') == ['0', '0']
     assert 'surface-on' in tomllib.loads((root / 'boot-menu.toml').read_text())['variant'][1]['remove'] and ask(entry['quiet'], 'wifi', 'audio', '5g') == ['0', '0', '0']
     assert ask('surface-on=wifi-ref', 'wifi', 'wifi-ref') == ['0', '1'] and ask('surface-wifi-ref=0 surface-on=wifi-ref,wifi:4', 'wifi-ref', 'wifi') == ['0', '4']
     # A data connection, and one when roaming, only where the entry's title says so.
     for name, line in entry.items():
-        assert ask(line, '5g')[0] == {'display': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
+        assert ask(line, '5g')[0] == {'look': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
     assert ask('surface-on=ufs', *names) == ['0', '0', '0', '0', '1', '0'] and ask('-v', *names) == ['0'] * 6
     names = ('cover', 'touch', 'perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     assert ask('surface-on=covers,cov,wifi:x,perf:2 surface-bt=1 surface-touch=0', *names) == ['0', '0', '2', '0', '1', '0', '0', '0']

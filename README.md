@@ -8,7 +8,7 @@ An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 1
 
 | | |
 | --- | --- |
-| Last build run on the device | `dba8f56` (branch `dev`; `main` is `646ece9`) |
+| Last build run on the device | `967be92` (branch `dev`; `main` is `646ece9`) |
 | Newest code | branch `dev`; what it adds over that build is marked 🧪 below |
 | Verified machines | one: the owner's model 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Internal disk | not used and not written; Windows stays as it is |
@@ -94,8 +94,8 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
 | Touchscreen multi-touch | ✅ | Up to eight fingers to macOS as a built-in touch screen: two fingers scroll and zoom in Safari, three switch desktops (build `cad920f`; `kern.surface_touch_fingers=0` gives the one pointer back). On `dev`, not yet on `main` |
 | Sleep power | ⬜ | After sleep works at all |
-| External display | 🧪 | USB-C DisplayPort, two of four stages written: the ports' plug reports, and a display that is plugged in is asked what it is. No picture yet. Its first starts restarted the machine: it read a controller whose clocks the firmware leaves off (found in build `dba8f56`, no longer read). Menu entry 2. Waits for an external display to test with |
-| Cameras | 🟡 | Branch `dev` 🧪, not built or run yet: clocks, decoder, writer, the sensor bus and both colour sensors (OV02C10 front, OV13B10 rear) are written and run against a model. `sudo sysctl kern.surface_camera=2` puts the chip's own test picture into memory without a sensor. The board's wiring (supplies, voltages, pins, buses) is read from the machine's own Windows drivers and filled in; `=3` and `=4` try the front and the rear sensor for about five seconds each. No table names a software switch for the indicator light, so whether it comes on with the camera has to be seen; until then no program gets a camera. Not written: the camera for macOS. The infrared camera is left out |
+| External display | 🧪 | USB-C DisplayPort, two of four stages written: the ports' plug reports, and a display that is plugged in is asked what it is. No picture yet. Build `967be92`: no restart any more (the first starts read a controller whose clocks the firmware leaves off), and the link to the control processor that reports the ports is up. Asking a display waits for a display to test with |
+| Cameras | 🟡 | The camera block runs (build `967be92`): power and clocks, its parts identified, and the chip's own test picture through decoder and writer into memory, 30 pictures of 1928x1092 in 0.3 s with nothing lost. Not yet tried: the two colour sensors (OV02C10 front, OV13B10 rear; `sudo sysctl kern.surface_camera=3` and `=4`, about five seconds each). The board's wiring is from the machine's own Windows drivers. Nothing in them says a program switches the indicator light, so whether it comes on has to be seen; until then no program gets a camera. Not written: the camera for macOS. The infrared camera is left out |
 | App compatibility | 🟡 | Two kernel fixes after the OPPO Pad Mini port (a signal while the system's shared library is paged in; the processor speed macOS reports) and the framework's own for `pipe2` and local network rules. They ran in build `cad920f` without a fault; what each one cures has not been checked one by one. Since the same build `usermanagerd` no longer ends on its assertion at every start (the device tree says the data is kept) |
 | Hardware video decoding | ⬜ | Video is decoded by the processor. The OPPO Pad Mini port has it working on a neighbouring video block |
 | On-screen keyboard, rotation, automatic brightness | ⬜ | For use without the cover. The OPPO Pad Mini port has all three |

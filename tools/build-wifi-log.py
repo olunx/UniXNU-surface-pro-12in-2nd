@@ -137,6 +137,34 @@ LOCATION = (
     " | /usr/bin/sed 's/^/Surface location: /' > /dev/console; "
     "/bin/launchctl disable system/com.apple.locationd; /bin/launchctl bootout system/com.apple.locationd > /dev/null 2>&1; "
     "say 'still ends itself: left out until the next start'; fi")
+# A place: the owner, build dba8f56 (2026-12-26): Location Services can be switched on, and Apple's Maps finds no place. The location service runs
+# and does not end; its own words are only in the system's log store. So while Maps runs they are fetched, twice at most: the lines that speak
+# of Wi-Fi, a scan, a request or a failure. No place and no access point goes into the boot log: numbers with four or more decimals become
+# <n>, addresses <mac>, names <name>, as everywhere here; the system's log hides private values by itself.
+WHERE = 'wi-?fi|wlan|scan|wps|query|request|server|http|error|fail|denied|unavail|virtual|not support|time[d ]*out|no fix|unknown|authoriz|disab|enabl|status'
+PLACE = ("seen=0; round=0; while [ $round -lt 90 ] && [ $seen -lt 2 ]; do round=$((round + 1)); /bin/sleep 20; "
+         "if /usr/bin/pgrep -x Maps > /dev/null 2>&1; then /bin/sleep 40; seen=$((seen + 1)); "
+         "/usr/bin/log show --last 90s --info --style compact --predicate 'process == \"locationd\"' > /private/tmp/surface-place.txt 2>&1; "
+         "echo \"Surface place: Maps runs; the location service wrote $(/usr/bin/grep -c -v Timestamp /private/tmp/surface-place.txt) lines in 90 s\" > /dev/console; "
+         "/usr/bin/grep -v Timestamp /private/tmp/surface-place.txt | /usr/bin/grep -E -i '" + WHERE + "' | /usr/bin/head -n 60 | " + MASK +
+         " | /usr/bin/sed -E 's/-?[0-9]{1,3}[.][0-9]{4,}/<n>/g' | /usr/bin/sed 's/^/Surface place: /' > /dev/console; "
+         "/bin/rm -f /private/tmp/surface-place.txt; /bin/sleep 120; fi; done")
+# Who the machine says it is, for signing in to an Apple account (asked for by the owner, 2026-12-26), without any of it: how long the serial number
+# and the two values a Mac's messages service asks for are and how many different characters each has (a made-up one shows as few), whether the
+# kernel says it is a virtual machine, and the model. Then, every 61 s for ten minutes, how much of a core the window server takes and whether the
+# setting enableWSAA of com.apple.CoreDisplay is set (Dippy1234/blade-native27 found the window server's load halved with it off at a scaled size;
+# 'sudo defaults write /Library/Preferences/com.apple.CoreDisplay enableWSAA -bool false' and a restart try it here, 'defaults delete' undoes it).
+SHAPE = "$(printf %s \"$v\" | /usr/bin/wc -c | /usr/bin/tr -d ' ') characters, $(printf %s \"$v\" | /usr/bin/fold -w 1 | /usr/bin/sort -u | /usr/bin/wc -l | /usr/bin/tr -d ' ') different"
+LOAD = ("/bin/sleep 61; tree=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null); "
+        "v=$(echo \"$tree\" | /usr/bin/awk -F'\"' '$2 == \"IOPlatformSerialNumber\" {print $4; exit}'); serial=\"" + SHAPE + "\"; "
+        "v=$(echo \"$tree\" | /usr/bin/awk -F'\"' '$2 == \"IOPlatformUUID\" {print $4; exit}'); uuid=\"" + SHAPE + "\"; "
+        "v=$(/usr/sbin/nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB 2>/dev/null | /usr/bin/cut -f2); mlb=\"" + SHAPE + "\"; "
+        "v=$(/usr/sbin/nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM 2>/dev/null | /usr/bin/cut -f2); rom=\"" + SHAPE + "\"; v=; "
+        "echo \"Surface identity: serial number $serial; hardware UUID $uuid; MLB $mlb; ROM $rom; virtual machine $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null); "
+        "model $(/usr/sbin/sysctl -n hw.model 2>/dev/null), $(/usr/sbin/sysctl -n hw.targettype 2>/dev/null)\" > /dev/console; "
+        "round=0; while [ $round -lt 10 ]; do round=$((round + 1)); "
+        "echo \"Surface load: window server $(/bin/ps -axo %cpu,comm | /usr/bin/awk '/WindowServer$/ {print $1; exit}') % of a core; enableWSAA "
+        "$(/usr/bin/defaults read /Library/Preferences/com.apple.CoreDisplay enableWSAA 2>/dev/null || echo not set)\" > /dev/console; /bin/sleep 61; done")
 ICONS = ("{ /bin/ps -axo pid,etime,rss,comm | /usr/bin/grep iconservices | /usr/bin/grep -v grep; "
          "/usr/bin/log show --last 5m --info --style compact --predicate "
          "'process BEGINSWITH \"iconservices\" OR subsystem == \"com.apple.iconservices\"' 2>&1 | "
@@ -173,7 +201,7 @@ WAKES = ("wakes=0; round=0; woke=$(/usr/sbin/sysctl -n kern.waketime); portals=0
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist /Library/LaunchDaemons/org.surface.cell.apply.plist; '
     'case "$(/usr/sbin/sysctl -n kern.bootargs)" in *wifi:*|*surface-wifi=*) ;; *) exit 0 ;; esac; '
-    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & '
+    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & '
     '/bin/sleep 45; ' + P2P + KEPT + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + DRAWS + ICONS + '; ' + KEPT + '/bin/sleep 300; ' + ICONS + '; ' + KEPT + 'wait')
 
 
