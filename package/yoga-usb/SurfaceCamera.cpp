@@ -63,14 +63,21 @@ uint32_t gBusy, gFaults, gFaultAt;
 //     controllers: on all four boards in the package the buses so named have their pins set up, on three of them no other. The third is the link
 //     receiver: front and infrared share one, as their modules say (isComboMode), the rear one has its own; this chip has two, 0 and 4.
 // The infrared camera is left out.
+// THE LIGHT. Build 7d0087c on the device (2026-12-26): the front sensor ran for five seconds, 150 pictures without a link error, and the owner
+// saw no light; every picture was at the sensor's black level (levels 15 to 18 of 255, no edges). So the light is not on the supplies this
+// board's power tables switch, and the sensor's picture part seems to lack its own supply. The one pin ACPI gives the camera platform device
+// (CAMP, QCOM0F32, which also owns the "privacy LED" file CAMP_PRLD_MSHW0825) is pin 113, named nowhere else in the tables; the other machines
+// of this chip family in Linux have their camera light on such a pin (111, which is the rear sensor's reset here), and the earlier Surface on
+// pin 225. It is taken as the light's pin, high for on, until the owner has seen it: kern.surface_camera=5 switches it alone for five seconds.
+constexpr unsigned kLamp = 113;
 cam_wiring gWiring[CAM_COUNT] = {
     {.known = 1,
      .rail = {{"L1F_E1", 0, 904, 1, 0}, {"L4F_E1", 0, 1200, 1, 0}, {"B1B_E0", 0, 3400, 1, 1}, {"camera 3", 3, 1800, 0, 1}},
-     .enable_pin = 76, .reset_pin = 239, .light_pin = 0, .enable_high = 0, .bus = 1, .master = 1, .address = 0x36, .clock = 4, .link = 4, .lanes = 2, .found = 0, .on = 0, .supplied = 0, .chip = {}},
+     .enable_pin = 76, .reset_pin = 239, .light_pin = kLamp, .enable_high = 0, .bus = 1, .master = 1, .address = 0x36, .clock = 4, .link = 4, .lanes = 2, .found = 0, .on = 0, .supplied = 0, .chip = {}},
     {.known = 1,
      .rail = {{"L1F_E1", 0, 904, 1, 0}, {"L4F_E1", 0, 1200, 1, 0}, {"B1B_E0", 0, 3400, 1, 1}, {"camera 6", 6, 1800, 0, 1}, {"camera 1", 1, 1200, 0, 1}, {"camera 5", 5, 2800, 0, 1},
               {"L16B_E0", 0, 2900, 0, 1}},
-     .enable_pin = 76, .reset_pin = 111, .light_pin = 0, .enable_high = 0, .bus = 1, .master = 0, .address = 0x10, .clock = 3, .link = 0, .lanes = 4, .found = 0, .on = 0, .supplied = 0, .chip = {}},
+     .enable_pin = 76, .reset_pin = 111, .light_pin = kLamp, .enable_high = 0, .bus = 1, .master = 0, .address = 0x10, .clock = 3, .link = 0, .lanes = 4, .found = 0, .on = 0, .supplied = 0, .chip = {}},
 };
 
 volatile uint8_t *map(uint64_t physical, uint32_t bytes, IOOptionBits how, IOMemoryMap **keep = nullptr)
@@ -145,7 +152,10 @@ int pictures(cam_io *io, int from, unsigned which)
     cam_wiring *wiring = &gWiring[which];
     const cam_picture picture = from == CAM_FROM_LINK ? cam_picture_of(cam_sensors[which].width, cam_sensors[which].height) : cam_picture_of(1928, 1092);
     const uint32_t step = (picture.bytes + 4095) & ~4095u;
-    if (step * CAM_SLOTS > CAM_MEMORY_BYTES) return CAM_ARGUMENT;
+    // Build 7d0087c: the rear sensor's picture (2104x1560, 4.1 MB) did not fit three times into the 8 MiB and the try stopped here (-8) before
+    // anything was powered. The writer is given as many different places as fit, in turn.
+    const uint32_t places = CAM_MEMORY_BYTES / step < CAM_SLOTS ? CAM_MEMORY_BYTES / step : CAM_SLOTS;
+    if (!places) return CAM_ARGUMENT;
     if (!gMemory) gMemory = map(CAM_MEMORY, CAM_MEMORY_BYTES, kIOMapWriteCombineCache);
     const bool fit = gMemory && usable();
     uint32_t place = 0xff;
@@ -159,6 +169,9 @@ int pictures(cam_io *io, int from, unsigned which)
     int r = CAM_OK;
     const unsigned lanes = from == CAM_FROM_LINK ? wiring->lanes : 4;
     if (from == CAM_FROM_LINK) {
+        uint32_t config = 0, level = 0;
+        cam_lamp_look(io, wiring->light_pin, &config, &level);
+        IOLog("Surface camera: the light's pin %u as found: configuration %x, level %x; %u places for pictures\n", wiring->light_pin, config, level, places);
         r = cam_sensor_on(io, which, wiring);
         IOLog("Surface camera: %s sensor: %d at %x (%s); its power chip says %02x %02x with pin %u %s; sensor bus %u/%u\n", which == CAM_FRONT ? "front" : "rear", r, io->failed_at,
               r ? "not recognised" : cam_sensors[which].name, wiring->chip[0], wiring->chip[1], wiring->enable_pin, wiring->enable_high ? "high" : "low", wiring->bus, wiring->master);
@@ -167,7 +180,7 @@ int pictures(cam_io *io, int from, unsigned which)
     onDisk();
     cam_run run = {};
     run.picture = picture;
-    for (uint32_t i = 0; i < CAM_SLOTS; ++i) run.slot[i] = CAM_MEMORY + i * step;
+    for (uint32_t i = 0; i < CAM_SLOTS; ++i) run.slot[i] = CAM_MEMORY + i % places * step;
     r = cam_receive(io, &run, from, wiring->link, lanes);
     IOLog("Surface camera: decoder and writer ready: %d (at %x), refused %u\n", r, io->failed_at, gFaults);
     if (!r && from == CAM_FROM_LINK) {
@@ -193,7 +206,7 @@ int pictures(cam_io *io, int from, unsigned which)
     IOLog("Surface camera: started: %d (at %x, version %x): %u picture starts seen, %u pictures finished in %llu ms, link errors %u, writer's complaints %u, refused %u (first at %x)\n",
           r, io->failed_at, version, run.starts, run.frames, last - first, run.link_errors, run.violations, gFaults, gFaultAt);
     if (slot >= 0) {
-        const cam_sight s = cam_sight_of(gMemory + static_cast<uint32_t>(slot) * step, &picture, kFill);
+        const cam_sight s = cam_sight_of(gMemory + static_cast<uint32_t>(slot) % places * step, &picture, kFill);
         IOLog("Surface camera: the last picture: %ux%u, %u of %u samples not written, across the middle %u levels from %u to %u, %u edges\n", picture.width, picture.height, s.untouched,
               (picture.bytes + 63) / 64, s.levels, s.lowest, s.highest, s.steps);
     }
@@ -207,7 +220,26 @@ void body(void *argument, wait_result_t)
     cam_io io = {rd, wr, waitUs, rail, supply, nullptr, 0};
     gFaults = gFaultAt = 0;
     int r = CAM_OK;
-    if (what >= 3 && !gWiring[what - 3].known) {
+    if (what == 5) {
+        // The light alone: nothing of the cameras is powered or clocked.
+        Window *pins = nullptr;
+        for (Window &w : gWindow) if (w.from == CAM_AT_PINS) pins = &w;
+        if (pins && !pins->at) pins->at = map(pins->from, pins->bytes, kIOMapInhibitCache, &pins->map);
+        if (!pins || !pins->at) r = CAM_POWER;
+        else {
+            uint32_t config = 0, level = 0;
+            cam_lamp_look(&io, kLamp, &config, &level);
+            IOLog("Surface camera: the light's pin %u as found: configuration %x, level %x\n", kLamp, config, level);
+            onDisk();
+            IOLog("Surface camera: THE LIGHT'S PIN IS HIGH for about five seconds: look whether the light beside a camera is on\n");
+            cam_lamp(&io, kLamp, 1);
+            IOSleep(5000);
+            cam_lamp(&io, kLamp, 0);
+            cam_lamp_look(&io, kLamp, &config, &level);
+            IOLog("Surface camera: the light's pin is low again: configuration %x, level %x; refused %u (first at %x)\n", config, level, gFaults, gFaultAt);
+            if (gFaults) r = CAM_POWER;
+        }
+    } else if (what >= 3 && !gWiring[what - 3].known) {
         r = CAM_NO_WIRING;
         IOLog("Surface camera: the %s sensor's supplies and pins are not known yet: nothing touched\n", what == 3 ? "front" : "rear");
     } else {
@@ -245,7 +277,7 @@ void body(void *argument, wait_result_t)
 extern "C" int surface_camera_try(int what)
 {
     uint32_t idle = 0;
-    if (what < 1 || what > 4 || !__atomic_compare_exchange_n(&gBusy, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
+    if (what < 1 || what > 5 || !__atomic_compare_exchange_n(&gBusy, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, reinterpret_cast<void *>(static_cast<uintptr_t>(what)), &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);

@@ -127,6 +127,8 @@ int cam_sensor_on(struct cam_io *, unsigned which, struct cam_wiring *);
 int cam_sensor_start(struct cam_io *, unsigned which, const struct cam_wiring *);
 int cam_sensor_light(struct cam_io *, unsigned which, const struct cam_wiring *, uint32_t lines, uint32_t gain16);   /* exposure in lines; gain in sixteenths */
 void cam_sensor_off(struct cam_io *, unsigned which, struct cam_wiring *);
+void cam_lamp_look(struct cam_io *, unsigned pin, uint32_t *config, uint32_t *level);
+void cam_lamp(struct cam_io *, unsigned pin, int on);                    /* a plain output, 2 mA, no pull */
 
 /* What is in a picture, for the log: numbers only. */
 struct cam_sight { uint32_t untouched, levels, steps, lowest, highest; };

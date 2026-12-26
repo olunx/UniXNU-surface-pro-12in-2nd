@@ -44,12 +44,14 @@ windows = "5  Windows, this once"
 
 # Two things that only look, in one start (the owner, 2026-12-26: what can be tried together, together). dp:1: the USB-C ports' reports
 # from the control processor are listened to; build 967be92 showed the link to it up and the reports switched on, with nothing plugged
-# in or out during the start, so the charger is to be plugged in and out once. perf:2: the processor's speed controller is asked what it
-# offers, and the mailbox and shared memory are logged as found first (SurfacePerf.cpp), because the message never went out in round 38.
-# Asking a display (dp:2) waits for a display.
+# in or out during the start, so the charger is to be plugged in and out once. perf:2: the processor's speed controller's mailbox and
+# shared memory as found, then the first message to it. Build 7d0087c restarted twice, without a panic, about seven seconds into this
+# entry, where the speed controller's readings were, before the desktop and before the display part began; which access it was is not in
+# the log. So the readings now wait until 150 s after the start, after the ports' part, and each is named in the log five seconds before
+# it is made (SurfacePerf.cpp): a restart then names its cause. Asking a display (dp:2) waits for a display.
 [[variant]]
 id = "look"
-title = "2  Under test: looks only: processor speed controller, USB-C port reports (plug the charger in and out once)"
+title = "2  Under test: USB-C port reports (plug the charger in and out), then the speed controller (may restart)"
 remove = ["surface-on"]
 add = ["surface-on=wifi:4,5g:3,audio:9,perf:2,dp:1"]
 

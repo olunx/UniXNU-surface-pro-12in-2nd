@@ -257,26 +257,41 @@ void body(void *, wait_result_t)
         govern();
         thread_terminate(current_thread());
     }
+    // Build 7d0087c on the device (2026-12-26, two starts of the entry "look"): the machine restarted, without a panic, between 5.6 s and the
+    // next saving of the log, which is where the readings below were; none of their lines was saved, so which access did it is not known.
+    // Now each kind of access is named first and the log is on the disk before it is made (as SurfaceDp.cpp does), the ones made before
+    // without trouble first. With perf:2 all of it waits until the start's other work and the USB-C reports of the same entry are done.
+    if (wanted == 2) IOSleep(145000);
     IOSleep(2200);
     if (!gFirst.shared.open(kShared, 0x1000) || !gFirst.bell.open(kBell[0], 0x1000)) gState = -2;
     gFirst.offset = 0x780;                                  // 0x81e08600 + 0x180: cpu_scp_lpri1, channel 0
-    // Why the first message never went out (round 38: -100, the shared memory did not say it was free; build cad920f: the governor's own
-    // channel does nothing): what is there before anything is written. Linux glymur.dtsi has one SCMI agent for all three clusters, its
-    // two shared sections at 0x81e08600 and 0x81e08780, and one mailbox, receive block 0x17610000 and transmit block 0x19980000
-    // (qcom-cpucp-mbox.c: a command word a channel from 0x100, the receive block's map, state and enable words at 0x4000, 0x4400, 0x4c00).
+    // Linux glymur.dtsi has one SCMI agent for all three clusters, its two shared sections at 0x81e08600 and 0x81e08780, and one mailbox,
+    // receive block 0x17610000 and transmit block 0x19980000 (qcom-cpucp-mbox.c: a command word a channel from 0x100, the receive block's
+    // map, state and enable words at 0x4000, 0x4400, 0x4c00).
+#define SURFACE_CPU_NEXT(words) do { IOLog("Surface CPU: next: " words "\n"); IOSleep(5000); } while (0)
     {
         const Page &m = gFirst.shared;
-        if (m.base) {
+        Page rx;
+        const bool reach = m.base && gFirst.bell.base && rx.open(kReceive, 0x8000);
+        IOLog("Surface CPU: looking: shared memory, both mailbox blocks mapped: %u (nothing is read yet)\n", unsigned(reach));
+        if (reach) {
+            SURFACE_CPU_NEXT("reading the shared memory's two sections (plain memory)");
             IOLog("Surface CPU: shared memory as found: section 0: %x %x %x %x %x %x %x %x; section 1: %x %x %x %x %x %x %x %x (fault %u)\n", readAt(m, 0x600), readAt(m, 0x604),
                   readAt(m, 0x608), readAt(m, 0x60c), readAt(m, 0x610), readAt(m, 0x614), readAt(m, 0x618), readAt(m, 0x61c), readAt(m, 0x780), readAt(m, 0x784), readAt(m, 0x788),
                   readAt(m, 0x78c), readAt(m, 0x790), readAt(m, 0x794), readAt(m, 0x798), readAt(m, 0x79c), unsigned(gFault));
-        }
-        Page rx;
-        if (!gFault && rx.open(kReceive, 0x8000) && gFirst.bell.base) {
-            IOLog("Surface CPU: mailbox as found: receive map=%x,%x state=%x,%x enable=%x,%x, commands %x,%x %x,%x %x,%x; transmit commands %x,%x %x,%x (fault %u)\n",
-                  readAt(rx, 0x4000), readAt(rx, 0x4004), readAt(rx, 0x4400), readAt(rx, 0x4404), readAt(rx, 0x4c00), readAt(rx, 0x4c04), readAt(rx, 0x100), readAt(rx, 0x104),
-                  readAt(rx, 0x108), readAt(rx, 0x10c), readAt(rx, 0x110), readAt(rx, 0x114), readAt(gFirst.bell, 0x100), readAt(gFirst.bell, 0x104), readAt(gFirst.bell, 0x108),
+            SURFACE_CPU_NEXT("reading the receive block's first page (0x17610100 on; 0x17610148 was read by the governor without trouble)");
+            IOLog("Surface CPU: receive block: commands %x,%x %x,%x %x,%x (fault %u)\n", readAt(rx, 0x100), readAt(rx, 0x104), readAt(rx, 0x108), readAt(rx, 0x10c), readAt(rx, 0x110),
+                  readAt(rx, 0x114), unsigned(gFault));
+            SURFACE_CPU_NEXT("reading the transmit block's command words (0x19980100 on; never read before)");
+            IOLog("Surface CPU: transmit block: commands %x,%x %x,%x (fault %u)\n", readAt(gFirst.bell, 0x100), readAt(gFirst.bell, 0x104), readAt(gFirst.bell, 0x108),
                   readAt(gFirst.bell, 0x10c), unsigned(gFault));
+            SURFACE_CPU_NEXT("reading the receive block's map word (0x17614000; never read before)");
+            IOLog("Surface CPU: receive block: map=%x,%x (fault %u)\n", readAt(rx, 0x4000), readAt(rx, 0x4004), unsigned(gFault));
+            SURFACE_CPU_NEXT("reading the receive block's state word (0x17614400; never read before)");
+            IOLog("Surface CPU: receive block: state=%x,%x (fault %u)\n", readAt(rx, 0x4400), readAt(rx, 0x4404), unsigned(gFault));
+            SURFACE_CPU_NEXT("reading the receive block's enable word (0x17614c00; never read before)");
+            IOLog("Surface CPU: receive block: enable=%x,%x (fault %u)\n", readAt(rx, 0x4c00), readAt(rx, 0x4c04), unsigned(gFault));
+            SURFACE_CPU_NEXT("the first message to the speed controller (written only if the shared memory says it is free)");
         }
     }
     scmi_channel c = channel(&gFirst);

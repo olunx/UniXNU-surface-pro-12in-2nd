@@ -141,13 +141,16 @@ LOCATION = (
 # and does not end; its own words are only in the system's log store. So while Maps runs they are fetched, twice at most: the lines that speak
 # of Wi-Fi, a scan, a request or a failure. No place and no access point goes into the boot log: numbers with four or more decimals become
 # <n>, addresses <mac>, names <name>, as everywhere here; the system's log hides private values by itself.
-WHERE = 'wi-?fi|wlan|scan|wps|query|request|server|http|error|fail|denied|unavail|virtual|not support|time[d ]*out|no fix|unknown|authoriz|disab|enabl|status'
+# Build 7d0087c on the device: the first 60 matching lines were nearly all the service's activity markers (who asked whether location is
+# allowed), which say nothing about why no place is found. Now only its messages, without the markers, each kind once with how often it
+# came, the 60 most frequent kinds; every number is replaced, so no place, address or identifier can be in a line.
 PLACE = ("seen=0; round=0; while [ $round -lt 90 ] && [ $seen -lt 2 ]; do round=$((round + 1)); /bin/sleep 20; "
          "if /usr/bin/pgrep -x Maps > /dev/null 2>&1; then /bin/sleep 40; seen=$((seen + 1)); "
-         "/usr/bin/log show --last 90s --info --style compact --predicate 'process == \"locationd\"' > /private/tmp/surface-place.txt 2>&1; "
-         "echo \"Surface place: Maps runs; the location service wrote $(/usr/bin/grep -c -v Timestamp /private/tmp/surface-place.txt) lines in 90 s\" > /dev/console; "
-         "/usr/bin/grep -v Timestamp /private/tmp/surface-place.txt | /usr/bin/grep -E -i '" + WHERE + "' | /usr/bin/head -n 60 | " + MASK +
-         " | /usr/bin/sed -E 's/-?[0-9]{1,3}[.][0-9]{4,}/<n>/g' | /usr/bin/sed 's/^/Surface place: /' > /dev/console; "
+         "/usr/bin/log show --last 90s --info --style compact --predicate 'process == \"locationd\" AND eventType == logEvent' > /private/tmp/surface-place.txt 2>&1; "
+         "echo \"Surface place: Maps runs; the location service wrote $(/usr/bin/grep -c -v Timestamp /private/tmp/surface-place.txt) messages in 90 s\" > /dev/console; "
+         "/usr/bin/grep -v Timestamp /private/tmp/surface-place.txt | /usr/bin/sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +locationd\\[[0-9a-fx:]+\\] //' | " + MASK +
+         " | /usr/bin/sed -E -e 's/0x[0-9A-Fa-f]+/<n>/g' -e 's/-?[0-9]+([.][0-9]+)?/<n>/g' | /usr/bin/cut -c1-200 | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | "
+         "/usr/bin/head -n 60 | /usr/bin/sed 's/^/Surface place: /' > /dev/console; "
          "/bin/rm -f /private/tmp/surface-place.txt; /bin/sleep 120; fi; done")
 # Who the machine says it is, for signing in to an Apple account (asked for by the owner, 2026-12-26), without any of it: how long the serial number
 # and the two values a Mac's messages service asks for are and how many different characters each has (a made-up one shows as few), whether the

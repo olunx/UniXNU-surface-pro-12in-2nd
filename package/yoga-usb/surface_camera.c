@@ -436,6 +436,9 @@ static int plausible(unsigned which, const struct cam_wiring *w)
 /* A pin that the low-power island can own as well says so in bit 11; bit 12 claims it. */
 static void pin_as(struct cam_io *io, unsigned n, uint32_t v) { const uint32_t was = rd(io, PIN(n)); wr(io, PIN(n), v | (was & 1u << 11) | (was & 1u << 11) << 1); }
 static void pin(struct cam_io *io, unsigned n, int high) { wr(io, PIN(n) + 4, high ? 2 : 0); pin_as(io, n, 1u << 9); }     /* a plain output, 2 mA, no pull */
+/* The indicator light alone, and what its pin is set to (configuration word, level word): for the owner to see which pin it is. */
+void cam_lamp_look(struct cam_io *io, unsigned n, uint32_t *config, uint32_t *level) { *config = rd(io, PIN(n)); *level = rd(io, PIN(n) + 4); }
+void cam_lamp(struct cam_io *io, unsigned n, int on) { if (n && n <= 249) pin(io, n, on); }
 static int table(struct cam_io *io, const struct cam_wiring *w, const struct cam_sensor_reg *t, unsigned n)
 {
     for (unsigned i = 0; i < n; ++i) { const int r = cam_bus_write(io, w->bus, w->master, (uint8_t)w->address, t[i].at, t[i].value, 1); if (r) { io->failed_at = t[i].at; return r; } }

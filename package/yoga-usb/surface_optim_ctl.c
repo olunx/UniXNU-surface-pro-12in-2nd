@@ -21,8 +21,8 @@
  *     sysctl kern.surface_windows=1              the next start goes to Windows, once; 0 takes it back. Without a password: it is a note on
  *                                                this port's own disk, and the menu bar tool sets it before it restarts the machine
  *     sudo sysctl kern.surface_camera=N          the cameras, by hand, each once (SurfaceCamera.cpp): 1 power and clocks, 2 the chip's own test
- *                                                picture to memory, 3 the front sensor, 4 the rear one. 3 and 4 do nothing but say so until
- *                                                the board's wiring is known.
+ *                                                picture to memory, 3 the front sensor, 4 the rear one (each about five seconds, with the
+ *                                                indicator light's pin), 5 that pin alone for five seconds.
  * Built with the BSD side's flags, as surface_cell_ctl.c is. */
 #include <sys/param.h>
 #include <sys/sysctl.h>
@@ -111,7 +111,7 @@ surface_camera SYSCTL_HANDLER_ARGS
 	if (error || !req->newptr) {
 		return error;
 	}
-	if (value < 1 || value > 4) {
+	if (value < 1 || value > 5) {
 		return EINVAL;
 	}
 	return surface_camera_try(value) ? EBUSY : 0;
@@ -124,4 +124,4 @@ SYSCTL_PROC(_kern, OID_AUTO, surface_logs_copy, CTLTYPE_INT | CTLFLAG_RW | CTLFL
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner_percent, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_inner_far, "I", "The copy onto the internal disk, percent");
 SYSCTL_PROC(_kern, OID_AUTO, surface_windows, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_windows, "I", "The next start goes to Windows, once (1)");
 SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_cpu_governor, 0, "Processor speed follows the load (1) or stays at its ceiling (0)");
-SYSCTL_PROC(_kern, OID_AUTO, surface_camera, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_camera, "I", "Cameras, once: 1 clocks, 2 the chip's test picture, 3 front sensor, 4 rear sensor");
+SYSCTL_PROC(_kern, OID_AUTO, surface_camera, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_camera, "I", "Cameras, once: 1 clocks, 2 the chip's test picture, 3 front sensor, 4 rear sensor; 5 the indicator light alone");

@@ -308,6 +308,15 @@ int main(void)
     assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_SUPPLY && io.failed_at == 0x4040 && !(m.chip[0x4046] >> 7) && !m.rails_on);
     m.chip_deaf = 0; m.chip_high = 5;
     assert(cam_sensor_on(&io, CAM_REAR, &bad) == CAM_SUPPLY && !m.rails_on && !m.pins[34][1] && !m.pins[35][1]);
+    /* the light alone: a plain output, high and low again; its state can be read; pin 0 (none) and a pin that does not exist touch nothing */
+    {
+        uint32_t config = 0, level = 0;
+        m.pins[113][0] = 0x803; m.pins[113][1] = 0;
+        cam_lamp_look(&io, 113, &config, &level); assert(config == 0x803 && level == 0);
+        cam_lamp(&io, 113, 1); assert(m.pins[113][1] == 2 && (m.pins[113][0] & 0x3ff) == 1u << 9 && (m.pins[113][0] >> 11 & 3) == 3);
+        cam_lamp(&io, 113, 0); assert(m.pins[113][1] == 0 && (m.pins[113][0] >> 9 & 1));
+        cam_lamp(&io, 0, 1); cam_lamp(&io, 250, 1); assert(!m.pins[0][1]);
+    }
     assert(!m.wild);
     puts("PASS: camera clocks, decoder, writer, test picture, link, buses, sensors and their power chip; what is shared stays on; an unknown wiring powers nothing");
     return 0;

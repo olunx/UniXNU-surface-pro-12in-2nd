@@ -8,7 +8,7 @@ An experimental port of macOS 27.3 (`26C5035r`) to the **Microsoft Surface Pro 1
 
 | | |
 | --- | --- |
-| Last build run on the device | `967be92` (branch `dev`; `main` is `646ece9`) |
+| Last build run on the device | `7d0087c` (branch `dev`; `main` is `967be92`) |
 | Newest code | branch `dev`; what it adds over that build is marked 🧪 below |
 | Verified machines | one: the owner's model 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Internal disk | not used and not written; Windows stays as it is |
@@ -84,7 +84,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Whole-screen flashing with several windows | ✅ | Gone |
 | Cost of the sharp sizes | 🟡 | Every frame is reduced on the CPU (about 16 ms a frame for 2560×1706 on the build host); the GPU's direct path is not used for them |
 | Menu bar height | 🧪 | Changed to fit this panel; no report yet |
-| CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. Following the load is written and does not work yet: on the device (build `cad920f`) the clock did not follow the channel the code writes, so it stopped by itself and is in no menu entry. To be looked into |
+| CPU frequency | 🟡 | The cores run at the 3.9 GHz the firmware leaves them at. Following the load does not work yet: the channel the first code wrote does not exist on this chip (Linux has one controller for all cores, reached by messages). A look at that controller's mailbox restarted the machine twice (build `7d0087c`, test entry only); the next build makes the look one access at a time to find which one |
 | CPU idle states | ⬜ | Six cores at full frequency all the time: the main cause of heat and battery drain. The framework's CPU driver has a way to power idle cores down since the upgrade (off; it needs a kernel hook this port does not carry yet) |
 | Native Metal (no Vulkan layer) | ⬜ | The framework's NativeMetal drives the Adreno 740 and 750 only; see [What is next](#what-is-next) |
 | Memory above 6 GiB | ✅ | About 14 of 16 GiB usable, the default since build `dba8f56`: the kernel divides its address space at run time. Desktop twice, a sleep and a wake, nothing compressed (with 6 GiB most memory was compressed around a sleep, which made the first moments after a wake stutter). Menu entry 4 is the way back with 6 GiB. On `dev`, not yet on `main` |
@@ -94,8 +94,10 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | 5G background traffic | ✅ | The interface is marked as metered; system traffic dropped to a small fraction |
 | Touchscreen multi-touch | ✅ | Up to eight fingers to macOS as a built-in touch screen: two fingers scroll and zoom in Safari, three switch desktops (build `cad920f`; `kern.surface_touch_fingers=0` gives the one pointer back). On `dev`, not yet on `main` |
 | Sleep power | ⬜ | After sleep works at all |
+| Location | 🟡 | Location Services can be switched on; Maps finds no place (build `7d0087c`). The location service runs; why it finds nothing is not known yet, its messages are collected in the next build |
+| Apple account | ⬜ | Not tried, and not expected to work as it is: macOS is given no serial number and is told it runs in a virtual machine (seen on the device, build `7d0087c`). What to do about it is the owner's decision, before the internal disk |
 | External display | 🧪 | USB-C DisplayPort, two of four stages written: the ports' plug reports, and a display that is plugged in is asked what it is. No picture yet. Build `967be92`: no restart any more (the first starts read a controller whose clocks the firmware leaves off), and the link to the control processor that reports the ports is up. Asking a display waits for a display to test with |
-| Cameras | 🟡 | The camera block runs (build `967be92`): power and clocks, its parts identified, and the chip's own test picture through decoder and writer into memory, 30 pictures of 1928x1092 in 0.3 s with nothing lost. Not yet tried: the two colour sensors (OV02C10 front, OV13B10 rear; `sudo sysctl kern.surface_camera=3` and `=4`, about five seconds each). The board's wiring is from the machine's own Windows drivers. Nothing in them says a program switches the indicator light, so whether it comes on has to be seen; until then no program gets a camera. Not written: the camera for macOS. The infrared camera is left out |
+| Cameras | 🟡 | The camera block runs, and the front sensor (OV02C10) sends pictures: 150 in five seconds without a link error (build `7d0087c`). They are black, and the indicator light stayed off: the sensor's picture part seems to lack a supply that the light shares. The board's tables switch neither; the one pin the firmware gives the camera platform device (113) is taken as the light's and is tried next, alone (`sudo sysctl kern.surface_camera=5`) and with each sensor (`=3`, `=4`). The rear sensor (OV13B10) has not run: its picture did not fit the memory, a mistake of this port, corrected. No program gets a camera before the light has been seen. Not written: the camera for macOS. The infrared camera is left out |
 | App compatibility | 🟡 | Two kernel fixes after the OPPO Pad Mini port (a signal while the system's shared library is paged in; the processor speed macOS reports) and the framework's own for `pipe2` and local network rules. They ran in build `cad920f` without a fault; what each one cures has not been checked one by one. Since the same build `usermanagerd` no longer ends on its assertion at every start (the device tree says the data is kept) |
 | Hardware video decoding | ⬜ | Video is decoded by the processor. The OPPO Pad Mini port has it working on a neighbouring video block |
 | On-screen keyboard, rotation, automatic brightness | ⬜ | For use without the cover. The OPPO Pad Mini port has all three |
