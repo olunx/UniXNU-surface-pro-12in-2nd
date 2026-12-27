@@ -1,17 +1,38 @@
 # Native Metal for the Adreno X2-45: work in progress
 
-Branch `native-metal` only. Nothing here is built or used by the build yet.
+Branch `native-metal` only. Nothing here is built or used by the build yet;
+the default graphics path stays the one on `dev` (AdrenoMetal with Turnip).
 
-The userland is `UniXNU/NativeMetal` with the Gen8 work of its pull request 97
-(`deanu/NativeMetal-A830`, revision `9cf9cce`). The changes for this machine are
-kept as patches against that revision until the owner's fork of the component
-exists; then they move there and this directory goes away.
+The userland lives in the owner's fork of the component, and no longer as
+patches here:
 
-| Patch | What | Checked on the host |
+| What | Where |
+| --- | --- |
+| Source | `olunx/NativeMetal`, branch `surface-x2-45` |
+| Revision | `1ce8d5dc830aee1b3566664a0b3471b08d5a9928` |
+| Base | `deanu/NativeMetal-A830` `9cf9cce` (the Gen8 work of `UniXNU/NativeMetal` pull request 97) |
+| Kernel side | the framework's `Adreno740` service with this repository's Gen8 backend (`patches/adreno740`); the userland is built **without** its `a830-direct` switch, so it speaks the same tunnel (open type 0x4147) AdrenoMetal uses today |
+
+## Done (host only, nothing has run on the device)
+
+| Part | State | Check |
 | --- | --- | --- |
-| 0001 | The X2-45's constants, chip profile and lookup; the Gen8 chip tests and per-chip numbers of the emitter in one place | `cargo test -p backend-xnu-adreno` (28 pass), `tools/test-a830` (74 checks), `tools/verify_schemas.py` |
+| Chip constants, profile, lookup | done | `cargo test -p backend-xnu-adreno` |
+| The backend accepts the chip; simulated kernel `x2-45` | done | `cargo test -p native-metal-v2-ffi` (44 pass) |
+| Chip tests in the emitter: generation where it is hardware, exact id where it is one port's policy | done | `tools/test-a830` (74 checks), `a8xx_pipe_limits_test` emits system-memory and tile passes for the X2-45 |
+| Tile geometry of two slices (64 x 32 alignment, 0xa80000 less four cache units) | done, not confirmed on hardware | `a8xx_x2_45_tiles_test`, `cargo test -p metal-plan` |
+| Rendering mode | system memory for every process until the tile geometry is confirmed (`NATIVE_METAL_X2_45_GMEM=1` gives the planner's choice back) | read only; the plugin is not compiled on the host |
+| LRZ | off; the two-slice layout is written by rule from Mesa's block table and waits behind `NM_X2_45_LRZ=1` | emitter tests |
+| Shader compiler | takes the chip, compiled with the A840's Mesa entry of the same generation | not built on the host (needs the pinned Mesa tree) |
+| UBWC for owned targets | off (linear and TILED_6_3), as the A830 before its opt-in | `x2_45_batch_flags_have_no_ubwc` |
 
-Not done: the emitter's own chip comparisons (149 places in 19 files), the slice
-count in the LRZ layout, the compiler's device entry, the plugin's build on macOS,
-a menu entry that chooses the plugin, the display component's update. Nothing has
-run on the device.
+## Not done
+
+- The plugin's build on the owner's Mac inside the local build (Mesa compiler
+  libraries for arm64e, the Rust library, the plugin itself), without
+  `a830-direct`.
+- A menu entry that chooses this plugin; the default stays AdrenoMetal.
+- The scanout size in the schema (the Gen8 tree has another tablet's written in).
+- The display component's update to the framework's revision (10 of the 45
+  places the build script changes no longer match).
+- Everything on the device.
