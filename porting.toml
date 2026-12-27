@@ -197,6 +197,7 @@ procedure = [
   "Boot the Stage 1 kernel and read the CPU and GIC lines of the console log.",
 ]
 findings = [
+  "2026-12-27, after 9acee5b on the device: files this area shares were changed for the batch that makes the verified items defaults (sound, location, retention, Wi-Fi rest), fills the per-program list for the account services, names the chip and widens the watch for the second volume button; see configuration, power, input and network. Nothing else of this area was touched.",
   "2026-12-27, after 591bb5a: files this area shares were changed for the batch after build abe7fc0 (the late-class list and its test, the sound guard behind snd, menu entry 2 as a day, the watch of the power chips' lines, the READMEs); see input, audio, power and configuration. Nothing else of this area was touched.",
   "2026-12-27, after e46a174: files this area shares were changed for the look (a corrected comment in SurfacePerf.cpp; the start-up job of tools/build-wifi-log.py holds off idle sleep in the look's entry only); see power. Nothing else of this area was touched.",
   "2026-12-27: files this area shares were changed for the batch after build 0404359 (the camera service's own thread, the shorter look with a tone, temperatures as sysctls, colour profiles, the key status look, the held-networks event behind the switch loc); see input, power, gpu, display and network. Not built, not on the device.",
