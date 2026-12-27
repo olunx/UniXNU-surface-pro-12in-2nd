@@ -106,7 +106,8 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 | Cameras | 🟡 | Both colour sensors send real pictures into memory (build `7e8f5b8`): front OV02C10 1928x1092 at 30 a second, rear OV13B10 2104x1560 at 60, no link errors. The indicator light is pin 113, seen by the owner; the same pin feeds the sensors' picture part, so there is no picture without the light (with the pin low the front sensor sent black pictures). By hand only: `sudo sysctl kern.surface_camera=3` (front), `=4` (rear), `=5` (the light alone), about five seconds each; no picture is kept. Not written: turning the raw pictures into colour ones and the camera for macOS. The infrared camera is left out |
 | App compatibility | 🟡 | Two kernel fixes after the OPPO Pad Mini port (a signal while the system's shared library is paged in; the processor speed macOS reports) and the framework's own for `pipe2` and local network rules. They ran in build `cad920f` without a fault; what each one cures has not been checked one by one. Since the same build `usermanagerd` no longer ends on its assertion at every start (the device tree says the data is kept) |
 | Hardware video decoding | ⬜ | Video is decoded by the processor. The OPPO Pad Mini port has it working on a neighbouring video block |
-| On-screen keyboard, rotation, automatic brightness | ⬜ | For use without the cover. The OPPO Pad Mini port has all three |
+| Upright screen, by hand | 🧪 | Written, host checks only (switch `turn`, in the start under test): one upright size, 780 × 1170 points, in the menu bar tool's Display Size (and in System Settings); chosen, every frame is turned by a quarter as it is copied to the panel, and touches are turned with it. The menu bar tool's switch "Flip Upright Screen" (`kern.surface_turn`) says which long edge is up. Not run on the device: whether macOS offers and takes an upright size on this display is the open question |
+| On-screen keyboard, automatic rotation, automatic brightness | ⬜ | For use without the cover. The OPPO Pad Mini port has all three |
 
 ## Hardware
 
@@ -184,7 +185,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Under test, everything in one start: AirDrop; the cameras for macOS (QuickTime Player, Photo Booth); a 5G connection called 5G and not LTE; this machine's own serial number for signing in to an Apple account; the GPU's share of the chip's system cache; a record of what runs through a sleep. On top of everything the everyday entry has (**uses the SIM's data plan**) |
+| none | Under test, everything in one start: AirDrop; an upright screen by hand; the cameras for macOS (QuickTime Player, Photo Booth); a 5G connection called 5G and not LTE; this machine's own serial number for signing in to an Apple account; the GPU's share of the chip's system cache; a record of what runs through a sleep. On top of everything the everyday entry has (**uses the SIM's data plan**) |
 | 2 | Every day, and the way back: everything that has run on the device, with sleep, brightness, the sharp sizes, 5G, Wi‑Fi, Bluetooth and sound (**uses the SIM's data plan**) |
 | 3 | Windows, this once |
 

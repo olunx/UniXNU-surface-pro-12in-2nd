@@ -199,6 +199,8 @@ void surface_touch_report(struct surface_touch *t, const uint8_t *report, uint32
             if (t->map & 1u) { const int32_t was = x; x = y; y = was; }
             if (t->map & 2u) x = RANGE - x;
             if (t->map & 4u) y = RANGE - y;
+            /* An upright picture on the lying panel (SurfaceScale.h turned, turnedPoint): the place on the panel as the place in it. */
+            if (t->turn) { const int32_t px = x, py = y; x = t->turn == 1 ? RANGE - py : py; y = t->turn == 1 ? px : RANGE - px; }
             t->gatherId[t->gathered] = l->id[c].present ? field(report, &l->id[c]) : c;
             t->gatherX[t->gathered] = x;
             t->gatherY[t->gathered++] = y;

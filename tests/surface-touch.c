@@ -80,6 +80,10 @@ int main(void)
     surface_touch_tick(&t, 400000); assert(sent[n - 1][0] == 0 && t.mode == 0);
     begin(); t.map = 7;                                     /* turned panel */
     touch(1, 1, 0, 2048, 0, 0, 1000); assert(X(0) == 0 && Y(0) == 32767);
+    begin(); t.turn = 1;                                    /* an upright size, its top at the panel's left edge: the panel's top left is the picture's top right */
+    touch(1, 1, 0, 0, 0, 0, 1000); assert(X(0) == 32767 && Y(0) == 0);
+    begin(); t.turn = 2;                                    /* its top at the right edge: the panel's top left is the picture's bottom left */
+    touch(1, 1, 0, 0, 0, 0, 1000); assert(X(0) == 0 && Y(0) == 32767);
     begin();                                                /* three fingers in two reports are one frame */
     touch(3, 3, 100, 100, 200, 100, 1000); assert(!n); touch(0, 1, 300, 100, 0, 0, 1100); assert(n == 1 && t.fingers == 3);
     for (unsigned k = 0; k < 300000; ++k) {

@@ -27,6 +27,7 @@ struct surface_touch {
     int (*whole)(void *ctx, uint32_t n, const uint32_t *id, const int32_t *x, const int32_t *y);
     uint32_t taken;                     /* the last frame was taken, with this many fingers plus one */
     uint32_t map;                       /* 1 swap x and y, 2 mirror x, 4 mirror y */
+    uint32_t turn;                      /* 0, or while macOS draws an upright size: 1 its top is at the panel's left edge, 2 at the right */
     uint32_t mode, buttons, left;       /* left: contacts of a frame still to come (one frame can span reports) */
     int32_t x, y, startX, startY, scrollX, scrollY;
     uint32_t fingers, gathered, gatherId[SURFACE_TOUCH_CONTACTS];

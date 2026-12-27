@@ -69,6 +69,54 @@ inline bool rows(Lines &work, volatile void *dst, uint64_t dstLength, uint64_t d
     return true;
 }
 
+// ---- An upright picture on the lying panel (2026-12-27, switch turn; not run on the machine yet) ---------------------------------------------
+// macOS can be offered a size that is taller than wide. It then draws an upright picture, and the copy turns it by a quarter as it
+// fits it: the panel itself never turns. `way` 0: the picture's top is at the panel's left edge (the tablet is held with that edge
+// up); 1: at its right edge. One output row of the panel reads along one column of the picture, so neighbouring rows read the same
+// cache lines of it; four pixels are blended for each, as `rows` does (the two columns first, then along the row). `one` turns one
+// source pixel into 8-bit BGRA.
+inline bool upright(uint32_t toldWidth, uint32_t toldHeight, uint32_t panelWidth, uint32_t panelHeight)
+{
+    return toldWidth && toldHeight > toldWidth && panelWidth > panelHeight;
+}
+
+template<class One>
+inline bool turned(Lines &work, volatile void *dst, uint64_t dstLength, uint64_t dstStride, uint32_t panelWidth, uint32_t panelHeight,
+                   const void *src, uint64_t srcLength, uint64_t srcStride, uint32_t srcWidth, uint32_t srcHeight, uint32_t bytesPerPixel, unsigned way, One one)
+{
+    if (!panelWidth || !panelHeight || !srcWidth || !srcHeight || panelWidth > kMost || panelHeight > kMost || srcWidth > kMost || srcHeight > kMost ||
+        dstStride < uint64_t(panelWidth) * 4 || srcStride < uint64_t(srcWidth) * bytesPerPixel || ((dstStride | srcStride) & 3) ||
+        dstStride * (panelHeight - 1) + uint64_t(panelWidth) * 4 > dstLength || srcStride * (srcHeight - 1) + uint64_t(srcWidth) * bytesPerPixel > srcLength)
+        return false;
+    // Along a panel row the picture's rows change: where each panel column reads, once for all rows. Not the table `rows` keeps.
+    uint32_t *const down = work.kept[0], *const column = work.kept[1], *const line = work.line;
+    for (uint32_t x = 0; x < panelWidth; ++x) down[x] = position(way ? panelWidth - 1 - x : x, srcHeight, panelWidth);
+    work.columnsFrom = work.columnsTo = 0;
+    const uint8_t *const base = static_cast<const uint8_t *>(src);
+    for (uint32_t y = 0; y < panelHeight; ++y) {
+        const uint32_t across = position(way ? y : panelHeight - 1 - y, srcWidth, panelHeight), left = across >> 8, g = across & 255;
+        // The picture's column this panel row lies on (two of them blended), read once from top to bottom; then the row is made from it.
+        const uint8_t *p = base + uint64_t(left) * bytesPerPixel;
+        if (g) for (uint32_t r = 0; r < srcHeight; ++r, p += srcStride) column[r] = blend(one(p), one(p + bytesPerPixel), g);
+        else for (uint32_t r = 0; r < srcHeight; ++r, p += srcStride) column[r] = one(p);
+        for (uint32_t x = 0; x < panelWidth; ++x) {
+            const uint32_t top = down[x] >> 8, f = down[x] & 255;
+            line[x] = 0xff000000u | (f ? blend(column[top], column[top + 1], f) : column[top]);
+        }
+        volatile uint32_t *out = reinterpret_cast<volatile uint32_t *>(static_cast<volatile uint8_t *>(dst) + dstStride * y);
+        for (uint32_t x = 0; x < panelWidth; ++x) out[x] = line[x];
+    }
+    return true;
+}
+
+// A point of the touch screen, each way 0 to `most`, as the point of the upright picture it lies on.
+inline void turnedPoint(unsigned way, uint32_t most, uint32_t *x, uint32_t *y)
+{
+    const uint32_t px = *x > most ? most : *x, py = *y > most ? most : *y;
+    *x = way ? py : most - py;
+    *y = way ? most - px : px;
+}
+
 // What a swap asks for: `width` x `height` of the surface, from its corner, onto a rectangle of the panel.
 struct Fit {
     uint32_t width, height, x, y, toWidth, toHeight;
@@ -126,7 +174,9 @@ inline uint32_t mostUsual(uint32_t panelWidth, uint32_t panelHeight) { return lo
 // The sizes macOS may choose between while it runs, as what it is told for each; the first is `first` (the one from the start), the
 // rest are the panel's own and the steps Windows scales this panel by: 175 and 150 percent (1254 and 1464 points across;
 // 200 percent is the panel's own at two pixels a point; its 100 and 225 percent have no sharp form here), and 1280. Only for the Surface's panel; any other gets the one size. Returns how many.
-inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstWidth, uint32_t firstHeight, uint32_t out[][2], unsigned room)
+// With `tall` one upright size more, last: 780 x 1170 points, the largest two-pixel size whose height is within the start's (a
+// size above the start's cannot be switched to), drawn at 1560 x 2340 and fitted to the panel's 1464 x 2196 turned by a quarter.
+inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstWidth, uint32_t firstHeight, uint32_t out[][2], unsigned room, bool tall = false)
 {
     unsigned count = 0;
     auto offer = [&](uint32_t w, uint32_t h) {
@@ -142,6 +192,7 @@ inline unsigned sizes(uint32_t panelWidth, uint32_t panelHeight, uint32_t firstW
     // (surface-looks=1756), or with the others below it (surface-most=1756, round 72: `first` is then 3512 x 2342).
     static const uint32_t points[] = {1254, 1280, 1464};
     for (uint32_t p : points) { uint32_t w = 0, h = 0; if (looks(panelWidth, panelHeight, p, &w, &h)) offer(w, h); }
+    if (tall && firstHeight >= 2340 && firstWidth >= 1560) offer(1560, 2340);
     return count;
 }
 
@@ -178,6 +229,19 @@ inline bool pictureOn(const uint32_t first[4], const uint32_t second[4], uint32_
 {
     if (!toldWidth || !toldHeight || (toldWidth == panelWidth && toldHeight == panelHeight))
         return picture(first, second, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out);
+    if (upright(toldWidth, toldHeight, panelWidth, panelHeight)) {
+        // An upright size: only the whole picture onto the whole panel (turned by the copy), from the surface's corner.
+        const uint32_t *pair[2][2] = {{first, second}, {second, first}};
+        for (const auto &p : pair) {
+            const uint32_t *from = p[0], *to = p[1];
+            if (!from[0] && !from[1] && from[2] && from[3] && from[2] <= kMost && from[3] <= kMost && from[2] <= surfaceWidth && from[3] <= surfaceHeight &&
+                !to[0] && !to[1] && to[2] == toldWidth && to[3] == toldHeight && from[2] <= 4 * panelHeight && from[3] <= 4 * panelWidth) {
+                *out = {from[2], from[3], 0, 0, panelWidth, panelHeight};
+                return true;
+            }
+        }
+        return false;
+    }
     uint32_t to[4];
     return (onPanel(second, toldWidth, toldHeight, panelWidth, panelHeight, to) && fits(first, to, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out)) ||
            (onPanel(first, toldWidth, toldHeight, panelWidth, panelHeight, to) && fits(second, to, panelWidth, panelHeight, surfaceWidth, surfaceHeight, out));

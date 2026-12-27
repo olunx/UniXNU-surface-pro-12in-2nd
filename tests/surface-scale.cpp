@@ -105,5 +105,67 @@ int main() {
         assert(namedInTheDark(0, 1, false, 0, true) && namedInTheDark(0, 1, true, 30000000, true)); // just back from a sleep: whatever the swaps say
         assert(!namedInTheDark(1, 1, false, 0, true) && !namedInTheDark(0, 1, false, 0, false));
     }
-    puts("PASS: scaled frames; a size named in the dark or just after a sleep");
+    {
+        // An upright picture turned onto the lying panel (switch turn), against a floating-point reference, both ways and both formats.
+        using surfaceScale::turned; using surfaceScale::turnedPoint; using surfaceScale::upright; using surfaceScale::pictureOn;
+        const uint32_t sizesUp[][2] = {{1560, 2340}, {1464, 2196}, {780, 1170}};
+        for (auto &u : sizesUp) for (unsigned way = 0; way < 2; ++way) for (int ten = 0; ten < 2; ++ten) {
+            const uint32_t w = u[0], h = u[1], stride = w + 16, out = W + 12;
+            std::vector<uint32_t> src(size_t(stride) * h), dst(size_t(out) * H + 8, 0xdeadbeef);
+            for (auto &p : src) p = uint32_t(rand()) << 1 ^ uint32_t(rand());
+            auto one = [&](const uint8_t *from) { const uint32_t p = *reinterpret_cast<const uint32_t *>(from); return ten ? surfaceScale::fromTen(p) : p; };
+            auto channel = [&](uint32_t x, uint32_t y, int c) { const uint32_t p = src[size_t(stride) * y + x]; return double(ten ? (p >> (10 * c + 2)) & 255 : (p >> (8 * c)) & 255); };
+            const auto began = std::chrono::steady_clock::now();
+            assert(turned(*lines, dst.data(), (size_t(out) * H) * 4, out * 4, W, H, src.data(), src.size() * 4, stride * 4, w, h, 4, way, one));
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+            if (w == 1560 && !ten) printf("turned %ux%u way %u: %.1f ms on this machine\n", w, h, way, ms);
+            double worst = 0;
+            for (uint32_t y = 0; y < H; y += 7) for (uint32_t x = 0; x < W; x += 5) {
+                // The panel's pixel centre, as a place in the picture: along the panel's width the picture's height, and the other way round.
+                const double along = ((way ? W - 1 - x : x) + 0.5) * h / W - 0.5, across = ((way ? y : H - 1 - y) + 0.5) * w / H - 0.5;
+                const double sy = std::min(std::max(along, 0.0), double(h - 1)), sx = std::min(std::max(across, 0.0), double(w - 1));
+                const uint32_t y0 = uint32_t(sy), x0 = uint32_t(sx), y1 = std::min(y0 + 1, h - 1), x1 = std::min(x0 + 1, w - 1);
+                const double fy = sy - y0, fx = sx - x0;
+                for (int c = 0; c < 3; ++c) {
+                    const double want = (channel(x0, y0, c) * (1 - fx) + channel(x1, y0, c) * fx) * (1 - fy) + (channel(x0, y1, c) * (1 - fx) + channel(x1, y1, c) * fx) * fy;
+                    worst = std::max(worst, std::fabs(want - double((dst[size_t(out) * y + x] >> (8 * c)) & 255)));
+                }
+                assert(dst[size_t(out) * y + x] >> 24 == 0xff);
+            }
+            assert(worst < 4.0);
+            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = W; x < out; ++x) assert(dst[size_t(out) * y + x] == 0xdeadbeef);   // nothing beside the panel
+            assert(dst[size_t(out) * H] == 0xdeadbeef);
+            // Too little room on either side is refused.
+            assert(!turned(*lines, dst.data(), (size_t(out) * H) * 4 - out * 4, out * 4, W, H, src.data(), src.size() * 4, stride * 4, w, h, 4, way, one));
+            assert(!turned(*lines, dst.data(), (size_t(out) * H) * 4, out * 4, W, H, src.data(), src.size() * 4 - stride * 4, stride * 4, w, h, 4, way, one));
+        }
+        {
+            // Which way: a picture with one bright corner at its top left. Way 0 has the picture's top at the panel's left edge and
+            // its left at the panel's bottom; way 1 the other way round. A touch at that place of the panel lands on that corner.
+            const uint32_t w = 1560, h = 2340;
+            std::vector<uint32_t> src(size_t(w) * h, 0xff000000u), dst(size_t(W) * H);
+            for (uint32_t y = 0; y < 100; ++y) for (uint32_t x = 0; x < 100; ++x) src[size_t(w) * y + x] = 0xffffffffu;
+            auto one = [](const uint8_t *from) { return *reinterpret_cast<const uint32_t *>(from); };
+            for (unsigned way = 0; way < 2; ++way) {
+                assert(turned(*lines, dst.data(), dst.size() * 4, W * 4, W, H, src.data(), src.size() * 4, w * 4, w, h, 4, way, one));
+                const uint32_t cx = way ? W - 20 : 20, cy = way ? 20 : H - 20;
+                assert(dst[size_t(W) * cy + cx] == 0xffffffffu && dst[size_t(W) * (H - 1 - cy) + cx] == 0xff000000u && dst[size_t(W) * cy + (W - 1 - cx)] == 0xff000000u);
+                uint32_t tx = uint32_t(uint64_t(cx) * 65535 / (W - 1)), ty = uint32_t(uint64_t(cy) * 65535 / (H - 1));
+                turnedPoint(way, 65535, &tx, &ty);
+                assert(tx < 65535 * 100 / w && ty < 65535 * 100 / h);                 // within the bright corner of the upright picture
+                uint32_t far = 70000, edge = 0; turnedPoint(way, 65535, &far, &edge); assert(far <= 65535 && edge <= 65535);
+            }
+        }
+        // The upright size is offered only when asked for and only below the start's size; it is the last, so the others keep their place.
+        uint32_t list[7][2];
+        assert(surfaceScale::sizes(W, H, 3512, 2342, list, 6, true) == 6 && list[5][0] == 1560 && list[5][1] == 2340 && list[4][0] == 2928);
+        assert(surfaceScale::sizes(W, H, 3512, 2342, list, 6) == 5 && surfaceScale::sizes(W, H, 2928, 1952, list, 6, true) == 4 && surfaceScale::sizes(2944, 1840, 2944, 1840, list, 6, true) == 1);
+        assert(upright(1560, 2340, W, H) && !upright(2928, 1952, W, H) && !upright(0, 0, W, H) && !upright(1560, 2340, 1464, 2196));
+        // A swap at the upright size: the whole picture from the surface's corner, in either order of the two rectangles; a part is refused.
+        surfaceScale::Fit fit = {};
+        const uint32_t whole[4] = {0, 0, 1560, 2340}, part[4] = {0, 0, 1560, 1170}, moved[4] = {10, 0, 1550, 2340};
+        assert(pictureOn(whole, whole, W, H, 1560, 2340, 3512, 2342, &fit) && fit.width == 1560 && fit.height == 2340 && !fit.x && !fit.y && fit.toWidth == W && fit.toHeight == H && !fit.whole(W, H));
+        assert(!pictureOn(moved, part, W, H, 1560, 2340, 3512, 2342, &fit) && !pictureOn(moved, whole, W, H, 1560, 2340, 3512, 2342, &fit) && !pictureOn(whole, whole, W, H, 1560, 2340, 1500, 2342, &fit));
+    }
+    puts("PASS: scaled frames; a size named in the dark or just after a sleep; an upright picture turned onto the panel, both ways");
 }

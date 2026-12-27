@@ -230,7 +230,17 @@ body = once(body, """        if(xr10) {
             }
             const uint64_t corner=uint64_t(fit.y)*video.v_rowBytes+uint64_t(fit.x)*4;
             uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));
-            if(!surfaceScale::rows(*lines,reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()+corner),bootMapping->getLength()-corner,video.v_rowBytes,fit.toWidth,fit.toHeight,
+            // 2026-12-27, switch turn: an upright size is in use (SurfaceScale.h upright): the copy turns the picture by a quarter
+            // as it fits it, the way kern.surface_turn says (0: its top at the panel's left edge; 1: at the right edge).
+            const unsigned surfaceWay=surfaceScale::upright(gSurfaceLooks?gSurfaceTold[0]:0,gSurfaceLooks?gSurfaceTold[1]:0,width,height)?1u+(surface_turn_way&1u):0u;
+            if(!(surfaceWay?surfaceScale::turned(*lines,reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,width,height,
+                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,pictureWidth,pictureHeight,half?8:4,surfaceWay-1u,
+                [&](const uint8_t *from)->uint32_t {
+                    if(half){uint32_t p=0;return convertHalfRows(&p,4,4,from,8,8,1,1)?p:0xff000000U;}
+                    const uint32_t in=*reinterpret_cast<const uint32_t *>(from);
+                    return xr10?surfaceScale::fromTen(in):in;
+                })
+              :surfaceScale::rows(*lines,reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()+corner),bootMapping->getLength()-corner,video.v_rowBytes,fit.toWidth,fit.toHeight,
                 reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,pictureWidth,pictureHeight,half?8:4,
                 [&](const uint8_t *from,uint32_t *to,uint32_t n) {
                     if(half)return convertHalfRows(to,uint64_t(n)*4,uint64_t(n)*4,from,uint64_t(n)*8,uint64_t(n)*8,n,1);
@@ -238,7 +248,7 @@ body = once(body, """        if(xr10) {
                     if(xr10)for(uint32_t x=0;x<n;++x)to[x]=surfaceScale::fromTen(in[x]);
                     else memcpy(to,in,uint64_t(n)*4);
                     return true;
-                })) {
+                }))) {
                 OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
             }
             __asm__ volatile("dsb sy" ::: "memory");
@@ -348,13 +358,15 @@ body = once(body, 'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*width:w
 # is the one size, as in round 58.
 body = once(body, 'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;',
             'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;\n'
-            'static uint32_t gSurfaceModes[6][2];static unsigned gSurfaceModeCount,gSurfaceModeNow,gSurfaceWatch;static uint64_t gSurfaceBlankAt;')
+            'static uint32_t gSurfaceModes[6][2];static unsigned gSurfaceModeCount,gSurfaceModeNow,gSurfaceWatch;static uint64_t gSurfaceBlankAt;\n'
+            '// The upright size (switch turn): whether one is in use, for the touch screen (SurfaceInput.cpp), and which way up (surface_backlight_ctl.c).\n'
+            'extern "C" { extern volatile uint32_t surface_display_turned,surface_turn_way; unsigned surface_switch_get(const char *name,unsigned otherwise); }')
 body = once(body, '            installBootDimensions(toldWidth,toldHeight);\n',
             """            {
                 unsigned named=0;
                 const bool one=PE_parse_boot_argn("surface-looks",&named,sizeof(named)) || !surfaceScaling();
                 gSurfaceModeNow=0;
-                gSurfaceModeCount=one?1:surfaceScale::sizes(gSurfacePanel[0],gSurfacePanel[1],toldWidth,toldHeight,gSurfaceModes,6);
+                gSurfaceModeCount=one?1:surfaceScale::sizes(gSurfacePanel[0],gSurfacePanel[1],toldWidth,toldHeight,gSurfaceModes,6,surface_switch_get("turn",0u)!=0u);
                 if(one){gSurfaceModes[0][0]=toldWidth;gSurfaceModes[0][1]=toldHeight;}
                 if(gSurfaceModeCount>1)IOLog("Yoga FB: %u sizes for macOS to choose between; it starts with %ux%u\\n",gSurfaceModeCount,toldWidth,toldHeight);
             }
@@ -420,6 +432,7 @@ body = once(body, '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timi
         gSurfaceModeNow=mode;
         gSurfaceTold[0]=gSurfaceModes[mode][0];gSurfaceTold[1]=gSurfaceModes[mode][1];
         gSurfaceLooks=gSurfaceTold[0]!=gSurfacePanel[0] || gSurfaceTold[1]!=gSurfacePanel[1];
+        __atomic_store_n(&surface_display_turned,surfaceScale::upright(gSurfaceTold[0],gSurfaceTold[1],gSurfacePanel[0],gSurfacePanel[1])?1u:0u,__ATOMIC_RELAXED);
         installBootDimensions(gSurfaceTold[0],gSurfaceTold[1]);
     }
     IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {
