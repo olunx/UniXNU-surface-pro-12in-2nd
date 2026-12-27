@@ -321,8 +321,8 @@ drop_admin
 say "Build the Wi-Fi password service (its sources, and the driver's, are fetched the first time: a few minutes)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-service.py "$SURFACE_WIFI_COMPONENT" "$RUNNER_TEMP/wifi-service"
 
-say "Build the 5G menu bar tool"
-python3 UniXNU-surface-pro-12in-2nd/tools/build-cell-menu.py "$RUNNER_TEMP/cell-menu"
+say "Build the status tool in the menu bar (ErhaiStatus with the 5G switches; its sources are fetched the first time)"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-cell-menu.py "$RUNNER_TEMP/cell-menu" "$WORK/cache/erhai-status"
 
 say "Write the display's list of sharp sizes for System Settings"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-display-sizes.py "$RUNNER_TEMP/display-sizes"

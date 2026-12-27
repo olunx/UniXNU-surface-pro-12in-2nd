@@ -117,6 +117,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var timer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if HELPER
+        // Built beside ErhaiStatus (tools/build-cell-menu.py), which has the 5G switches, the usage, the networks, the restart to
+        // Windows and the logs since 2026-12-27: no menu here and no counting, only what works in the background.
+        item.isVisible = false
+        watchScreen()
+#else
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
@@ -124,6 +130,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let every = Timer(timeInterval: 15, repeats: true) { [weak self] _ in self?.look() }
         RunLoop.main.add(every, forMode: .common)
         timer = every
+#endif
 #if PICTURES
         preparePictures()                                          // pictures.swift: every program's picture asked for once after login
 #endif
@@ -131,6 +138,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Portal.shared.start()                                      // portal.swift: a Wi-Fi network's login page
 #endif
     }
+
+#if HELPER
+    var screenWatch: NSObjectProtocol?
+
+    // Without the menu's "显示大小" a size is chosen in System Settings. The display driver is told how many pixels across macOS
+    // then draws at, as sizes.swift did after its own changes (kern.surface_display_draws, round 82): the driver takes it if it is
+    // one of its sizes. Of the built-in panel when macOS marks one, else of the only display; nothing with several and none marked.
+    func watchScreen() {
+        screenWatch = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+            var ids = [CGDirectDisplayID](repeating: 0, count: 8)
+            var count: UInt32 = 0
+            guard CGGetActiveDisplayList(8, &ids, &count) == .success, count > 0 else { return }
+            let shown = ids.prefix(Int(count))
+            guard let panel = shown.first(where: { CGDisplayIsBuiltin($0) != 0 }) ?? (count == 1 ? shown.first : nil),
+                  let mode = CGDisplayCopyDisplayMode(panel) else { return }
+            var across = Int32(mode.pixelWidth)
+            _ = sysctlbyname("kern.surface_display_draws", nil, nil, &across, MemoryLayout<Int32>.size)
+        }
+    }
+#endif
 
     func menuNeedsUpdate(_ menu: NSMenu) { look(); build() }
 
