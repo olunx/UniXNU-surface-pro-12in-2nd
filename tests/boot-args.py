@@ -57,20 +57,20 @@ with tempfile.TemporaryDirectory() as temp:
     # processor's speed by load and the external display are the entry "tune", which is the main entry with those two.
     # 2026-12-26: "tune" restarted the machine twice; the display's part is an entry of its own, the speed's part is in none.
     assert ask(main, 'dp') == ['0'] and ask(entry['quiet'], 'dp', 'perf') == ['0', '0']
-    # 2026-12-27: the look (perf:4) ran to its end on the device; its entry is now a day with what it tried, and with sound.
-    assert ask(entry['day'], 'perf', 'dp', 'wifi', '5g', 'audio', 'snd', 'idle', 'rest') == ['0', '0', '4', '3', '9', '1', '2', '1']
-    assert ask(main, 'snd', 'idle', 'rest') == ['0', '0', '0'] and all(ask(entry[n], 'snd', 'idle', 'rest') == ['0', '0', '0'] for n in ('camera', 'account', 'quiet', 'plain'))
+    # 2026-12-27, after build 9acee5b on the device: sound with all the memory, the place in Maps, the retention state and the Wi-Fi
+    # thread's rest are defaults of the drivers; no entry names them (a name there would only be a way to switch one off: idle:0).
+    assert all(ask(l, 'snd', 'idle', 'rest', 'loc') == ['0', '0', '0', '0'] for l in [main, *entry.values()])
     assert ask(main, 'wifi-ref', 'audio', 'wifi') == ['0', '9', '4'] and ask(entry['plain'], 'wifi-ref', 'audio') == ['0', '0']
     assert 'surface-on' in tomllib.loads((root / 'boot-menu.toml').read_text())['variant'][1]['remove'] and ask(entry['quiet'], 'wifi', 'audio', '5g') == ['0', '0', '0']
     assert ask('surface-on=wifi-ref', 'wifi', 'wifi-ref') == ['0', '1'] and ask('surface-wifi-ref=0 surface-on=wifi-ref,wifi:4', 'wifi-ref', 'wifi') == ['0', '4']
     # A data connection, and one when roaming, only where the entry's title says so.
     for name, line in entry.items():
-        assert ask(line, '5g')[0] == {'day': '3', 'camera': '3', 'account': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
+        assert ask(line, '5g')[0] == {'camera': '3', 'account': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
     # 2026-12-27: the cameras for macOS are in their own entry and nowhere else.
-    assert ask(entry['camera'], 'camera', 'wifi', 'audio', 'perf') == ['1', '4', '9', '0'] and ask(main, 'camera') == ['0'] and ask(entry['day'], 'camera') == ['0']
+    assert ask(entry['camera'], 'camera', 'wifi', 'audio', 'perf') == ['1', '4', '9', '0'] and ask(main, 'camera') == ['0'] and ask(entry['account'], 'camera') == ['0']
     # 2026-12-27: the entry under test names its switches without a number (that is 1) for room; what it tries is in no other entry.
-    assert ask(entry['camera'], '5gx', 'loc', 'turn', 'id') == ['1', '1', '0', '0']
-    for name in ('day', 'quiet', 'plain'):
+    assert ask(entry['camera'], '5gx', 'loc', 'turn', 'id') == ['1', '0', '0', '0']
+    for name in ('quiet', 'plain'):
         assert ask(entry[name], 'camera', '5gx', 'loc', 'turn', 'id') == ['0', '0', '0', '0', '0'], name
     assert ask(main, '5gx', 'loc', 'turn', 'id') == ['0', '0', '0', '0']
     # The machine's own identity changes what the kernel makes its NVRAM from, before anything else runs: an entry of its own, which is the

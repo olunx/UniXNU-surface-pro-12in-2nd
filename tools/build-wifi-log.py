@@ -186,7 +186,9 @@ LOAD = ("/bin/sleep 61; tree=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice 2>
         "v=$(/usr/sbin/nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB 2>/dev/null | /usr/bin/cut -f2); mlb=\"" + SHAPE + "\"; "
         "v=$(/usr/sbin/nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM 2>/dev/null | /usr/bin/cut -f2); rom=\"" + SHAPE + "\"; v=; "
         "echo \"Surface identity: serial number $serial; hardware UUID $uuid; MLB $mlb; ROM $rom; virtual machine $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null); "
-        "model $(/usr/sbin/sysctl -n hw.model 2>/dev/null), $(/usr/sbin/sysctl -n hw.targettype 2>/dev/null)\" > /dev/console; "
+        "model $(/usr/sbin/sysctl -n hw.model 2>/dev/null), $(/usr/sbin/sysctl -n hw.targettype 2>/dev/null); "
+        # Build 9acee5b, boot 41: the kernel put the board number into NVRAM (it said so) and this read it as empty: what the tool says, without a value.
+        "asking NVRAM for the board number says: $(/usr/sbin/nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB 2>&1 | /usr/bin/cut -f1 | /usr/bin/cut -c1-90)\" > /dev/console; "
         "round=0; while [ $round -lt 45 ]; do round=$((round + 1)); "
         "if [ $round -eq 2 ] || [ $round -eq 6 ]; then /usr/bin/top -l 2 -s 10 -c d -n 14 -o idlew -stats command,cpu,idlew 2>/dev/null | "
         "/usr/bin/awk '/^COMMAND/ {seen++; next} seen == 2 && NF {print}' | /usr/bin/cut -c1-70 | /usr/bin/sed 's/^/Surface wakeups (10 s): /' > /dev/console; fi; "
@@ -233,6 +235,17 @@ WAKES = ("wakes=0; round=0; woke=$(/usr/sbin/sysctl -n kern.waketime); portals=0
 # system's idle sleep for five minutes from the job's start, which covers the look (it ends 260 s after the kernel's start).
 AWAKE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *perf:4*) /usr/bin/caffeinate -d -i -t 300 > /dev/null 2>&1 & '
          'echo "Surface look: idle sleep held off for 300 s" > /dev/console ;; esac; ')
+# A program that uses the camera and ends by itself (build 9acee5b, boot 40: Photo Booth aborted three seconds after each start, and the boot
+# log has no word of why): from its crash report the kind of end and the first names of the stack, once a report, three reports at most.
+# Names of functions only; no report is copied.
+CRASH = ("list=/private/tmp/surface-crash.txt; round=0; while [ $round -lt 40 ]; do round=$((round + 1)); /bin/sleep 23; "
+         "/bin/ls -t /Users/*/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | /usr/bin/grep -E -i 'Photo.Booth|QuickTime|FaceTime|SurfaceCamera|cmio' | /usr/bin/head -n 2 | "
+         "while IFS= read -r report; do "
+         "if [ -f $list ] && { /usr/bin/grep -q -x -F \"$report\" $list || [ $(/usr/bin/wc -l < $list) -ge 3 ]; }; then continue; fi; echo \"$report\" >> $list; "
+         "{ echo \"$report\" | /usr/bin/sed -E -e 's#.*/##' -e 's/-[0-9-]+[.]ips$//'; "
+         "/usr/bin/grep -o -E '\"(exception|termination|asi)\" *: *\\{[^}]*\\}' \"$report\" 2>/dev/null | /usr/bin/head -n 3; "
+         "/usr/bin/grep -o -E '\"symbol\" *: *\"[^\"]*\"' \"$report\" 2>/dev/null | /usr/bin/head -n 14 | /usr/bin/sed -E 's/\"symbol\" *: *//' | /usr/bin/tr '\\n' ' '; echo; } | "
+         "/usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; done; done")
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist /Library/LaunchDaemons/org.surface.cell.apply.plist; '
     + AWAKE +
@@ -240,7 +253,7 @@ SCRIPT = (
     # The panel's two colour profiles (tools/build-colour-profiles.py): whether the files are where macOS looks. In its list they go by the
     # names inside them, "sRGB" and "Enhanced", not by the files' names (the owner looked for the files' names and found none, build abe7fc0).
     'echo "Surface colour profiles: $(/bin/ls /Library/ColorSync/Profiles 2>&1 | /usr/bin/grep -c -i surface) of this panel\'s in /Library/ColorSync/Profiles" > /dev/console; '
-    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & '
+    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & '
     '/bin/sleep 45; ' + P2P + KEPT + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + DRAWS + ICONS + '; ' + KEPT + '/bin/sleep 300; ' + ICONS + '; ' + KEPT + 'wait')
 
 

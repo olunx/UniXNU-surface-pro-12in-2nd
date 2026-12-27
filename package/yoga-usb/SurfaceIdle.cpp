@@ -97,8 +97,12 @@ extern "C" void surface_wifi_rest_set(unsigned on);        // SurfaceWifiStack.c
 void surfaceIdleInstall()
 {
     // The Wi-Fi thread's longer rest by itself (switch rest): until 2026-12-27 only the look switched it on, for its last minutes.
-    if (surfaceSwitch("rest") == 1u) surface_wifi_rest_set(1);
-    const unsigned wanted = surfaceSwitch("idle");
+    // Both are the default since build 9acee5b ran them on the device for a session (boot 39: six minutes with a video and two short
+    // sleeps; before that the look of boot 36), in the entries with Wi-Fi, which are the everyday ones; the ways back have neither.
+    // surface-idle=0 and surface-rest=0 switch them off.
+    const bool everyday = surfaceSwitch("wifi") != 0u;
+    if (surfaceSwitch("rest", everyday ? 1u : 0u) == 1u) surface_wifi_rest_set(1);
+    const unsigned wanted = surfaceSwitch("idle", everyday ? 2u : 0u);
     // The idle look (perf:4) switches the modes on itself, so the hook is there for it with the mode at 0.
     if (!wanted && surfaceSwitch("perf") != 4u) return;
     nanoseconds_to_absolutetime(uint64_t(SURFACE_IDLE_ENTER_US + SURFACE_IDLE_LEAVE_US + SURFACE_IDLE_WORTH_US) * 1000ull, &gNeed);

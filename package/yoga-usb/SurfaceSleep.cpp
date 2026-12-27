@@ -175,8 +175,11 @@ uint8_t gKeyByte;
 // volume up on a line of the second power chip (glymur-crd.dtsi: pmh0101, line 6). So the lines of the first two chips are
 // watched: their real-time status, read only, one line every 25 ms, and a change is said (24 at most). A button held for three
 // seconds is seen. Nothing is written to any line.
+// Build 9acee5b on the device (boot 38): 24 lines watched, and one button held for six seconds moved line 6 of the second chip
+// (1 -> 0 -> 1: pressed is low), which is where Linux's reference board has volume up. The other button moved none of the 24, so
+// the watch now takes the lines of the chips after those two as well (the same place in each, by Linux's descriptions of them).
 struct Line { uint32_t channel; uint8_t chip, line, last, seen; };
-Line gLines[24];
+Line gLines[96];
 uint32_t gLineCount, gLineNext, gLineSaid;
 
 // One byte of a power chip's block through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
@@ -201,13 +204,20 @@ int powerKey()
     return (gKeyByte & kPressed) ? 1 : 0;
 }
 
+void watchLine();
 void watchLines()
+{
+    for (unsigned n = 0; n < 3; ++n) watchLine();           // three a turn: 96 lines are each read within a second
+}
+
+void watchLine()
 {
     if (!gLineCount) return;
     Line &l = gLines[gLineNext++ % gLineCount];
+    if (l.seen == 2) return;                                // gave no answer once: not asked again (an unanswered read waits a millisecond)
     const int now = readByte(l.channel, 0x10);              // the line's real-time status; bit 0 is its level
-    if (now < 0) return;
-    if (l.seen && static_cast<uint8_t>(now) != l.last && gLineSaid < 24) {
+    if (now < 0) { l.seen = 2; return; }
+    if (l.seen == 1 && static_cast<uint8_t>(now) != l.last && gLineSaid < 24) {
         ++gLineSaid;
         IOLog("Surface sleep: power chip %u, line %u: status %x -> %x\n", l.chip, l.line, l.last, now);
     }
@@ -227,11 +237,11 @@ bool findKey()
         const uint32_t entry = map.read(4 * n);
         // The lines of the first chip (blocks 0xb8 to 0xbf) and of the second (0x88 to 0x97), by Linux's pmk8850.dtsi and pmh0101.dtsi.
         const uint32_t chip = (entry >> 8) & 0x1f, block = entry & 0xff;
-        if (entry && ((chip == 0 && block >= 0xb8 && block <= 0xbf) || (chip == 1 && block >= 0x88 && block <= 0x97))) {
+        if (entry && ((chip == 0 && block >= 0xb8 && block <= 0xbf) || (chip >= 1 && chip <= 9 && block >= 0x88 && block <= 0x97))) {
             const uint8_t line = static_cast<uint8_t>(block - (chip ? 0x88 : 0xb8) + 1);
             bool had = false;
             for (uint32_t i = 0; i < gLineCount; ++i) had = had || (gLines[i].chip == chip && gLines[i].line == line);
-            if (!had && gLineCount < 24) gLines[gLineCount++] = Line{0x20u * n, static_cast<uint8_t>(chip), line, 0, 0};
+            if (!had && gLineCount < 96) gLines[gLineCount++] = Line{0x20u * n, static_cast<uint8_t>(chip), line, 0, 0};
         }
         if (own || !entry || (entry & 0x1fff) != kPowerKey >> 8) continue;
         const bool ours = !(owner.read(4 * n) & 7);

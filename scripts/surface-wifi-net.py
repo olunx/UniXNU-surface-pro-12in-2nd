@@ -8,7 +8,8 @@ lets them go: requests carried no name of who made them, and the end of a scan w
 who makes each request (the process's name; 900 of them, not 300), when a scan is asked for and with how many channels, when its end
 is told and how long after, a request for the held results, and how many results a reader took. No name of a network and no address
 is in any of them. Since round 67 it also tells each airportd that turns up that the driver is available (event 55).
-2026-12-27, with the switch "loc" only: after the end of a scan that went on the air and left networks held, the system is also told that
+2026-12-27 (the default since it found the owner's place in Apple's Maps on the device, build 9acee5b, boot 40; surface-loc=0 leaves it
+out): after the end of a scan that went on the air and left networks held, the system is also told that
 the held networks were renewed (event 15). Without it the location service never reads them: no place in Apple's Maps here, with
 Location Services on, the service running and Maps allowed. From the OPPO Pad Mini port (hikkiflove/OPD2515-macOS, BSD-2-Clause-Patent,
 commit 6194546 "notify Core Location when OPD2515 Wi-Fi scans refresh the BSS cache", board/opd2515/package/Opd2515WifiNet.cpp:
@@ -23,7 +24,7 @@ CHANGES = [
      'extern "C" int sheng_kev_post(struct kev_msg *) __asm__("_kev_post_msg");\n'
      'extern "C" void proc_selfname(char *, int);\n'
      'extern "C" int proc_selfpid(void);\n'
-     'extern "C" unsigned surface_switch_get(const char *name);   // SurfaceWifiStack.cpp: the switch list of this board\n'
+     'extern "C" unsigned surface_switch_get(const char *name, unsigned otherwise);   // SurfaceWifiStack.cpp: the switch list of this board\n'
      'static unsigned long long gSurfaceScanAsked;'),
     ('  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);\n}',
      '  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);\n'
@@ -49,7 +50,7 @@ CHANGES = [
     ('void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }',
      'void surface_scan_done(bool air) {\n'
      '  __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0);\n'
-     '  static int wanted = -1; if (wanted < 0) wanted = surface_switch_get("loc") == 1u;\n'
+     '  static int wanted = -1; if (wanted < 0) wanted = surface_switch_get("loc", 1) == 1u;\n'
      '  const int held = nw_wifi_bss_count();\n'
      '  if (!wanted || !air || !gPower || held <= 0) return;\n'
      '  post_event(15, nullptr, 0);\n'
