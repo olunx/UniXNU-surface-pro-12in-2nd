@@ -40,6 +40,12 @@ struct mbim {
     uint32_t radio_hardware, radio_software, ready, pin, pin_state, registered, classes, packet, signal, active, network_error;
     uint32_t register_mode;                                         /* 1 the modem chooses the network, 2 chosen by hand, 0 not known */
     char operator_now[8];                                           /* the number of the network it is registered with; empty: not known */
+    char provider_now[48];                                          /* that network's name as the modem gives it, UTF-8; empty: not known. For the
+                                                                     * owner's menu only: never said */
+    uint32_t data_class;                                            /* the data class in use (packet service); 0: not known */
+    /* The 5G extension (MBIMEx 2.0), only where `extension_wanted` is set before mbim_begin: without it the modem takes this host
+     * for one that knows no 5G and calls a 5G connection LTE. extension: what the modem took, 0x0200 for 2.0; 0: none. */
+    uint32_t extension_wanted, extension;
     /* operators: written by the modem's thread; `scan` and `choice` say when the rest may be read */
     volatile uint32_t scan, choice;                                 /* MBIM_SCAN_*, MBIM_CHOICE_* */
     uint32_t scan_status, choice_status, found;
@@ -48,13 +54,16 @@ struct mbim {
     /* private */
     uint32_t transaction, waiting, waiting_since, asked, open, tries, attempt, not_before, polled, said[4], refused;
     uint32_t patience, waiting_for;                                 /* ms this answer may take (0: the usual minute); 1 the scan, 2 the choice */
-    uint8_t up, roaming_said, count, ours;
+    uint8_t up, roaming_said, count, ours, version_step, version_tries, over;
     struct mbim_name stored[3];
     uint32_t parts, part, filled;
     uint8_t whole[4096];
 };
 
 void mbim_begin(struct mbim *m);
+/* 0 not known, 2, 3, 4 (LTE) or 5 (5G, with or without an LTE anchor): the generation of the data class in use, or, before the
+ * packet service is attached, of the best the network here offers. */
+unsigned mbim_generation(const struct mbim *m);
 void mbim_tick(struct mbim *m, uint32_t now_ms);
 void mbim_message(struct mbim *m, const uint8_t *data, uint32_t bytes, uint32_t now_ms);
 void mbim_name_from(struct mbim_name *name, const char *text);

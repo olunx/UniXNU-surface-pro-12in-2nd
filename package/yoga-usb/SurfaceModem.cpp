@@ -315,6 +315,8 @@ void body(void *argument, wait_result_t)
         m.network.to_host = toHost;
         m.network.to_modem = toModem;
         m.rest = surfaceSwitch("5gsleep", 1);
+        // Under test (5gx:1): tell the modem this host knows the 5G data classes, so that a 5G connection is called 5G and not LTE.
+        m.control.extension_wanted = surfaceSwitch("5gx") == 1u;
         char name[48] = {};
         if (PE_parse_boot_arg_str("surface-apn", name, sizeof(name))) mbim_name_from(&m.control.wanted, name);
         pcie_card card = {};
@@ -356,6 +358,7 @@ extern "C" int surface_cellular_set(int what, int value)
 
 // what 0, 1: the switches. 2: 0 not registered or not known, 1 home network, 2 roaming. 3: connected. 4: signal, 0 to 31 (99 unknown).
 // 5, 6: bytes received and sent since the start (the low 31 bits of megabytes would lose too much: these are whole bytes, 64 bits).
+// 7: the generation of the connection, 2 to 5 (4 LTE, 5 5G); 0 not known. Without the 5G extension (5gx) the modem calls 5G LTE.
 extern "C" uint64_t surface_cellular_get(int what)
 {
     const Modem *m = gModem;
@@ -368,6 +371,7 @@ extern "C" uint64_t surface_cellular_get(int what)
     case 4: return m->control.signal;
     case 5: return m->bytesIn;
     case 6: return m->bytesOut;
+    case 7: return m->ready ? mbim_generation(&m->control) : 0;
     default: return 0;
     }
 }
@@ -414,6 +418,17 @@ extern "C" int surface_cellular_operator_now(char *out, int room)
     const mbim &c = m->control;
     return snprintf(out, static_cast<size_t>(room), "%s %s %u %u", c.register_mode == 2 ? "manual" : c.register_mode == 1 ? "auto" : "unknown",
                     c.operator_now[0] ? c.operator_now : "-", static_cast<unsigned>(c.choice), c.choice_status);
+}
+
+// The name of the network it is registered with, as the modem gives it (the menu's title line); empty when not known. Not logged.
+extern "C" int surface_cellular_name(char *out, int room)
+{
+    const Modem *m = gModem;
+    if (room < 1) return 0;
+    out[0] = 0;
+    if (!m || !m->ready) return 0;
+    const int wrote = snprintf(out, static_cast<size_t>(room), "%s", m->control.provider_now);
+    return wrote < 0 ? 0 : wrote < room ? wrote : room - 1;
 }
 
 // The owner's choice: "auto", or a network's number of 5 or 6 digits. 0 taken up; -1 neither, a choice is under way, or no connection.

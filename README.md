@@ -26,6 +26,7 @@ Every line of status below comes from the owner's boots of that one machine. The
 - [What is next](#what-is-next)
 - [Repository layout](#repository-layout)
 - [What this repository does not contain](#what-this-repository-does-not-contain)
+- [Changes to Apple's own programs and services](#changes-to-apples-own-programs-and-services)
 - [Risks](#risks)
 - [Credits and licences](#credits-and-licences)
 
@@ -66,7 +67,7 @@ Whether the hardware does its basic job under macOS at all.
 | Login | | ✅ | Automatic login with an account made at build time |
 | 5G | Snapdragon X65 on PCIe (MHI, MBIM) | ✅ | Registers, connects, macOS uses it as a network interface. Off unless a 5G menu entry is chosen; no connection when roaming unless the owner turns it on |
 | 5G menu bar tool | `package/cell-menu` | ✅ | State, signal and usage; the switches for mobile data and roaming, without a password and kept in the user's own preferences; "运营商", looking for the networks around and choosing one by hand (or automatic again), remembered for the next start (build `b17f284`). After a size is chosen in its "显示大小" the display driver is told what macOS now draws 🧪 |
-| Status tool in the menu bar (ErhaiStatus) | Fork `olunx/ErhaiStatus`, branch `surface` | 🧪 | Written, host checks only (branch `dev`): CPU, memory, network and power in the menu bar, and the 5G menu's parts moved into it (mobile data, roaming, usage, choice of network, restart to Windows, logs to the D500, the screen's sharp sizes). The 5G menu bar tool then runs without a menu, for the background parts. If the fork does not compile, the build keeps the 5G menu bar tool as it is; `SURFACE_MENU=old` asks for that |
+| Status tool in the menu bar (ErhaiStatus) | Fork `olunx/ErhaiStatus`, branch `surface` | 🧪 | Written, host checks only (branch `dev`): CPU, memory, network and power in the menu bar, and the 5G menu's parts moved into it (mobile data, roaming, usage, choice of network, restart to Windows, logs to the D500, the screen's sharp sizes). The 5G menu bar tool then runs without a menu, for the background parts. If the fork does not compile, the build keeps the 5G menu bar tool as it is; `SURFACE_MENU=old` asks for that. The network is called by its name with its generation (4G, 5G); no power card; no network speed in the menu bar |
 | Wi‑Fi | FastConnect 7800 | 🟡 | Networks are listed, a phone's hotspot (WPA2) is joined and web pages open (build `91cc3ac`: 13,790 data frames in 43 seconds, all of the first 1,273 acknowledged). macOS uses a private address for each network and the radio its own; the interface now has the radio's while joined. An open network with a login page is joined, the system's login assistant opens and pages load after the login (build `dca4b49`); should the assistant stay away, the menu bar tool opens the page in the browser. A phone's hotspot is in the menu bar's list and not in System Settings'; the cause is not known |
 | Bluetooth | FastConnect 7800 | 🟡 | Devices are found, a Bluetooth mouse connects and moves the pointer, and it still does after sleeping and waking twice (build `adfba6d`, the everyday entry with Bluetooth added). It uses a service built for this controller on the owner's Mac. Part of every entry since build `21f11f4`; `surface-bt=0 surface-sbin=0` starts without it. Keyboards, audio and file transfer have not been tried |
 | Sound | Audio processor, speaker amplifiers | ✅ | Sounds play cleanly through both amplifiers, volume and mute work, and the click before the first sound is gone: each amplifier comes on at low gain and is raised in steps (build `e08db67`). Full volume is held to a fifth of full scale; that limit and a test tone can be set while the system runs (`sysctl kern.surface_sound_max`, `kern.surface_tone`), and `sudo sysctl kern.surface_sound_check=1` has the microphones listen to a start of the path step by step |
@@ -182,10 +183,12 @@ A number key starts an entry at once. With no key, the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Every day: everything that has been shown to work or is close to it, with sleep, brightness, the sharp sizes, 5G, Wi‑Fi (joins, no data yet) and sound (**uses the SIM's data plan**; since round 85) |
-| 2 | Under test: Wi‑Fi, 5G, Bluetooth and sound together, no sleep (**uses the SIM's data plan**) |
-| 3 | Way back: the main entry as it was until round 85, without 5G, Wi‑Fi and sound |
-| 4 | Way back: screen at its own size, no brightness control, no radios or sound |
+| none | Every day: everything that has been shown to work or is close to it, with sleep, brightness, the sharp sizes, 5G, Wi‑Fi, Bluetooth and sound (**uses the SIM's data plan**) |
+| 2 | Under test: how the cores idle; the Wi‑Fi thread at rest, idle cores in the firmware's retention state (seven minutes with nothing to do) |
+| 3 | Under test: the cameras for macOS (Photo Booth, FaceTime); a 5G connection called 5G and not LTE (the modem is told that this host knows the 5G data classes) |
+| 4 | Way back: without 5G, Wi‑Fi and sound |
+| 5 | Way back: 6 GB of memory, screen at its own size, no brightness control, no radios or sound |
+| 6 | Windows, this once |
 
 The menu holds only what is in use. Every other switch is still in the code and can be tried without a rebuild: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds arguments to every entry; [boot-menu.toml](boot-menu.toml) lists them. Each driver sits behind its own switch, `surface-<name>=N` or the list `surface-on=wifi:4,bt:2`.
 
@@ -228,6 +231,26 @@ The framework's native Metal path was read on 2026-12-25 and is not taken. `Nati
 - No changed Apple program. One is made at build time, on your Mac, from your system image: a copy of the Bluetooth daemon with its controller routing changed, by UniXNU's QcaBluetooth component (`tools/build-bluetooth-service.py`). The owner decided on this one exception to the rule of leaving Apple's programs alone; it runs only in a menu entry that asks for it.
 
 A built bundle holds the account you made and firmware that may not be passed on. Keep it to yourself.
+
+## Changes to Apple's own programs and services
+
+Every one is noted here, so that each can be taken out when there is a way without it. Only item 1 changes what an Apple program contains; the others keep a service from running, do its work with a program of this port's, or write settings and data files of the system.
+
+| # | What | What is done | Why | Way back, and when it can go |
+| :-: | --- | --- | --- | --- |
+| 1 | `bluetoothd`, `BlueTool` | **The one Apple program whose contents are changed.** A copy of the system's `bluetoothd` with its controller routing changed, a library of this port's (`QcaBTType0.dylib`), and a `BlueTool` of its own. The kernel shows these files over `/usr/sbin` and `/usr/lib`; the originals on the system volume are untouched (`tools/build-bluetooth-service.py`, `patches/xnu/surface-addon-sbin-switch.patch`) | The system's Bluetooth service takes every controller that is not Apple's for a Broadcom part and never opens this one | `surface-sbin=0` in the boot arguments brings the original back (no Bluetooth). When the driver can make the original `bluetoothd` take this controller, or upstream has a way without a changed program |
+| 2 | `mobileactivationd`, `cryptexd`, `wifip2pd` | Unchanged. The kernel does not start them; the stand-in `unixnu-absentd` holds their service names and refuses every request at once (the upstream framework's way; `tools/build-absent-service.py` puts the stand-in into the bundle) | The first two want the Secure Enclave's identity and cryptex volumes, which this machine has not; while `wifip2pd` cannot start, `airportd` waits for it for ever and Wi‑Fi does nothing | With the upstream framework. This machine has no Secure Enclave, so the first two are expected to stay |
+| 3 | `locationd` | Unchanged. When it ends itself again and again in the first 30 seconds (four times or more), the log job leaves it out for this start; the next start tries again (`tools/build-wifi-log.py`) | While it keeps ending, the Wi‑Fi page and its switch wait for it | `sudo launchctl enable system/com.apple.locationd`. To be removed when location works |
+| 4 | System log settings | Private data switched on for the subsystems `com.apple.iconservices` and `com.apple.renderbox` (two files under `/Library/Preferences/Logging/Subsystems`) | To find why apps show no icons | Delete the two files. To be removed when that is found |
+| 5 | The Spotlight, Apps and Siri AI processes | Unchanged. Ended once when the icon check is done; the system starts them again | As above | With item 4 |
+| 6 | The Wi‑Fi handshake | Unchanged. Done by the bundle's own `wpa_supplicant` 2.12 (a launchd job of its own), not by the system's | The Wi‑Fi driver comes from Linux and is an Ethernet-style interface to macOS | When the driver appears as one of Apple's Wi‑Fi interfaces; location needs the same |
+| 7 | The camera extension | Unchanged. An extension of this port's, whose ad hoc signature carries entitlements private to Apple, registered by a launchd job and not through the system extensions' installation (`tools/build-camera.py`) | There is no Apple developer signature | Only in key 3; `SURFACE_CAMERA=0` builds without it |
+| 8 | The sound device | Unchanged. The audio plug-in `ShengAudio.driver` in `/Library/Audio/Plug-Ins/HAL`, the place the system has for third parties | The system lists a sound device only for a plug-in | Leave it out of the bundle |
+| 9 | Display sizes | Unchanged. An override file for this panel under `/Library/Displays`, the place the system has for third parties | More sharp sizes | Delete the file |
+| 10 | The account and Setup Assistant | Unchanged. A Data volume made beforehand: one local administrator, automatic login, no Setup Assistant (`tools/add-macos-account.py`) | To start at the desktop | Delete `private/account-data.dbr` and build again |
+| 11 | The kernel and boot security | The kernel is built from Apple's published XNU source with patches (27 of this repository's, 72 of the upstream framework's); the system volume has no seal manifest of Apple's and is verified block by block by policies the owner signs; the bundle's programs run by the owner's own trust cache; without a Secure Enclave the system's authentication takes Apple's built-in software path (`acm_fastsim`) | What it takes to start on hardware that is not Apple's | Part of the framework; with upstream |
+
+Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGENTS.md)). Every further change to an Apple program or service gets a row here.
 
 ## Risks
 

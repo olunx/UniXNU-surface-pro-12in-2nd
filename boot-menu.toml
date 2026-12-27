@@ -66,8 +66,8 @@ remove = ["surface-on"]
 # entry without anything else under test.
 [[variant]]
 id = "camera"
-title = "3  Under test: the cameras for macOS (Photo Booth, FaceTime)"
-add = ["surface-on=wifi:4,5g:3,audio:9,camera:1"]
+title = "3  Under test: the cameras for macOS (Photo Booth, FaceTime); 5G called 5G, not LTE"
+add = ["surface-on=wifi:4,5g:3,audio:9,camera:1,5gx:1"]
 remove = ["surface-on"]
 
 [[variant]]

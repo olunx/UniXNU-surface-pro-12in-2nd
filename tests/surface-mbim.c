@@ -16,6 +16,11 @@ static uint32_t lookWanted, choiceWanted, scans, chooses, scanFails, scanSilent,
 static char where[8] = "00101", lastChosen[8];
 static uint8_t box[16][3000]; static uint32_t boxes, boxLength[16];
 static const uint8_t basic[16] = {0xa2, 0x89, 0xcc, 0x33, 0xbc, 0xbb, 0x8b, 0x4f, 0xb6, 0xb0, 0x13, 0x3e, 0xc2, 0xaa, 0xe6, 0xdf};
+static const uint8_t extensions[16] = {0x3d, 0x01, 0xdc, 0xc5, 0xfe, 0xf5, 0x4d, 0x05, 0x0d, 0x3a, 0xbe, 0xf7, 0x05, 0x8e, 0x9a, 0xaf};
+/* The 5G extension: asked for only where wanted (versionWanted), the services' list first and the version at once after it. The modem
+ * speaks 2.0 only after it was asked (spoken), and then alone calls its connection 5G. */
+static uint32_t versionWanted, servicesAsked, versionAsked, spoken, servicesLong, servicesSilent, versionRefused, lastId;
+static const uint8_t *service = basic;
 static const uint8_t internet[16] = {0x7e, 0x5e, 0x2a, 0x7e, 0x4e, 0x6f, 0x72, 0x72, 0x73, 0x6b, 0x65, 0x6e, 0x7e, 0x5e, 0x2a, 0x7e};
 static uint32_t g(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static void p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
@@ -24,7 +29,7 @@ static void reply(uint32_t type, uint32_t transaction, uint32_t id, uint32_t sta
 {
     uint8_t b[3000] = {0}, body[2900];
     const uint32_t head = type == 0x80000003 ? 28 : 24;
-    memcpy(body, basic, 16); p32(body + 16, id);
+    memcpy(body, service, 16); p32(body + 16, id);
     if (head == 28) p32(body + 20, status);
     p32(body + head - 4, n);
     if (n) memcpy(body + head, info, n);
@@ -50,7 +55,7 @@ static void status(uint32_t id, uint32_t transaction, uint32_t type)
     if (id == 2) { p32(i, ready); n = text(i, 28, 4, "460001234567890"); n = text(i, n, 12, "8986001234567890123"); }
     if (id == 4) { p32(i, 2); p32(i + 4, ready == 6); p32(i + 8, 3); n = 12; }
     if (id == 9) { p32(i + 4, registered); p32(i + 8, mode9); p32(i + 12, 0x60); p32(i + 16, 1); n = text(i, 48, 20, where); n = text(i, n, 28, "Test Net"); }
-    if (id == 10) { p32(i + 4, attached ? 2 : 4); p32(i + 8, 0x40); n = 28; }
+    if (id == 10) { p32(i + 4, attached ? 2 : 4); p32(i + 8, spoken ? 0x40 : 0x20); n = spoken ? 32 : 28; }
     if (id == 11) { p32(i, 21); n = 20; }
     if (id == 12) { p32(i + 4, active); p32(i + 12, 3); memcpy(i + 16, internet, 16); p32(i + 32, active == 1 ? 0 : 33); n = 36; }
     if (id == 13) {                                                 /* one for something else, one for the Internet */
@@ -113,9 +118,33 @@ static int send(void *c, const uint8_t *b, uint32_t n)
         post(r, 16);
         return 0;
     }
-    assert(g(b) == 3 && opened && g(b + 12) == 1 && !g(b + 16) && !memcmp(b + 20, basic, 16) && g(b + 44) == n - 48);
-    const uint32_t id = g(b + 36), set = g(b + 40);
+    assert(g(b) == 3 && opened && g(b + 12) == 1 && !g(b + 16) && g(b + 44) == n - 48);
+    const uint32_t id = g(b + 36), set = g(b + 40), before = lastId;
     const uint8_t *i = b + 48;
+    lastId = memcmp(b + 20, basic, 16) ? 1000 + id : id;
+    if (!memcmp(b + 20, extensions, 16)) {                          /* the version: wanted, once, a question, 1.0 and 2.0, and right after the services */
+        assert(versionWanted && id == 15 && !set && n == 52 && before == 16 && !versionAsked && i[0] == 0 && i[1] == 1 && i[2] == 0 && i[3] == 2);
+        ++versionAsked;
+        service = extensions;
+        if (versionRefused) reply(0x80000003, t, 15, 2, 0, 0);
+        else { spoken = 1; reply(0x80000003, t, 15, 0, (const uint8_t *)"\x00\x01\x00\x02", 4); }
+        service = basic;
+        return 0;
+    }
+    assert(!memcmp(b + 20, basic, 16));
+    if (id == 16) {                                                 /* the services: wanted, a question, before everything else */
+        assert(versionWanted && !set && n == 48 && !before && !versionAsked);
+        ++servicesAsked;
+        if (servicesSilent) return 0;
+        if (!servicesLong) { uint8_t list[600] = {0}; p32(list, 1); reply(0x80000003, t, 16, 0, list, sizeof(list)); return 0; }
+        for (uint32_t k = 0; k < 3; ++k) {                          /* three pieces of 2000 bytes: more than is kept */
+            uint8_t piece[2020] = {0};
+            p32(piece, 0x80000003); p32(piece + 4, sizeof(piece)); p32(piece + 8, t); p32(piece + 12, 3); p32(piece + 16, k);
+            if (!k) { memcpy(piece + 20, basic, 16); p32(piece + 36, 16); p32(piece + 44, 6000 - 28); }
+            post(piece, sizeof(piece));
+        }
+        return 0;
+    }
     assert(id != 1 && id != 6 && (id != 8 || lookWanted));          /* never the device's or the home network's particulars; the neighbourhood's only when the owner looks */
     if (!set && id == 8) {
         assert(n == 52 && !g(i));                                   /* a full scan */
@@ -187,6 +216,8 @@ static void fresh(unsigned mode, const char *name, const char *works)
     radio = ready = 1; registered = 3; active = 3;
     attached = opened = mute = fragments = connects = sets = linkUp = deny = openFails = unsolicited = boxes = 0;
     lookWanted = choiceWanted = scans = chooses = scanFails = scanSilent = refuse = lastAction = 0;
+    servicesAsked = versionAsked = spoken = lastId = 0;
+    m.extension_wanted = versionWanted;
     mode9 = 1; strcpy(where, "00101");
     mbim_begin(&m);
 }
@@ -196,6 +227,27 @@ int main(void)
 {
     fresh(MBIM_LOOK, "", ""); radio = 0; openFails = 2; run(120000);
     assert(!sets && !connects && m.open && m.registered == 3 && m.ready == 1 && !m.radio_software && m.signal == 21 && m.classes == 0x60 && !linkUp);
+    /* Its name and generation for the menu: the name of the network it is registered with; before the packet service is attached
+     * the best the network offers, afterwards what is in use, which this modem calls LTE as long as the host has not said 2.0. */
+    assert(!strcmp(m.provider_now, "Test Net") && mbim_generation(&m) == 5 && !servicesAsked && !versionAsked && !m.extension);
+    fresh(MBIM_CONNECT, "", "stored.apn"); run(30000);
+    assert(linkUp && m.data_class == 0x20 && mbim_generation(&m) == 4 && !servicesAsked && !versionAsked);
+    registered = 1; status(9, 0, 0x80000007); run(1000);            /* not registered: no name, no generation */
+    assert(!m.provider_now[0] && !mbim_generation(&m));
+    /* With the extension wanted: the services, then the version, then everything as before, and the connection is called 5G. The
+     * same when the services' list is longer than is kept, and when it never comes (ten seconds, not a minute). */
+    versionWanted = 1;
+    for (unsigned way = 0; way < 3; ++way) {
+        servicesLong = way == 1; servicesSilent = way == 2;
+        fresh(MBIM_CONNECT, "", "stored.apn"); run(way == 2 ? 45000 : 30000);
+        assert(servicesAsked == 1 && versionAsked == 1 && m.extension == 0x200 && linkUp && m.data_class == 0x40 && mbim_generation(&m) == 5);
+        assert(!strcmp(m.provider_now, "Test Net"));
+    }
+    servicesLong = servicesSilent = 0;
+    versionRefused = 1;                                             /* a modem that does not know the question: as without */
+    fresh(MBIM_CONNECT, "", "stored.apn"); run(30000);
+    assert(servicesAsked == 1 && versionAsked == 1 && !m.extension && linkUp && mbim_generation(&m) == 4);
+    versionRefused = versionWanted = 0;
     for (fragments = 0; fragments < 2; ++fragments) {
         const uint32_t f = fragments;
         fresh(MBIM_CONNECT, "", "stored.apn"); radio = 0; registered = 1; fragments = f; run(30000);
