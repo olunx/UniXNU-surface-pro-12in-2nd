@@ -372,6 +372,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "2026-12-27: files this area shares were changed for other areas (the camera service's own thread, see input; the look's schedule, see power; the key status look, see input); nothing of the disks or the installer was touched, and the internal disk stays shut (tests/inner-shut.py).",
   "package/yoga-usb/SurfaceCameraService.cpp: 2026-12-27, the camera's service for macOS is no longer published from the system disk's start but with the other drivers (see diagnostics, boot 31). Nothing else specific to this area.",
   "package/yoga-usb/SurfaceModem.cpp: 2026-12-27, changed with the 5G name and generation for the menu, the 5G extension version under test in key 3 (5gx:1), or the READMEs' list of changes to Apple's programs (see cellular and packaging). Nothing else specific to this area.",
   "package/yoga-usb/surface_llcc.c: 2026-12-27, snprintf declared in the file after the owner's build stopped there (see diagnostics). Nothing else specific to this area.",
