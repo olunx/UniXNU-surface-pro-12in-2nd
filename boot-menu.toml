@@ -55,10 +55,14 @@ windows = "8  Windows, this once"
 # firmware's retention state instead of WFI (SurfaceIdle.cpp; first all but the boot core, a minute later the boot core too), so one
 # start shows the machine as it was, with the Wi-Fi thread at rest, and with each of the two modes: six readings, seven minutes.
 # idle:1 or idle:2 in surface-on is the same from the start, in no entry until this look has run.
+# 2026-12-27: the look this entry was (perf:4, six readings in four and a half minutes) ran to its end on the device (boot 36): the Wi-Fi
+# thread's rest and the retention state of idle cores, also of the first one, without a refusal or a fault. So the entry is now a day with
+# them: the everyday entry with those two for the whole session, sleep and wake included, and with sound, which the everyday entry lost when
+# all the memory became its default (the sound driver stopped at a guard that is exact now, behind the switch snd).
 [[variant]]
-id = "look"
-title = "2  Under test: how the cores idle; the Wi-Fi thread at rest, then idle cores in the firmware's retention state (four and a half minutes, until the tone)"
-add = ["surface-on=wifi:4,5g:3,audio:9,perf:4", "diag=1"]
+id = "day"
+title = "2  Under test, for a whole session: sound with all the memory; idle cores in the firmware's retention state; the Wi-Fi thread at rest"
+add = ["surface-on=wifi:4,5g:3,audio:9,snd,idle:2,rest"]
 remove = ["surface-on"]
 
 # 2026-12-27, not run on the machine: the cameras as cameras of macOS (SurfaceCameraService.cpp publishes its service only with

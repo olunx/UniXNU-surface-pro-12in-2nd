@@ -93,8 +93,11 @@ extern "C" unsigned surface_idle_row(unsigned index, char *row, unsigned size)
     return 0;
 }
 
+extern "C" void surface_wifi_rest_set(unsigned on);        // SurfaceWifiStack.cpp
 void surfaceIdleInstall()
 {
+    // The Wi-Fi thread's longer rest by itself (switch rest): until 2026-12-27 only the look switched it on, for its last minutes.
+    if (surfaceSwitch("rest") == 1u) surface_wifi_rest_set(1);
     const unsigned wanted = surfaceSwitch("idle");
     // The idle look (perf:4) switches the modes on itself, so the hook is there for it with the mode at 0.
     if (!wanted && surfaceSwitch("perf") != 4u) return;
