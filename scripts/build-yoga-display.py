@@ -44,6 +44,15 @@ def once(source, old, new):
         raise SystemExit('Unexpected Yoga display source: ' + old)
     return source.replace(old, new)
 
+# Two revisions of the display component are built from here. The older one (2bb3503) takes a swap whose two rectangles are the
+# whole panel and nothing else, and this port's scaling was written into it. The framework's present one (c24022f) reads the source
+# and destination rectangles itself and has a scaled copy of its own (native_legacy_blit_scaled) and, for display hardware it
+# drives, several layers. This port keeps its own reducing copy there too (SurfaceScale.h: the sharp sizes are drawn at twice the
+# points and reduced, which the component's copy is not written for) and the size macOS is told; what differs between the two
+# revisions is where those changes go in, marked `gop_new` below. Branch native-metal, 2026-12-27; the newer revision has not been
+# built or run with these changes.
+gop_new = 'native_legacy_blit_scaled(' in gop.read_text()
+print(f'Display component: {"c24022f-style (rectangles read by the component)" if gop_new else "2bb3503-style"}', flush=True)
 body = once(gop.read_text(), 'IOService *display=OSDynamicCast(IOService,object);', """
         bool fallback=false;
         if(!object && (loaded==kOSReturnSuccess || loaded==kOSKextReturnStartStopError)) {
@@ -94,7 +103,17 @@ static bool convertXr10Rows(volatile void *dst,uint64_t dstLength,uint64_t dstSt
     }
     return true;
 }""")
-body = once(body,
+if gop_new:
+    # The component checks the source rectangle against the surface itself; only the row length is this port's (XR10).
+    body = once(body,
+                '                       native_legacy_surface_bounds_bpp(srcRect[0]+srcRect[2],srcRect[1]+srcRect[3],bpp,\n'
+                '                           native_legacy_surface_stride(surface),\n'
+                '                           native_legacy_surface_allocation(surface),memory->getLength())) {',
+                '                       native_legacy_surface_bounds_bpp(srcRect[0]+srcRect[2],srcRect[1]+srcRect[3],bpp,\n'
+                '                           nativeEffectiveStride(format,planes,surfW,native_legacy_surface_stride(surface)),\n'
+                '                           native_legacy_surface_allocation(surface),memory->getLength())) {')
+else:
+  body = once(body,
             '                    const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);\n'
             '                    if(native_legacy_surface_width(surface)>=width && native_legacy_surface_height(surface)>=height &&\n'
             '                       nativeScanoutFormat(format,planes) &&\n'
@@ -169,7 +188,28 @@ body = once(body, 'class NativeLegacyDisplay;\nstatic NativeLegacyDisplay *gDire
             """static bool surfaceScaling() {static int on=-1;if(on<0){unsigned v=1;PE_parse_boot_argn("surface-fb-scale",&v,sizeof(v));on=v!=0;}return on;}
 class NativeLegacyDisplay;
 static NativeLegacyDisplay *gDirectDisplay=nullptr;""")
-body = once(body, """                reason=3;bool rectangles=true;
+if gop_new:
+    # c24022f: the component has read the two rectangles (srcRect, dstRect) and asks that the destination lies on the panel and the
+    # request's dimensions are the panel's. Here the picture is found as in the older revision (either order of the two, the
+    # destination in the size macOS was told), a scaled one is taken only without the display hardware's own scan-out, and the
+    # dimensions may be those of the size macOS chose. From there on srcRect is the picture's part of the surface, which the
+    # component's own checks below then hold against the surface.
+    body = once(body, """                if(width && height &&
+                   native_legacy_rect_in_bounds(srcRect,16384,16384) &&
+                   native_legacy_rect_in_bounds(dstRect,width,height) &&
+                   options && word(kRequestDims)==width && word(kRequestDims+4)==height) {
+                    reason=4;
+""", """                surfaceScale::Fit fit={};
+                const bool rectangles=surfaceScale::picture(srcRect,dstRect,width,height,native_legacy_surface_width(surface),native_legacy_surface_height(surface),&fit) &&
+                    (fit.whole(width,height) || (surfaceScaling() && !directOn));
+                if(width && height && rectangles && options &&
+                   ((word(kRequestDims)==width && word(kRequestDims+4)==height) ||
+                    (word(kRequestDims)==fit.width && word(kRequestDims+4)==fit.height) ||
+                    (word(kRequestDims)==fit.toWidth && word(kRequestDims+4)==fit.toHeight))) {
+                    reason=4;srcRect[0]=0;srcRect[1]=0;srcRect[2]=fit.width;srcRect[3]=fit.height;   // from here on: what must lie in the surface
+""")
+else:
+  body = once(body, """                reason=3;bool rectangles=true;
                 const unsigned rectOffsets[]={kRequestRect0,kRequestRect1};
                 for(unsigned offset: rectOffsets) {
                     uint32_t rect[4]={};memcpy(rect,bytes+offset,sizeof(rect));
@@ -181,7 +221,8 @@ body = once(body, """                reason=3;bool rectangles=true;
                 bool rectangles=surfaceScale::picture(firstRect,secondRect,width,height,native_legacy_surface_width(surface),native_legacy_surface_height(surface),&fit) &&
                     (fit.whole(width,height) || (surfaceScaling() && !directOn));
 """)
-body = once(body, 'if(width && height && rectangles && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {\n                    reason=4;',
+if not gop_new:
+  body = once(body, 'if(width && height && rectangles && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {\n                    reason=4;',
             """if(width && height && rectangles && options &&
                    ((word(kRequestDims)==width && word(kRequestDims+4)==height) ||
                     (word(kRequestDims)==fit.width && word(kRequestDims+4)==fit.height) ||
@@ -201,7 +242,31 @@ body = once(body, """        if(!accepted && reason==2 && !surface && enabled==1
         }
         if(!accepted && reason==2 && !surface && enabled==1) {
             // No surface in any slot""")
-body = once(body, """        if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
+if gop_new:
+    # c24022f: the copy has srcRect and dstRect too. They become the picture's part of the surface and its place on the real panel
+    # (the request names the place in the size macOS was told), so the component's checks and its "whole panel" test (nativeFull)
+    # speak of the real panel; a swap whose rectangles make no picture is treated as the whole panel and fails those checks if the
+    # surface is smaller, as before.
+    body = once(body, """        if(!memory || !memory->metaCast("IOMemoryDescriptor") ||
+           !nativeScanoutFormat(format,planes) ||
+           !native_legacy_rect_in_bounds(srcRect,surfW,surfH) ||
+""", """        surfaceScale::Fit fit={};
+        if(!surfaceScale::picture(srcRect,dstRect,width,height,surfW,surfH,&fit))fit={width,height,0,0,width,height};
+        const uint32_t pictureWidth=fit.width,pictureHeight=fit.height;
+        const bool scaled=!fit.whole(width,height);
+        srcRect[0]=0;srcRect[1]=0;srcRect[2]=pictureWidth;srcRect[3]=pictureHeight;
+        dstRect[0]=fit.x;dstRect[1]=fit.y;dstRect[2]=fit.toWidth;dstRect[3]=fit.toHeight;
+        if(!memory || !memory->metaCast("IOMemoryDescriptor") ||
+           !nativeScanoutFormat(format,planes) ||
+           !native_legacy_rect_in_bounds(srcRect,surfW,surfH) ||
+""")
+    # The whole-panel test must agree with this port's: a picture that is not the whole panel goes to the reducing copy below.
+    body = once(body, """        const bool nativeFull=native_legacy_is_full_rect(srcRect,width,height) &&
+            native_legacy_is_full_rect(dstRect,width,height) && surfW>=width && surfH>=height;""",
+                """        const bool nativeFull=!scaled && native_legacy_is_full_rect(srcRect,width,height) &&
+            native_legacy_is_full_rect(dstRect,width,height) && surfW>=width && surfH>=height;""")
+else:
+  body = once(body, """        if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
            native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
 """, """        surfaceScale::Fit fit={};
         {
@@ -214,9 +279,16 @@ body = once(body, """        if(!memory || !memory->metaCast("IOMemoryDescriptor
         if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(pictureWidth,pictureHeight,sourceStride,allocation,memory->getLength()) ||
            native_legacy_surface_width(surface)<pictureWidth || native_legacy_surface_height(surface)<pictureHeight ||
 """)
-body = once(body, 'if(!gpuBypass && native_legacy_gpu_offer(', 'if(!scaled && !gpuBypass && native_legacy_gpu_offer(')
-body = once(body, """        if(xr10) {
-            if(!native_legacy_prepare_scanout())""", """        if(scaled) {
+if gop_new:
+    body = once(body, 'if(nativeFull && !gpuBypass && native_legacy_gpu_offer(', 'if(nativeFull && !scaled && !gpuBypass && native_legacy_gpu_offer(')
+else:
+    body = once(body, 'if(!gpuBypass && native_legacy_gpu_offer(', 'if(!scaled && !gpuBypass && native_legacy_gpu_offer(')
+# The reducing copy. In c24022f it goes in before the component's own scaled copy (which a picture that is not the whole panel
+# would reach next, and never does: this block returns), in the older revision before the XR10 copy.
+scaled_before = """        if(!nativeFull) {
+            if(!native_legacy_prepare_scanout())""" if gop_new else """        if(xr10) {
+            if(!native_legacy_prepare_scanout())"""
+body = once(body, scaled_before, """        if(scaled) {
             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
             static surfaceScale::Lines *lines;
             if(!lines && (lines=static_cast<surfaceScale::Lines *>(IOMalloc(sizeof(surfaceScale::Lines)))))bzero(lines,sizeof(*lines));
@@ -249,8 +321,7 @@ body = once(body, """        if(xr10) {
             finishTransfer(request,false,mach_absolute_time());
             return;
         }
-        if(xr10) {
-            if(!native_legacy_prepare_scanout())""")
+""" + scaled_before)
 body = once(body, 'putNumber(source,"MaxSrcRectWidth",8192)', 'putNumber(source,"MaxSrcRectWidth",surfaceScaling()?2*width:width)')
 body = once(body, 'putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumber(scaling,"RGBLayer_MaxScale",4)',
             'putNumber(scaling,"RGBLayer_MinScaleFraction",surfaceScaling()?2:1) || !putNumber(scaling,"RGBLayer_MaxScale",surfaceScaling()?4:1)')
@@ -274,19 +345,22 @@ body = once(body, '        if(loop->addEventSource(timer)!=kIOReturnSuccess){tim
             if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)OSSafeReleaseNULL(fenceTimer);
         }
         nanoseconds_to_absolutetime(1000000000ull/hz,&vsyncInterval);''')
-body = once(body, '''        if(snapshotPin.deferFallbackKickIfActive())return;
+# c24022f has one line more between the two (a wait for a display that is waking), kept where it is.
+fence_at = '''        if(snapshotPin.deferFallbackKickIfActive())return;
+        if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
         directToBoot();
         noteScanTaken(request,&scanBlank);
-        stat(7);''', '''        if(!directOn && !gpuBypass && fenceTimer && surface_display_waits() && !gpuWrote(request)) {
+        stat(7);''' if gop_new else '''        if(snapshotPin.deferFallbackKickIfActive())return;
+        directToBoot();
+        noteScanTaken(request,&scanBlank);
+        stat(7);'''
+body = once(body, fence_at, '''        if(!directOn && !gpuBypass && fenceTimer && surface_display_waits() && !gpuWrote(request)) {
             uint64_t waited=0;
             if(fenceSince)absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&waited);
             if(waited<400000000ull) {transferred=true;return;}     // fenceFired comes back for it
             fenceTimer->cancelTimeout();fenceFor=nullptr;surface_display_gave_up();
         }
-        if(snapshotPin.deferFallbackKickIfActive())return;
-        directToBoot();
-        noteScanTaken(request,&scanBlank);
-        stat(7);''')
+''' + fence_at)
 # A swap with no picture in it is shown as black. One that comes between two frames is not: it would be a black flash.
 body = once(body, '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {',
             '            if(surface_display_blank() && !native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {')
@@ -296,11 +370,14 @@ body = once(body, '            if(!native_legacy_fill_pixels(reinterpret_cast<vo
 # machine does not use.
 body = once(body, 'static bool surfaceScaling() {',
             'static uint32_t gSurfacePanel[2],gSurfaceTold[2];static bool gSurfaceLooks;\nstatic bool surfaceScaling() {')
+# c24022f has one use more of each: its path for several layers (display hardware it drives; not taken on this board, where no such
+# backend registers) reads the dimensions for its own check and for its own blank screen.
 panel_sites = body.count('getDisplayDimensions(&width,&height);')
-if panel_sites != 8 or body.count('getDisplayDimensions(&bw,&bh);') != 1:
-    raise SystemExit(f'display: {panel_sites} uses of the display dimensions, 8 expected')
+blank_sites = body.count('getDisplayDimensions(&bw,&bh);')
+if (panel_sites, blank_sites) != ((9, 2) if gop_new else (8, 1)):
+    raise SystemExit(f'display: {panel_sites} and {blank_sites} uses of the display dimensions, {"9 and 2" if gop_new else "8 and 1"} expected')
 body = body.replace('getDisplayDimensions(&width,&height);', 'panelDimensions(&width,&height);')
-body = once(body, 'getDisplayDimensions(&bw,&bh);', 'panelDimensions(&bw,&bh);')
+body = body.replace('getDisplayDimensions(&bw,&bh);', 'panelDimensions(&bw,&bh);')
 # These three stay with what macOS was told: the dimensions of a blank swap, the check after they are installed, and the mode it sets.
 body = once(body, 'panelDimensions(&width,&height);\n            bool options=true;for(unsigned offset=kRequestOptions;',
             'getDisplayDimensions(&width,&height);\n            bool options=true;for(unsigned offset=kRequestOptions;')
@@ -331,10 +408,11 @@ body = once(body, '    IOReturn getDotPitch(uint32_t *pitch) override {',
             '    // The real panel, which the copy writes to; getDisplayDimensions is what macOS was told.\n'
             '    void panelDimensions(uint32_t *w,uint32_t *h) {if(gSurfaceLooks){*w=gSurfacePanel[0];*h=gSurfacePanel[1];}else getDisplayDimensions(w,h);}\n'
             '    IOReturn getDotPitch(uint32_t *pitch) override {')
-if body.count('surfaceScale::picture(firstRect,secondRect,width,height,') != 2:
+picture_call = 'surfaceScale::picture(srcRect,dstRect,width,height,' if gop_new else 'surfaceScale::picture(firstRect,secondRect,width,height,'
+if body.count(picture_call) != 2:
     raise SystemExit('display: the two places that read a swap\'s rectangles were not found')
-body = body.replace('surfaceScale::picture(firstRect,secondRect,width,height,',
-                    'surfaceScale::pictureOn(firstRect,secondRect,width,height,gSurfaceLooks?gSurfaceTold[0]:0,gSurfaceLooks?gSurfaceTold[1]:0,')
+body = body.replace(picture_call,
+                    picture_call.replace('picture(', 'pictureOn(') + 'gSurfaceLooks?gSurfaceTold[0]:0,gSurfaceLooks?gSurfaceTold[1]:0,')
 body = once(body, """                    (word(kRequestDims)==fit.toWidth && word(kRequestDims+4)==fit.toHeight))) {""",
             """                    (word(kRequestDims)==fit.toWidth && word(kRequestDims+4)==fit.toHeight) ||
                     (gSurfaceLooks && word(kRequestDims)==gSurfaceTold[0] && word(kRequestDims+4)==gSurfaceTold[1]))) {""")

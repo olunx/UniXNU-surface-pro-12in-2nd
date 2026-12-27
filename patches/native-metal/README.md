@@ -35,17 +35,28 @@ patches here:
 | Choice at a start | `metal:1` in `surface-on`: the kernel publishes `NMAdrenoMetal` / `NMAdrenoMetalDevice` (`YogaAdrenoRuntime.cpp`) | compile-checked at the changed lines |
 | Menu | entry `metal`, key 5 (Windows is key 6 on this branch) | `tests/boot-args.py`, `tests/native-metal.py` |
 | Scanout rule | accepts 2196 x 1464 (the rule is not on the plugin's live path) | `cargo test -p metal-plan` |
+| Display driver at the framework's revision (GopFramebuffer `c24022f`, reference `70a7880`) | `scripts/build-yoga-display.py` serves both revisions; `SURFACE_GOP=old` builds `2bb3503` as every device run so far | `tests/display-fit.py` on both; the changed source of both passes a syntax check against the kernel headers |
 
 `SURFACE_NATIVE_METAL=0 tools/build-local.sh ...` leaves the plugin out of a build.
 
 ## Not done
 
-- The first build on the owner's Mac: the plugin's Objective-C++ and the shader
-  compiler have never been compiled with these changes (no macOS toolchain and
-  no Mesa tree on the host where they were written).
-- The display component's update to the framework's revision (10 of the 45
-  places the build script changes no longer match).
-- Everything on the device. Known to look at first there: whether the kernel's
-  Gen8 backend serves every tunnel method the plugin calls, the vendor name
-  Apple's OpenGL-on-Metal wants (round 40's Safari finding was fixed in the
-  other plugin only), the tile geometry, LRZ.
+- The first build on the owner's Mac (branch `native-metal`): the plugin's
+  Objective-C++ and the shader compiler have never been compiled with these
+  changes; the display driver's new revision has passed a syntax check with
+  another compiler and no link.
+- Everything on the device. To look at first there: the first accepted swap and
+  a scaled size with the new display driver, sleep and wake (the driver now gives
+  the console up and keeps a panel-off state); then, with menu entry 5, whether
+  the kernel's Gen8 backend serves every tunnel method the plugin calls, the
+  vendor name Apple's OpenGL-on-Metal wants (round 40's Safari finding was fixed
+  in the other plugin only), the tile geometry, LRZ.
+
+## If the first build stops
+
+| Where | What to do |
+| --- | --- |
+| `display-fit.py` reports a change that does not fit | the framework moved the display driver again; `SURFACE_GOP=old` builds as before |
+| the display step, compiler error | send the log; `SURFACE_GOP=old` builds as before |
+| the kernel link names an undefined function of the display driver | the driver's optional hooks need placeholders in this build; send the log |
+| `build-native-metal.py` | send `cache/native-metal/build-bundle.log`; `SURFACE_NATIVE_METAL=0` builds without the plugin (entry 5 then has no desktop) |
