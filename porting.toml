@@ -1220,6 +1220,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "2026-12-27, after e46a174: files this area shares were changed for the look (a corrected comment in SurfacePerf.cpp; the start-up job of tools/build-wifi-log.py holds off idle sleep in the look's entry only); see power. Nothing else of this area was touched.",
   "2026-12-27: tools/build-local.sh runs tools/build-colour-profiles.py and adds its directory to the bundle (see display); the README's menu table says four and a half minutes for the look.",
   "2026-12-27, the owner again: the network's name is wanted in the panel's heading alone (in the style of the CPU and network cards' title bars, which it has: the same helper) and not in the More menu's status line or on the network card; those are as before. The operator menu keeps the names (his first wish: no numbers there). tools/build-cell-menu.py pins that ErhaiStatus commit.",
   "2026-12-27: tools/build-cell-menu.py pins the next ErhaiStatus commit on surface: the owner meant the title to stand in the panel above the round quick-control buttons (mobile data, roaming), not in the More menu; the controls card now begins with the network's name and generation and, at the right, connection and signal, for as long as the kernel has modem values. The name in the More menu and on the network card stays. Not compiled on a Mac here.",
