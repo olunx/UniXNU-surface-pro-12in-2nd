@@ -114,7 +114,7 @@ gmu-sid = 5
 volume = "SURFPRO12"
 size_mib = 200
 loader = "payload"
-title = "1  Every day: 5G, Wi-Fi, sound, sleep (uses your data plan, not when roaming)"
+title = "1  Under test: AirDrop, cameras, Apple account, 5G shown as 5G, GPU cache, sleep record"
 kernel_args = [
   # First Surface boot: no argument that makes the inherited X1E package touch
   # hardware (GPU, GPUCC/CX rail, USB device-mode console) is passed.
@@ -152,7 +152,16 @@ kernel_args = [
   # asked what it is, SurfaceDp.cpp; no picture yet). They are not in this line: what starts without a key, and what the installer puts on
   # the internal disk, is what has run. Build cad920f ran both together and restarted twice; the menu entry "look" has what only looks of both (perf:2, dp:1)
   # and perf:3 is in none (boot-menu.toml tells why).
-  "surface-on=wifi:4,5g:3,audio:9",
+  # 2026-12-27, the owner: the start without a key is the one with everything under test, key 2 is the everyday one (all that has
+  # run on the device, and the way back), key 3 is Windows; the other ways back are gone. So this list has the switches under test
+  # after the three everyday ones, and boot-menu.toml's entry "day" puts the everyday list in its place. What an installer would
+  # put on the internal disk is the entry "day", not this line.
+  #   camera  the cameras as cameras of macOS        5gx  5G called 5G, not LTE        id  this machine's own serial number
+  #   gc      the GPU's share of the chip's system cache (gc:2: the cache controller's side only)
+  #   nap     a record of what is running as the machine goes to sleep and comes back (reads only)
+  # awdl=1 below is AirDrop: the framework's kernel and UniXNU-sheng's files read it by that name.
+  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,gc,nap",
+  "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",
   "native-ufs-diagnostics=1",

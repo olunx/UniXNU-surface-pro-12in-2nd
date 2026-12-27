@@ -266,6 +266,7 @@ python3 UniXNU-surface-pro-12in-2nd/tests/yoga-launch-policy.py UniXNU
 python3 UniXNU-surface-pro-12in-2nd/tests/yoga-worker.py
 python3 UniXNU-surface-pro-12in-2nd/tests/boot-args.py
 python3 UniXNU-surface-pro-12in-2nd/tests/late-classes.py UniXNU
+python3 UniXNU-surface-pro-12in-2nd/tests/airdrop-wiring.py "$SURFACE_WIFI_REFERENCE"
 
 say "Resolve the configuration, fetch components and system image members, assemble the tree"
 (

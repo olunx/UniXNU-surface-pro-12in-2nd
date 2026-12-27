@@ -10,9 +10,10 @@ failed, unknown reason"): with the identity in place the account services are no
 list for that (boot argument vmm-hide, profiles/os/.../macos-vmm-present-proc-filter.patch); this port gives it the account, FairPlay, push and
 messaging services when the switch is on and no list is given, because the entry's command line has no room for the names. Everything else still
 reads a virtual machine.
+Third part (2026-12-27): with the boot argument awdl=1 (AirDrop) the sharing and peer-to-peer services are added to that list.
 
 diff --git a/bsd/kern/hvg_sysctl.c b/bsd/kern/hvg_sysctl.c
-index 9b663f0..5074901 100644
+index 9b663f0..a73bcc9 100644
 --- a/bsd/kern/hvg_sysctl.c
 +++ b/bsd/kern/hvg_sysctl.c
 @@ -135,6 +135,7 @@ sysctl_get_bootsessionuuid(__unused struct sysctl_oid *oidp,
@@ -23,10 +24,11 @@ index 9b663f0..5074901 100644
  volatile uint32_t native_vmm_hide_hits = 0;
  
  static bool
-@@ -185,6 +186,17 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
+@@ -185,6 +186,29 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
  			if (__atomic_compare_exchange_n(&vmm_hide_state, &expected, 1, false,
  			    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
  				bool has_arg = PE_parse_boot_arg_str("vmm-hide", vmm_hide, sizeof(vmm_hide));
++				const bool surface_given = has_arg;
 +				/*
 +				 * Surface: with this machine's own identity in place and no list given, Apple's account, FairPlay, push and
 +				 * messaging services are the list. Signing in with the identity alone ended in "verification failed" on the
@@ -36,6 +38,17 @@ index 9b663f0..5074901 100644
 +				 */
 +				if (!has_arg && surface_identity_asked) {
 +					strlcpy(vmm_hide, "akd,adid,fairplayd,fairplaydeviceidentityd,apsd,identityservicesd,imagent", sizeof(vmm_hide));
++					has_arg = true;
++				}
++				/*
++				 * The same for AirDrop (boot argument awdl=1, which makes the interface and lets the peer-to-peer daemon
++				 * start): the sharing and peer-to-peer services, from the OPPO Pad Mini port's list. Its
++				 * Bluetooth names are left out: Bluetooth works here as it is.
++				 */
++				uint32_t surface_awdl = 0;
++				if (!surface_given && PE_parse_boot_argn("awdl", &surface_awdl, sizeof(surface_awdl)) && surface_awdl == 1) {
++					strlcat(vmm_hide, has_arg ? "," : "", sizeof(vmm_hide));
++					strlcat(vmm_hide, "sharingd,rapportd,wifip2pd", sizeof(vmm_hide));
 +					has_arg = true;
 +				}
  				vmm_hide[sizeof(vmm_hide) - 1] = '\0';

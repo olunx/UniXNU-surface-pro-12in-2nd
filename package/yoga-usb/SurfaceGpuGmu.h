@@ -27,6 +27,7 @@ struct SurfaceGmuArena {
     uint64_t debugPa = 0;
     uint8_t *icacheVa = nullptr;      // 16 MiB - 16 KiB, page-mapped
     uint32_t icacheBytes = 0;
+    uint32_t cacheSlice1 = 0;         // the GPU's slice of the chip's system cache, plus one, when it is in use (SurfaceLlcc.cpp); 0: none
     // mode 3
     uint8_t *gpuTablesVa = nullptr;   // page tables of the GPU context, contiguous
     uint64_t gpuTablesPa = 0;
@@ -91,6 +92,7 @@ struct SurfaceGmuReport {
     // mode 3
     const char *gpuPhase = "not-run";
     uint32_t cb0TablesUsed = 0, smr0Rb = 0, smr1Rb = 0, s2cr0Rb = 0, cb0SctlrRb = 0;
+    uint32_t cacheCntl0 = 0, cacheCntl1 = 0;      // the bus interface's two words naming the system cache's slice, read back
     uint32_t rbbmBefore = 0, int0Before = 0, sqeBaseRb = 0, sqeCntlRb = 0, protectCntlRb = 0, protect0Rb = 0;
     uint32_t cpInitWptr = 0, cpInitRptr = 0, cpInitPolls = 0, rbbmAfterInit = 0, int0AfterInit = 0;
     uint32_t cpGlobalAfterInit = 0, brHwFault = 0, brIntStatus = 0, brSqeStatus = 0, brPipeStatus = 0;
@@ -131,6 +133,7 @@ struct SurfaceGpuGmu {
 
     // dword offsets from the GPU base
     static constexpr uint32_t kGbifCxConfig = 0x03c00u, kGbifQsbSide0 = 0x03c03u;
+    static constexpr uint32_t kGbifScacheCntl0 = 0x03c01u, kGbifScacheCntl1 = 0x03c02u;    // Linux a6xx.xml GBIF_SCACHE_CNTL0/1
     static constexpr uint32_t kItcmStart = 0x1b400u, kDtcmStart = 0x1c400u, kCoreFwVersion = 0x1d3f8u;
     static constexpr uint32_t kIcacheCfg = 0x1f400u, kDcacheCfg = 0x1f401u, kSysBusCfg = 0x1f40fu;
     static constexpr uint32_t kMrcGbifQos = 0x1f50bu;
@@ -211,6 +214,18 @@ struct SurfaceGpuGmu {
     // The register writes of mainline a8xx_gpu.c hw_init for the X2 family, in its order, up to and including
     // the CP interrupt masks: everything before the microcode and ring addresses. Returns the value
     // RB_GC_GMEM_PROTECT must be given again once the core has left secure mode. Device result: boot 13.
+    // a8xx_llc_activate (Linux a8xx_gpu.c, after the GMU's resume and before hw_init): the bus interface is told the system cache's
+    // slice for each of its five kinds of traffic (GBIF_SCACHE_CNTL1, six bits each) and for three more with bit 8 (GBIF_SCACHE_CNTL0).
+    // Only when the cache controller has the slice in use (slice1: its number plus one). The two words are read back for the log.
+    template <typename Wr, typename Rd>
+    static void cacheSliceRegs(Wr &&writeGpu, Rd &&readGpu, uint32_t slice1, uint32_t &cntl0, uint32_t &cntl1) {
+        const uint32_t scid = (slice1 - 1u) & 0x3fu;
+        writeGpu(kGbifScacheCntl1, scid << 24 | scid << 18 | scid << 12 | scid << 6 | scid);
+        writeGpu(kGbifScacheCntl0, scid << 22 | scid << 16 | scid << 10 | 1u << 8);
+        cntl0 = readGpu(kGbifScacheCntl0);
+        cntl1 = readGpu(kGbifScacheCntl1);
+    }
+
     template <typename Wr, typename Rd>
     static uint32_t hwInitRegs(Wr &&writeGpu, Rd &&readGpu) {
         auto wr64 = [&](uint32_t dw, uint64_t v) {
@@ -1091,6 +1106,7 @@ struct SurfaceGpuGmu {
                 auto aperture = [&](uint32_t pipe) { writeGpu(kApertureHost, pipe << 12); };
                 rep.rbbmBefore = readGpu(kRbbmStatus);
                 rep.int0Before = readGpu(kRbbmInt0Status);
+                if (arena.cacheSlice1) cacheSliceRegs(writeGpu, readGpu, arena.cacheSlice1, rep.cacheCntl0, rep.cacheCntl1);
                 const uint32_t gmemProtect = hwInitRegs(writeGpu, readGpu);
                 aperture(kPipeBr);
                 rep.protectCntlRb = readGpu(kCpProtectCntlPipe);

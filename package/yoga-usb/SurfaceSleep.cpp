@@ -95,6 +95,10 @@ extern volatile uint64_t surface_slept_ticks;               // YogaUsbTransport.
 void surface_sleep_probe(void);
 void surface_sleep_report(void);
 void surface_sleep_actions_report(void);                   // SurfaceBusy.cpp
+unsigned surface_usb_disk_ports(uint32_t out[3]);          // YogaUsbTransport.cpp
+unsigned surface_idle_row(unsigned index, char *row, unsigned size);   // SurfaceIdle.cpp
+int surface_temperature(int gpu);                          // YogaAdrenoRuntime.cpp: tenths of a degree, or below zero
+unsigned surface_switch_get(const char *name, unsigned otherwise);     // SurfaceWifiStack.cpp: surface-on / surface-<name>
 void surface_trackpad_woke(void);                          // SurfaceTrackpad.cpp
 void surface_audio_sleep(int sleeping);                    // SurfaceAudio.cpp: 1 the sleep is announced, 0 awake again or called off
 void surface_wifi_sleep(int sleeping);                     // SurfaceWifiStack.cpp
@@ -329,6 +333,21 @@ void tell(int sleeping)
     surface_modem_sleep(sleeping);
     IOLog("Surface sleep: drivers told %s: sound %llu ms, Wi-Fi %llu ms, 5G %llu ms\n", sleeping ? "of the sleep" : "to go on", sound - began, wifi - sound, milliseconds() - wifi);
 }
+// 2026-12-27, switch nap (not run on the machine yet), reading only: what is still running as the machine goes to sleep and as it comes
+// back, for the four watts a sleep on battery costs. Before and after, so that the difference is what happened asleep: every core's
+// rests in the firmware's retention state, the system disk's USB link (in use or suspended), and the chip's and the GPU's temperature.
+// What this port keeps powered through a sleep by its own choice is not asked, it is known: the USB controllers and the disk on them,
+// memory, the GPU's power, and the two radios at rest (the file's head).
+void stays(bool before)
+{
+    if (surface_switch_get("nap", 0u) == 0u) return;
+    uint32_t usb[3] = {};
+    const unsigned disk = surface_usb_disk_ports(usb);
+    IOLog("Surface sleep: record %s: system disk on USB %u (speed code %u, ports %x %x, link states %u %u); chip %d, GPU %d tenths of a degree\n",
+          before ? "before" : "after", disk, usb[0], usb[1], usb[2], usb[1] >> 5 & 0xfu, usb[2] >> 5 & 0xfu, surface_temperature(0), surface_temperature(1));
+    char row[256];
+    for (unsigned index = 0; (index = surface_idle_row(index, row, sizeof(row))) != 0;) IOLog("Surface sleep: record %s: %s\n", before ? "before" : "after", row);
+}
 // What the sleep cost: the battery's reading as it was announced against the first one taken after the wake (the reading in between is
 // as old as the sleep). Counter ticks, which run on through the sleep, say how long that was.
 void charge(bool before)
@@ -361,6 +380,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         gLast = Nothing;
         IOLog("Surface sleep: going to sleep, cover %s, touch pin %s\n", high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
         surface_sleep_actions_report();
+        stays(true);
         charge(true);
         if (gLightMode >= 2) lightOff();                   // dark from now on, not only when the cores stop (round 82)
         tell(1);
@@ -414,6 +434,7 @@ void wakeFully(uint32_t why, unsigned n)
         root->claimSystemWakeEvent(root, kWakeEvent, name(why));
         surface_trackpad_woke();
         IOLog("Surface sleep: back, by the %s; telling macOS a person is here\n", name(why));
+        stays(false);
     }
     root->requestUserActive(root, "surface wake");
 }

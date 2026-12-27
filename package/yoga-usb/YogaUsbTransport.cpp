@@ -1365,3 +1365,15 @@ void yogaSampleReport()
         printf("Yoga sampler: report=%llu complete\n", (unsigned long long)reports);
     yogaSampleProgress(current, 0);
 }
+
+// For the sleep's record (SurfaceSleep.cpp, switch nap): the system disk's speed code and its controller's two ports as they are now
+// (bits 5 to 8 of a port's word are the link's state: 0 in use, 3 suspended). Read only; 0 when the system is on the internal disk.
+extern "C" unsigned surface_usb_disk_ports(uint32_t out[3]);
+extern "C" unsigned surface_usb_disk_ports(uint32_t out[3])
+{
+    if (!storage.step || !storage.controller.stats.init_step) return 0;
+    out[0] = storage.device.speed;
+    out[1] = xhci_portsc(&storage.controller, 1);
+    out[2] = xhci_portsc(&storage.controller, 2);
+    return 1;
+}

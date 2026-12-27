@@ -38,6 +38,8 @@
 
 #include "YogaGpuBringup.h"
 #include "SurfaceGpuGmu.h"
+extern "C" unsigned surface_switch_get(const char *name, unsigned otherwise);     // SurfaceWifiStack.cpp: surface-on / surface-<name>
+extern "C" unsigned surface_llcc_gpu_start(void);                                  // SurfaceLlcc.cpp
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -1719,6 +1721,17 @@ NativeAdrenoAbiDeviceInfo gSurfaceDeviceInfo = {
     0u,
 };
 
+// The chip's system cache for the GPU (switch gc): once the cache controller has the GPU's slice in use, the GPU's bus interface is
+// told its number before every set-up of the core's registers, the first and the one after a restart of the core.
+static unsigned gSurfaceCacheSlice1;
+template <typename Wr, typename Rd>
+static void surfaceCacheSlice(Wr &&wr, Rd &&rd) {
+    if (!gSurfaceCacheSlice1) return;
+    uint32_t cntl0 = 0, cntl1 = 0;
+    SurfaceGpuGmu::cacheSliceRegs(wr, rd, gSurfaceCacheSlice1, cntl0, cntl1);
+    IOLog("Surface GPU live: system cache slice %u named to the bus interface; read back %x %x\n", gSurfaceCacheSlice1 - 1u, cntl0, cntl1);
+}
+
 void surfaceStage(uint32_t n, const char *name) {
     gSurfaceStage = n;
     IOLog("Surface GPU live: stage %u %s\n", n, name);
@@ -1815,6 +1828,7 @@ IOReturn surfaceGpuRestart(void *, NativeAdrenoRing *ring, uint32_t completed) {
 
     auto wr = [](uint32_t dw, uint32_t v) { gpuWr(dw, v); };
     auto rd = [](uint32_t dw) { return gpuRd(dw); };
+    surfaceCacheSlice(wr, rd);
     gSurfaceGmemProtect = SurfaceGpuGmu::hwInitRegs(wr, rd);
     gpuWr(kA8xxRbbmIntClear, 0xffffffffu);
     gpuWr(kA8xxRbbmInt0Mask, 0u);
@@ -2066,6 +2080,11 @@ bool surfaceLiveBringup() {
     arena.debugPa = gSurfaceGmuDebug.pa;
     arena.icacheVa = gIcache.va;
     arena.icacheBytes = gIcache.bytes;
+    // 2026-12-27, switch gc (not run on the machine yet): the GPU's two slices of the chip's system cache, as Linux gives them
+    // (SurfaceLlcc.cpp), before the GPU starts; gc:2 stops after the cache controller's side and tells the GPU nothing.
+    const unsigned cacheAsked = surface_switch_get("gc", 0u);
+    const unsigned cacheSlice1 = cacheAsked ? surface_llcc_gpu_start() : 0u;
+    gSurfaceCacheSlice1 = cacheAsked == 1u ? cacheSlice1 : 0u;
     uint32_t gmuLen = 0, sqeLen = 0, aqeLen = 0;
     const uint8_t *gmuFw = surface_gen80100_fw(0u, &gmuLen);
     const uint8_t *sqeFw = surface_gen80100_fw(1u, &sqeLen);
@@ -2188,6 +2207,7 @@ bool surfaceLiveBringup() {
     surfaceStage(5u, "hw init");
     auto wr = [](uint32_t dw, uint32_t v) { gpuWr(dw, v); };
     auto rd = [](uint32_t dw) { return gpuRd(dw); };
+    surfaceCacheSlice(wr, rd);
     gSurfaceGmemProtect = SurfaceGpuGmu::hwInitRegs(wr, rd);
     gpuWr(kA8xxRbbmIntClear, 0xffffffffu);
     gpuWr(kA8xxRbbmInt0Mask, 0u);

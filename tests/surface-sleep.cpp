@@ -53,6 +53,12 @@ static std::string told;                                    // the drivers' call
 static uint32_t readings, reading[4];
 extern "C" { void surface_audio_sleep(int s) { told += s ? 'A' : 'a'; } void surface_wifi_sleep(int s) { told += s ? 'W' : 'w'; } void surface_modem_sleep(int s) { told += s ? 'M' : 'm'; }
 uint32_t surface_battery_reading(uint32_t out[4]) { if (out) memcpy(out, reading, sizeof reading); return readings; } }
+// The sleep's record (switch nap): on in this test, with one core that has idled; the disk's ports and temperatures are made up.
+static unsigned recordRows;
+extern "C" { unsigned surface_switch_get(const char *name, unsigned otherwise) { return strcmp(name, "nap") == 0 ? 1u : otherwise; }
+unsigned surface_usb_disk_ports(uint32_t out[3]) { out[0] = 5; out[1] = 0x1203; out[2] = 0x2a0; return 1; }
+unsigned surface_idle_row(unsigned index, char *row, unsigned size) { if (index) return 0; snprintf(row, size, "core 0: made up"); ++recordRows; return 1; }
+int surface_temperature(int gpu) { return gpu ? 412 : 455; } }
 extern "C" { void surface_trackpad_woke(void) { ++padWoke; } void surface_sleep_actions_report(void) {} int cpu_number(void) { return 0; } volatile uint32_t armcpu_quiesce_calls, armcpu_halt_calls; boolean_t ml_is_quiescing(void) { return armcpu_halt_calls != 0; } }
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
 static uint32_t coverWords;                                 // reports of the cover's keys and pad heard

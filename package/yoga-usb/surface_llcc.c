@@ -4,8 +4,8 @@
 // rests in the system cache. Before anything is written, this reads what the firmware left: the controller's generation, whether the
 // two slices have their share set as Linux would set it, and whether they are in use. Where the registers are and what Linux sets is
 // SurfaceLlccTables.h, generated from Linux (drivers/soc/qcom/llcc-qcom.c), whose licence this file follows. The region read is the
-// one this machine's own ACPI tables give the controller (SurfaceLlcc.cpp); the region a request would be written to is in Linux's
-// description of the 18-core chip alone and is not touched.
+// one this machine's own ACPI tables give the controller (SurfaceLlcc.cpp); the region a request is written to is in Linux's
+// description of the chip family alone, and only surface_llcc_start below (switch gc, 2026-12-27) touches it.
 #include "surface_llcc.h"
 #include "SurfaceLlccTables.h"
 
@@ -84,4 +84,142 @@ surface_llcc_row(const struct surface_llcc_seen *seen, unsigned index, char *row
         share ? "the same" : "not the same", seen->slice[i].write_en, seen->slice[i].write_cacheable, seen->slice[i].stale,
         bits ? "as Linux" : "not as Linux");
     return index < 2 ? index + 1 : 0;
+}
+
+/*
+ * The two slices' share, then the request for each: Linux's order (every slice is programmed when its driver starts; the GPU's driver
+ * asks for its data slice and then for the page-table one when the GPU is powered). Every word of a share is read back through the
+ * region that and-s all instances before anything is asked for: a word that did not arrive everywhere stops it there, with the
+ * slices still out of use, which is how the firmware left them.
+ */
+static int
+stop(struct surface_llcc_done *done, int step, uint32_t slice, uint32_t at, uint32_t wanted, uint32_t got)
+{
+    done->step = step;
+    done->slice = slice;
+    done->at = at;
+    done->wanted = wanted;
+    done->got = got;
+    return step;
+}
+
+int
+surface_llcc_start(const struct surface_llcc_io *io, struct surface_llcc_done *done)
+{
+    uint32_t value = 0;
+    *done = (struct surface_llcc_done){ 0 };
+    if (io->read_all(io->context, SURFACE_LLCC_HW_INFO, &value) != 0) {
+        return stop(done, 2, 0, SURFACE_LLCC_HW_INFO, 0, 0);
+    }
+    if (value < SURFACE_LLCC_VERSION_6 || value == 0xffffffffu) {
+        return stop(done, 1, 0, SURFACE_LLCC_HW_INFO, SURFACE_LLCC_VERSION_6, value);
+    }
+    /* The region writes go to is in Linux's description alone: before the first write it must answer, and with the same generation
+     * (every instance's, or-ed, is the same word when the region is what Linux says it is). */
+    const uint32_t generation = value;
+    if (io->read_any(io->context, SURFACE_LLCC_HW_INFO, &value) != 0) {
+        return stop(done, 2, 0, SURFACE_LLCC_HW_INFO, generation, 0);
+    }
+    if (value != generation) {
+        return stop(done, 1, 0, SURFACE_LLCC_HW_INFO, generation, value);
+    }
+    if (io->read_all(io->context, SURFACE_LLCC_STATUS0, &value) != 0) {
+        return stop(done, 2, 0, SURFACE_LLCC_STATUS0, 0, 0);
+    }
+    done->banks = SURFACE_LLCC_BANKS(value);
+    if (done->banks == 0) {
+        return stop(done, 1, 0, SURFACE_LLCC_STATUS0, 1, value);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        const struct surface_llcc_slice *s = &surface_llcc_gpu[i];
+        const uint32_t n = s->slice, bit = 1u << n;
+        const uint32_t word[4][2] = {
+            { SURFACE_LLCC_ATTR0(n), s->attr0 }, { SURFACE_LLCC_ATTR1(n), s->attr1 }, { SURFACE_LLCC_ATTR2(n), s->attr2 },
+            { SURFACE_LLCC_ATTR3(n), SURFACE_LLCC_ATTR3_OF(s->max_kib, done->banks) },
+        };
+        for (unsigned k = 0; k < 4; ++k) {
+            if (io->write(io->context, word[k][0], word[k][1]) != 0) {
+                return stop(done, 2, n, word[k][0], word[k][1], 0);
+            }
+            done->writes++;
+        }
+        for (unsigned k = 0; k < SURFACE_LLCC_BIT_REGISTERS; ++k) {
+            const uint32_t at = surface_llcc_bit_register[k], wanted = s->bits >> k & 1u ? bit : 0u;
+            if (io->read_any(io->context, at, &value) != 0) {
+                return stop(done, 2, n, at, wanted, 0);
+            }
+            if ((value & bit) != wanted) {                  /* regmap_update_bits: written only when it changes */
+                if (io->write(io->context, at, (value & ~bit) | wanted) != 0) {
+                    return stop(done, 2, n, at, wanted, value);
+                }
+                done->writes++;
+            }
+        }
+        for (unsigned k = 0; k < 4; ++k) {
+            if (io->read_all(io->context, word[k][0], &value) != 0) {
+                return stop(done, 2, n, word[k][0], word[k][1], 0);
+            }
+            if (value != word[k][1]) {
+                return stop(done, 3, n, word[k][0], word[k][1], value);
+            }
+        }
+        for (unsigned k = 0; k < SURFACE_LLCC_BIT_REGISTERS; ++k) {
+            const uint32_t at = surface_llcc_bit_register[k], wanted = s->bits >> k & 1u ? bit : 0u;
+            if (io->read_all(io->context, at, &value) != 0) {
+                return stop(done, 2, n, at, wanted, 0);
+            }
+            if (wanted && !(value & bit)) {                 /* and-ed: a set bit must be set in every instance */
+                return stop(done, 3, n, at, wanted, value & bit);
+            }
+        }
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint32_t n = surface_llcc_gpu[i].slice;
+        if (io->read_all(io->context, SURFACE_LLCC_ACT_STATUS(n), &value) != 0) {
+            return stop(done, 2, n, SURFACE_LLCC_ACT_STATUS(n), 0, 0);
+        }
+        if ((value & SURFACE_LLCC_ACTIVE) && !(value & SURFACE_LLCC_INACTIVE)) {
+            done->asked++;                                  /* in use already */
+            continue;
+        }
+        if (io->write(io->context, SURFACE_LLCC_ACT_CTRL(n), SURFACE_LLCC_ASK | SURFACE_LLCC_ASK_TRIGGER) != 0 ||
+            io->write(io->context, SURFACE_LLCC_ACT_CTRL(n), SURFACE_LLCC_ASK) != 0) {
+            return stop(done, 2, n, SURFACE_LLCC_ACT_CTRL(n), SURFACE_LLCC_ASK, 0);
+        }
+        done->writes += 2;
+        /* Linux gives each wait 100 microseconds without a pause; here ten times that, in steps, for a slower answer to show. */
+        int complete = 0, in_use = 0;
+        for (unsigned t = 0; t < 10u * SURFACE_LLCC_WAIT_US / 10u && !complete; ++t) {
+            if (io->read_all(io->context, SURFACE_LLCC_ACT_STATUS(n), &value) != 0) {
+                return stop(done, 2, n, SURFACE_LLCC_ACT_STATUS(n), SURFACE_LLCC_ACT_COMPLETE, 0);
+            }
+            done->polls++;
+            complete = (value & SURFACE_LLCC_ACT_COMPLETE) != 0;
+            if (!complete) {
+                io->wait(io->context, 10);
+            }
+        }
+        if (!complete) {
+            return stop(done, 4, n, SURFACE_LLCC_ACT_STATUS(n), SURFACE_LLCC_ACT_COMPLETE, value);
+        }
+        for (unsigned t = 0; t < 10u * SURFACE_LLCC_WAIT_US / 10u && !in_use; ++t) {
+            if (io->read_any(io->context, SURFACE_LLCC_ACT_STATUS(n), &value) != 0) {
+                return stop(done, 2, n, SURFACE_LLCC_ACT_STATUS(n), 0, 0);
+            }
+            done->polls++;
+            in_use = !(value & SURFACE_LLCC_INACTIVE);
+            if (!in_use) {
+                io->wait(io->context, 10);
+            }
+        }
+        if (!in_use) {
+            return stop(done, 5, n, SURFACE_LLCC_ACT_STATUS(n), 0, value);
+        }
+        if (io->write(io->context, SURFACE_LLCC_ACT_CLEAR(n), SURFACE_LLCC_ASK_CLEAR) != 0) {
+            return stop(done, 2, n, SURFACE_LLCC_ACT_CLEAR(n), SURFACE_LLCC_ASK_CLEAR, 0);
+        }
+        done->writes++;
+        done->asked++;
+    }
+    return 0;
 }
