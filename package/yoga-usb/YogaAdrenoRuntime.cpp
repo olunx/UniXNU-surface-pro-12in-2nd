@@ -35,6 +35,7 @@
 #include "NativeAdrenoSubmit.h"
 #include "NativeAdrenoTimer.h"
 #include "NativeAdrenoUserClient.h"
+#include "SurfaceSwitch.h"
 
 #include "YogaGpuBringup.h"
 #include "SurfaceGpuGmu.h"
@@ -1142,9 +1143,15 @@ void publishMetalAccelerator() {
         gMetalStatus = kIOReturnError;
         return;
     }
-    accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal");
+    // Which Metal plugin user space loads. The everyday one is AdrenoMetal over Turnip (NativeAdrenoMetal.bundle). With
+    // metal:1 in surface-on (or surface-metal=1) it is the native one, NativeMetal built for the X2-45
+    // (NMAdrenoMetal.bundle, tools/build-native-metal.py): the same kernel service and tunnel, another bundle of the
+    // same payload, chosen for one start by a menu entry. Not on the device yet.
+    const bool nativeMetal = surfaceSwitch("metal") == 1u;
+    accelerator->setProperty("MetalPluginName", nativeMetal ? "NMAdrenoMetal" : "NativeAdrenoMetal");
     accelerator->setProperty("NativeSandboxGrantProcess", "*");
-    accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+    accelerator->setProperty("MetalPluginClassName", nativeMetal ? "NMAdrenoMetalDevice" : "NativeAdrenoMetalDevice");
+    IOLog("Surface GPU live: Metal plugin %s\n", nativeMetal ? "NMAdrenoMetal (native)" : "NativeAdrenoMetal (Turnip)");
     accelerator->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
     gMetalStage = 4u;
     IOService *attachParent = native_adreno_published_service();

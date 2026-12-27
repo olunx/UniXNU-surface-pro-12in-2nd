@@ -9,7 +9,7 @@ patches here:
 | What | Where |
 | --- | --- |
 | Source | `olunx/NativeMetal`, branch `surface-x2-45` |
-| Revision | `1ce8d5dc830aee1b3566664a0b3471b08d5a9928` |
+| Revision | `69c5f7d413fb069bece12c46f6a330aabce69019` |
 | Base | `deanu/NativeMetal-A830` `9cf9cce` (the Gen8 work of `UniXNU/NativeMetal` pull request 97) |
 | Kernel side | the framework's `Adreno740` service with this repository's Gen8 backend (`patches/adreno740`); the userland is built **without** its `a830-direct` switch, so it speaks the same tunnel (open type 0x4147) AdrenoMetal uses today |
 
@@ -26,13 +26,26 @@ patches here:
 | Shader compiler | takes the chip, compiled with the A840's Mesa entry of the same generation | not built on the host (needs the pinned Mesa tree) |
 | UBWC for owned targets | off (linear and TILED_6_3), as the A830 before its opt-in | `x2_45_batch_flags_have_no_ubwc` |
 
+## In the build (written, not run)
+
+| Part | Where | State |
+| --- | --- | --- |
+| Plugin build | `tools/build-native-metal.py`, called by `tools/build-local.sh` before the GPU addon | written; has not run on the owner's Mac. Runs the fork's `tools/build-bundle` with `NM_FFI_FEATURES=""`, keeps the result per revision in `cache/native-metal/` |
+| In the payload | `GPUBundles/NMAdrenoMetal.bundle`, beside the everyday `NativeAdrenoMetal.bundle`; its code hashes go into the same trust-cache module | follows from the addon script's `--extra` |
+| Choice at a start | `metal:1` in `surface-on`: the kernel publishes `NMAdrenoMetal` / `NMAdrenoMetalDevice` (`YogaAdrenoRuntime.cpp`) | compile-checked at the changed lines |
+| Menu | entry `metal`, key 5 (Windows is key 6 on this branch) | `tests/boot-args.py`, `tests/native-metal.py` |
+| Scanout rule | accepts 2196 x 1464 (the rule is not on the plugin's live path) | `cargo test -p metal-plan` |
+
+`SURFACE_NATIVE_METAL=0 tools/build-local.sh ...` leaves the plugin out of a build.
+
 ## Not done
 
-- The plugin's build on the owner's Mac inside the local build (Mesa compiler
-  libraries for arm64e, the Rust library, the plugin itself), without
-  `a830-direct`.
-- A menu entry that chooses this plugin; the default stays AdrenoMetal.
-- The scanout size in the schema (the Gen8 tree has another tablet's written in).
+- The first build on the owner's Mac: the plugin's Objective-C++ and the shader
+  compiler have never been compiled with these changes (no macOS toolchain and
+  no Mesa tree on the host where they were written).
 - The display component's update to the framework's revision (10 of the 45
   places the build script changes no longer match).
-- Everything on the device.
+- Everything on the device. Known to look at first there: whether the kernel's
+  Gen8 backend serves every tunnel method the plugin calls, the vendor name
+  Apple's OpenGL-on-Metal wants (round 40's Safari finding was fixed in the
+  other plugin only), the tile geometry, LRZ.

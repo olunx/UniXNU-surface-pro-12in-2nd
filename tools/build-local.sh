@@ -334,6 +334,17 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-absent-service.py "$UNIXNU_OUT_D
 say "Build the sound device's plug-in for macOS (the reference project's, unchanged)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-sound-device.py "$SURFACE_WIFI_REFERENCE" "$RUNNER_TEMP/sound-device"
 
+# Branch native-metal: the other Metal plugin, in the same addon beside the everyday one. No start uses it unless its menu
+# entry is chosen (metal:1). Kept between builds per revision; SURFACE_NATIVE_METAL=0 leaves it out (the menu entry then finds
+# no bundle and that start has no desktop: take another entry).
+NATIVE_METAL_EXTRA=()
+if [ "${SURFACE_NATIVE_METAL:-1}" != 0 ]; then
+    say "Build the native Metal plugin for the X2-45 (NativeMetal from the fork; several minutes the first time, kept afterwards)"
+    python3 UniXNU-surface-pro-12in-2nd/tools/build-native-metal.py \
+        --tree "$UNIXNU_OUT_DIR/tree" --cache "$WORK/cache/native-metal" "$RUNNER_TEMP/native-metal"
+    NATIVE_METAL_EXTRA=(--extra "$RUNNER_TEMP/native-metal")
+fi
+
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --tree "$UNIXNU_OUT_DIR/tree" \
@@ -346,6 +357,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --extra "$RUNNER_TEMP/wifi-log" \
     --extra "$RUNNER_TEMP/absent-service" \
     --extra "$RUNNER_TEMP/sound-device" \
+    ${NATIVE_METAL_EXTRA[@]+"${NATIVE_METAL_EXTRA[@]}"} \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"
