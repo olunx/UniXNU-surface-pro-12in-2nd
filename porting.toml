@@ -538,6 +538,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "2026-12-27, after 9acee5b on the device: files this area shares were changed for the batch that makes the verified items defaults (sound, location, retention, Wi-Fi rest), fills the per-program list for the account services, names the chip and widens the watch for the second volume button; see configuration, power, input and network. Nothing else of this area was touched.",
   "Device, build abe7fc0 (boot 36), the system cache controller read only: generation 6000000, the layout known for this chip family fits; slice 9 (GPU) and slice 11 (GPU page table walks) are in state 2, not in use, with shares of 0 where Linux sets 0xfff and its own priorities. So the GPU runs without its part of the system cache; activating it (the roadmap's item 8) is a write to that controller after Linux's table and has not been tried.",
   "2026-12-27 (not built, not on the device): the chip's hottest sensor and the GPU's own, which the GPU's clock control reads anyway, are two read-only sysctls in tenths of a degree (kern.surface_temp_chip, kern.surface_temp_gpu; no value while no sensor is valid), and the menu bar app's profile shows them in its processor and GPU rows (olunx/ErhaiStatus 7e1ec98).",
   "package/yoga-usb/YogaUsbTransport.cpp: 2026-12-27, the camera's service for macOS is no longer published from the system disk's start but with the other drivers (see diagnostics, boot 31). Nothing else specific to this area.",
