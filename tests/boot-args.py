@@ -65,18 +65,14 @@ with tempfile.TemporaryDirectory() as temp:
     assert ask('surface-on=wifi-ref', 'wifi', 'wifi-ref') == ['0', '1'] and ask('surface-wifi-ref=0 surface-on=wifi-ref,wifi:4', 'wifi-ref', 'wifi') == ['0', '4']
     # A data connection, and one when roaming, only where the entry's title says so.
     for name, line in entry.items():
-        assert ask(line, '5g')[0] == {'camera': '3', 'account': '3', 'metal': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
+        assert ask(line, '5g')[0] == {'trial': '3', 'metal': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
     # 2026-12-27: the cameras for macOS are in their own entry and nowhere else.
-    assert ask(entry['camera'], 'camera', 'wifi', 'audio', 'perf') == ['1', '4', '9', '0'] and ask(main, 'camera') == ['0'] and ask(entry['account'], 'camera') == ['0']
-    # 2026-12-27: the entry under test names its switches without a number (that is 1) for room; what it tries is in no other entry.
-    assert ask(entry['camera'], '5gx', 'loc', 'turn', 'id') == ['1', '0', '0', '0']
-    for name in ('quiet', 'plain'):
-        assert ask(entry[name], 'camera', '5gx', 'loc', 'turn', 'id') == ['0', '0', '0', '0', '0'], name
-    assert ask(main, '5gx', 'loc', 'turn', 'id') == ['0', '0', '0', '0']
-    # The machine's own identity changes what the kernel makes its NVRAM from, before anything else runs: an entry of its own, which is the
-    # everyday entry with that switch and nothing else under test, so that a start that fails there takes no other trial with it.
-    assert ask(entry['account'], 'id', 'wifi', '5g', 'audio', 'camera', '5gx', 'loc', 'perf') == ['1', '4', '3', '9', '0', '0', '0', '0']
-    assert entry['account'] == main.split('surface-on=')[1].split()[0].join(['surface-on=', ',id'])
+    # 2026-12-27, the owner: one entry for all that is under test (each part ran on the device in an entry of its own first). It is the
+    # everyday entry with the three switches; no other entry has any of them, nor a switch for what is not written yet.
+    assert ask(entry['trial'], 'camera', '5gx', 'id', 'wifi', '5g', 'audio', 'perf', 'turn') == ['1', '1', '1', '4', '3', '9', '0', '0']
+    assert entry['trial'] == main.split('surface-on=')[1].split()[0].join(['surface-on=', ',camera,5gx,id'])
+    for name, line in [('main', main), ('quiet', entry['quiet']), ('plain', entry['plain'])]:
+        assert ask(line, 'camera', '5gx', 'id', 'turn') == ['0', '0', '0', '0'], name
     assert ask('surface-on=ufs', *names) == ['0', '0', '0', '0', '1', '0'] and ask('-v', *names) == ['0'] * 6
     names = ('cover', 'touch', 'perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     assert ask('surface-on=covers,cov,wifi:x,perf:2 surface-bt=1 surface-touch=0', *names) == ['0', '0', '2', '0', '1', '0', '0', '0']
