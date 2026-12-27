@@ -10,7 +10,10 @@
 #include "SurfaceLlccTables.h"
 
 #ifdef KERNEL
-#include <libkern/libkern.h>
+// Declared here and not taken from a kernel header: this file is compiled as one of the kernel's machine-level sources, whose own
+// <sys/types.h> is not the one <libkern/libkern.h> brings, and the two cannot be in one file (the owner's build, 2026-12-27).
+#include <stddef.h>
+extern int snprintf(char *, size_t, const char *, ...) __attribute__((format(printf, 3, 4)));
 #else
 #include <stdio.h>
 #endif
