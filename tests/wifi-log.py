@@ -7,6 +7,7 @@ power or a failure; the call graph of airportd's sample and nothing else of it. 
 the boot arguments nothing is written. The Wi-Fi page's sample; the power service's lines, once for each wake; the store of app pictures
 looked at; the menu bar tool's counts of the pictures, and the list of programs started again after them and only then; the location service switched
 on again, brought back where it was left out, and left out when it ends itself all the same."""
+import time
 import os, plistlib, stat, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -101,6 +102,7 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
                  'launchctl': 'echo "$*" >> "%s"; case "$*" in *bootstrap*) echo > "%s"; exit;; *locationd*) [ %d = 1 ] || [ -f "%s" ] || exit 113; echo "	runs = %d"; exit;; esac; ' % (work / 'told', work / 'back', location != 'out', work / 'back', 9 if location == 'never' else 1) + 'echo "$2 = {"; echo "	path = /System/Library/LaunchDaemons/${2#system/}.plist"; echo "	state = spawn scheduled"; echo; echo "	username = _wifip2pd"; echo "	last exit code = 78: EX_CONFIG"; echo "}"',
                  'sysctl': ('case "$*" in *waketime*) echo x >> "%s"; if [ %d = 1 ] && [ $(wc -l < "%s") -ge 3 ]; then echo "{ sec = 9 }"; else echo "{ sec = 1 }"; fi;; *) echo "%s";; esac'
                             % (work / 'asked', wake, work / 'asked', bootargs)),
+                 'caffeinate': 'echo "$*" >> "%s"' % (work / 'awake'),
                  'sleep': 'echo "$1" >> "%s"' % (work / 'slept'), 'pmset': 'cat "%s"' % (work / 'power.txt'), 'pkill': 'echo "$2" >> "%s"; [ "$2" = "Siri AI" ]' % (work / 'killed'),
                  'defaults': 'echo "$*" >> "%s"' % (work / 'set'), 'pgrep': 'exit 1', 'ioreg': 'echo \'    "IOPlatformSerialNumber" = "ABC1234XYZ"\'; echo \'    "IOPlatformUUID" = "00000000-0000-0000-0000-000000000000"\'', 'nvram': 'exit 1'}
         for name, body in tools.items():
@@ -115,10 +117,11 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         here = here.replace('/Library/Logs/DiagnosticReports', str(work / 'reports')).replace('/Library/Audio/Plug-Ins/HAL', str(work / 'HAL'))
         here = here.replace('/Library/LaunchAgents/', str(work) + '/').replace('> ' + str(work / 'console'), '>> ' + str(work / 'console'))
         assert subprocess.run(['sh', '-c', here], env={'PATH': os.environ['PATH']}).returncode == 0
+        time.sleep(0.3)                                      # the stand-in for caffeinate is started in the background
         console = (work / 'console').read_text() if (work / 'console').exists() else ''
         words = lambda name: (work / name).read_text().splitlines() if (work / name).exists() else []
         assert (store / 'one.isdata').exists()               # nothing is thrown away
-        did = {'killed': words('killed'), 'place': [l for l in words('told') if 'locationd' in l and not l.startswith('print')], 'set': [l for l in words('set') if 'locationd' in l]}
+        did = {'killed': words('killed'), 'place': [l for l in words('told') if 'locationd' in l and not l.startswith('print')], 'set': [l for l in words('set') if 'locationd' in l], 'awake': words('awake')}
         slept = (work / 'slept').read_text().split() if (work / 'slept').exists() else []
         return console.replace(str(work), '<work>'), slept, did
 
@@ -156,7 +159,7 @@ assert len(page) == 2 * len(sample) and 'mach_msg2_trap' in page[3]          # t
 assert len(icons) == 2 and icons[0] == icons[1], icons
 assert icons[0].split()[0] == '2' and 'iconservicesagent[N] Failed to draw icon 0xN <id>' in icons[0], icons
 assert len(kept) == 15 and kept[3].split(':')[1].strip() == '2' and kept[4].split() == ['2', '.isdata'] and '/folders/<id>/C/com.apple.iconservices' in ''.join(kept[:3]) and '/ab/cd' not in out, kept
-assert len(draws) == 6 and did == {'killed': [], 'place': ['enable system/com.apple.locationd'], 'set': []}, did
+assert len(draws) == 6 and did == {'killed': [], 'place': ['enable system/com.apple.locationd'], 'set': [], 'awake': []}, did
 assert out.index('Surface wifi p2p: ') < out.index('Surface respawn: ') < out.index('Surface wifi why: ') < out.index('Surface wifi log: ') < out.index('Surface wifi sample: ')
 # Which run, the stand-in among them; the newest report's name, and how that program ended, with the library's own message.
 assert len(p2p) == 7 and 'airportd' in p2p[0] and 'unixnu-absentd' in p2p[1] and not any('other' in l for l in p2p), p2p
@@ -184,7 +187,12 @@ assert out.index('Surface wifi sample: ') < out.index('Surface sound log: ') and
 out, slept, did = run(script, 'surface-on=wifi:4', False)
 assert 'Surface wifi sample: no sample:' in out and 'cannot examine process' in out and 'Surface wifi log: ' in out
 out, slept, did = run(script, 'surface-on=5g:3 -v')
-assert out == '' and slept == []
+assert out == '' and slept == [] and did['awake'] == []
+# 2026-12-27: the look's entry is kept from sleeping by itself for five minutes (display and system); no other entry is.
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,perf:4 diag=1')
+assert did['awake'] == ['-d -i -t 300'] and out.splitlines()[0] == 'Surface look: idle sleep held off for 300 s', (did, out[:200])
+out, slept, did = run(script, 'surface-on=perf:4')
+assert did['awake'] == ['-d -i -t 300'] and out == 'Surface look: idle sleep held off for 300 s\n' and slept == []
 out, slept, did = run(script, 'surface-on=wifi:4', wake=True, pictures='look 1: 61 programs, 3 with a picture of their own\ndone\n', location='out')
 power = [l[len('Surface power log: '):] for l in out.splitlines() if l.startswith('Surface power log: ')]
 assert len(power) == 2 and 'com.apple.example is slow(30000 ms)' in power[0] and 'Entering Sleep' in power[1] and 'path /Users/<user>/x' in power[1], power

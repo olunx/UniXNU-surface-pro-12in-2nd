@@ -226,8 +226,16 @@ WAKES = ("wakes=0; round=0; woke=$(/usr/sbin/sysctl -n kern.waketime); portals=0
          "if [ $wakes -lt 3 ] && [ \"$now\" != \"$woke\" ]; then woke=$now; wakes=$((wakes + 1)); "
          "/usr/bin/pmset -g log 2>&1 | /usr/bin/grep -E 'is slow|[Tt]imed ?out|Delays|Entering Sleep|DarkWake|Wake from|Wake reason' | /usr/bin/tail -n 25 | "
          "/usr/bin/tr -s ' \t' ' ' | " + MASK + " | /usr/bin/sed 's/^/Surface power log: /' > /dev/console; fi; done")
+# The look (the entry with perf:4) wants the machine left alone for four and a half minutes, and a machine left alone on battery goes to
+# sleep: boots 30 and 33 of 2026-12-27 slept by themselves ("Idle Sleep") 213 s and 157 s after the start, for 274 s and 424 s, until the
+# owner came back, so the readings after the first or second never came (the log's clock does not count the sleep, which looked like an
+# early shutdown and was reported as one, wrongly). For that entry only the system's own caffeinate holds off the display's and the
+# system's idle sleep for five minutes from the job's start, which covers the look (it ends 260 s after the kernel's start).
+AWAKE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *perf:4*) /usr/bin/caffeinate -d -i -t 300 > /dev/null 2>&1 & '
+         'echo "Surface look: idle sleep held off for 300 s" > /dev/console ;; esac; ')
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist /Library/LaunchDaemons/org.surface.cell.apply.plist; '
+    + AWAKE +
     'case "$(/usr/sbin/sysctl -n kern.bootargs)" in *wifi:*|*surface-wifi=*) ;; *) exit 0 ;; esac; '
     + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & '
     '/bin/sleep 45; ' + P2P + KEPT + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + DRAWS + ICONS + '; ' + KEPT + '/bin/sleep 300; ' + ICONS + '; ' + KEPT + 'wait')

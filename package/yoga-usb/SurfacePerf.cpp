@@ -271,9 +271,11 @@ void body(void *, wait_result_t)
         // After the fourth reading the cores other than the boot core take it, after the fifth the boot core too; it stays so afterwards.
         // Each step's reading is the one a minute after it, so one start shows the machine as it was, with the Wi-Fi thread at rest,
         // and with each of the two modes: six readings, seven minutes.
-        // Later that day: the owner shut the machine down after three minutes three times (boots 28, 30 and 33: nothing on the
-        // screen says when it is over), so nothing from the fourth reading on was ever reached. Now the readings are forty seconds
-        // apart from the first minute, four and a half minutes in all, and the test tone says when it is over.
+        // Later that day: boots 30 and 33 got two readings and one. Not because the owner left early, as was first written here: left
+        // alone on battery, macOS went to sleep by itself 213 s and 157 s after the start and slept until he came back (274 s and
+        // 424 s; this log's clock does not count a sleep). So the entry's start-up job now holds idle sleep off for five minutes
+        // (tools/build-wifi-log.py), the readings are forty seconds apart from the first minute, four and a half minutes in all, and
+        // the test tone says when it is over.
         for (unsigned pass = 0; pass < 6; ++pass) {
             IOSleep(pass ? 40000 : 57000);
             const unsigned at = 60u + 40u * pass;
