@@ -140,7 +140,16 @@ void channelIn(void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length
     surface_typec_report r;
     const int kind = surface_typec_read(bytes, length, &r);
     if (kind < 0) ++g->malformed;
-    else if (!kind) ++g->others;
+    else if (!kind) {
+        // What else the processor says on this channel (build 7e8f5b8: four such messages in a start, no port report): the first twelve by
+        // their three header words (owner, kind, code) and length, nothing of their contents.
+        if (g->others < 12 && length >= 12) {
+            uint32_t w[3];
+            memcpy(w, bytes, sizeof(w));
+            IOLog("Surface DP: another message: owner %u, kind %u, code %x, %u bytes\n", w[0], w[1], w[2], length);
+        }
+        ++g->others;
+    }
     else {
         Port &p = g->port[r.port];
         p.report = r;
@@ -452,8 +461,9 @@ void body(void *, wait_result_t)
             stage = surface_dp_stage;
             for (unsigned n = 0; n < SURFACE_TYPEC_PORTS; ++n) g->port[n].again = stage >= 2 && g->port[n].reported && !g->port[n].asked;
         }
-        if (++turns == 600)                                 // once, a minute on: whether anything came at all
-            IOLog("Surface DP: after a minute: reports %u and %u, other messages %u, malformed %u, sent %u, not sent %u, link messages %u/%u\n", g->port[0].reports,
+        ++turns;
+        if (turns == 600 || turns == 1800)                  // a minute and three minutes on: whether anything came at all
+            IOLog("Surface DP: after %u minutes: reports %u and %u, other messages %u, malformed %u, sent %u, not sent %u, link messages %u/%u\n", turns / 600, g->port[0].reports,
                   g->port[1].reports, g->others, g->malformed, g->sent, g->unsent, g->link.rx_messages, g->link.tx_messages);
     }
     thread_terminate(current_thread());

@@ -251,10 +251,12 @@ void body(void *, wait_result_t)
     for (unsigned n = 0; n < 8; ++n) (void)gSensors[n].open(0x0c22c000 + 0x1000 * n, 0x1000);
     gHot = hottest();
     IOLog("Surface CPU: %u MHz as the firmware left it, hottest %u.%u C\n", gBefore, gHot / 10, gHot % 10);
-    if (wanted == 3) {                                      // no message to any controller: only the fast channel
-        IOSleep(12000);                                     // the start's own work first
-        gBefore = megahertz();
-        govern();
+    if (wanted == 3) {
+        // The governor wrote a level into a register block (0x1a980000) that no description of this chip has; on the device the clock did not
+        // follow it (build cad920f). Until this machine's way to the speed controller is known, nothing is written on a guess: perf:3 only says so.
+        (void)&govern;
+        IOLog("Surface CPU: perf:3 does nothing any more: the block it wrote is in no description of this chip\n");
+        gState = -6;
         thread_terminate(current_thread());
     }
     // Build 7d0087c on the device (2026-12-26, two starts of the entry "look"): the machine restarted, without a panic, between 5.6 s and the
@@ -279,20 +281,34 @@ void body(void *, wait_result_t)
             IOLog("Surface CPU: shared memory as found: section 0: %x %x %x %x %x %x %x %x; section 1: %x %x %x %x %x %x %x %x (fault %u)\n", readAt(m, 0x600), readAt(m, 0x604),
                   readAt(m, 0x608), readAt(m, 0x60c), readAt(m, 0x610), readAt(m, 0x614), readAt(m, 0x618), readAt(m, 0x61c), readAt(m, 0x780), readAt(m, 0x784), readAt(m, 0x788),
                   readAt(m, 0x78c), readAt(m, 0x790), readAt(m, 0x794), readAt(m, 0x798), readAt(m, 0x79c), unsigned(gFault));
-            SURFACE_CPU_NEXT("reading the receive block's first page (0x17610100 on; 0x17610148 was read by the governor without trouble)");
+            // Build 7e8f5b8 on the device (2026-12-26): both sections held what looks like arbitrary bytes (status words cda5b05f and 7575c0de), no
+            // message channel; the receive block's first page read as zero; and the machine restarted, without a panic, where the transmit block's
+            // command words were to be read (the log ends 0.8 s before that read; the start that followed began at once). Linux only ever writes
+            // that block. It is not read any more, here or anywhere.
+            IOSleep(5000);
+            IOLog("Surface CPU: shared memory five seconds on: section 0: %x %x %x %x; section 1: %x %x %x %x (fault %u)\n", readAt(m, 0x600), readAt(m, 0x604), readAt(m, 0x608),
+                  readAt(m, 0x60c), readAt(m, 0x780), readAt(m, 0x784), readAt(m, 0x788), readAt(m, 0x78c), unsigned(gFault));
+            SURFACE_CPU_NEXT("reading the receive block's first page (0x17610100 on; read in build 7e8f5b8 without trouble)");
             IOLog("Surface CPU: receive block: commands %x,%x %x,%x %x,%x (fault %u)\n", readAt(rx, 0x100), readAt(rx, 0x104), readAt(rx, 0x108), readAt(rx, 0x10c), readAt(rx, 0x110),
                   readAt(rx, 0x114), unsigned(gFault));
-            SURFACE_CPU_NEXT("reading the transmit block's command words (0x19980100 on; never read before)");
-            IOLog("Surface CPU: transmit block: commands %x,%x %x,%x (fault %u)\n", readAt(gFirst.bell, 0x100), readAt(gFirst.bell, 0x104), readAt(gFirst.bell, 0x108),
-                  readAt(gFirst.bell, 0x10c), unsigned(gFault));
-            SURFACE_CPU_NEXT("reading the receive block's map word (0x17614000; never read before)");
+            SURFACE_CPU_NEXT("reading the receive block's map word (0x17614000; never read before; Linux writes it)");
             IOLog("Surface CPU: receive block: map=%x,%x (fault %u)\n", readAt(rx, 0x4000), readAt(rx, 0x4004), unsigned(gFault));
-            SURFACE_CPU_NEXT("reading the receive block's state word (0x17614400; never read before)");
+            SURFACE_CPU_NEXT("reading the receive block's state word (0x17614400; never read before; Linux reads it)");
             IOLog("Surface CPU: receive block: state=%x,%x (fault %u)\n", readAt(rx, 0x4400), readAt(rx, 0x4404), unsigned(gFault));
-            SURFACE_CPU_NEXT("reading the receive block's enable word (0x17614c00; never read before)");
+            SURFACE_CPU_NEXT("reading the receive block's enable word (0x17614c00; never read before; Linux reads and writes it)");
             IOLog("Surface CPU: receive block: enable=%x,%x (fault %u)\n", readAt(rx, 0x4c00), readAt(rx, 0x4c04), unsigned(gFault));
-            SURFACE_CPU_NEXT("the first message to the speed controller (written only if the shared memory says it is free)");
         }
+        // NOTHING IS WRITTEN to a shared memory that does not look like a message channel: its state word is 0 or 1 (free) with at most the error
+        // bit, its flags 0 or 1, its length within the section. Arbitrary bytes there mean the memory is somebody else's on this machine, and
+        // a state word that happened to have its lowest bit set would have let the first message be written over it.
+        const uint32_t state = reach ? readAt(m, 0x784) : ~0u, flags = reach ? readAt(m, 0x790) : ~0u, length = reach ? readAt(m, 0x794) : ~0u;
+        if (!reach || (state & ~3u) || (flags & ~1u) || length > 0x168 || gFault) {
+            IOLog("Surface CPU: the shared memory Linux has for the reference board is no message channel on this machine (state %x, flags %x, length %x): nothing is written, no message is sent\n",
+                  state, flags, length);
+            gState = -5;
+            thread_terminate(current_thread());
+        }
+        SURFACE_CPU_NEXT("the first message to the speed controller (the shared memory looks like a channel)");
     }
     scmi_channel c = channel(&gFirst);
     const int asked = gState ? gState : scmi_perf_query(&c, &gPerf);

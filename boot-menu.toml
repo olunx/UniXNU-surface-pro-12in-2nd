@@ -48,7 +48,10 @@ windows = "5  Windows, this once"
 # shared memory as found, then the first message to it. Build 7d0087c restarted twice, without a panic, about seven seconds into this
 # entry, where the speed controller's readings were, before the desktop and before the display part began; which access it was is not in
 # the log. So the readings now wait until 150 s after the start, after the ports' part, and each is named in the log five seconds before
-# it is made (SurfacePerf.cpp): a restart then names its cause. Asking a display (dp:2) waits for a display.
+# it is made (SurfacePerf.cpp): a restart then names its cause. Build 7e8f5b8: it was the reading of the controller's transmit block, at
+# 167 s; that read is gone, the rest of the look goes on from there, and no message is written unless the shared memory looks like a
+# channel (it did not). No port report came with the charger; the channel's other messages are now logged by their headers. Asking a
+# display (dp:2) waits for a display.
 [[variant]]
 id = "look"
 title = "2  Under test: USB-C port reports (plug the charger in and out), then the speed controller (may restart)"

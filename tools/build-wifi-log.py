@@ -142,15 +142,22 @@ LOCATION = (
 # of Wi-Fi, a scan, a request or a failure. No place and no access point goes into the boot log: numbers with four or more decimals become
 # <n>, addresses <mac>, names <name>, as everywhere here; the system's log hides private values by itself.
 # Build 7d0087c on the device: the first 60 matching lines were nearly all the service's activity markers (who asked whether location is
-# allowed), which say nothing about why no place is found. Now only its messages, without the markers, each kind once with how often it
-# came, the 60 most frequent kinds; every number is replaced, so no place, address or identifier can be in a line.
+# allowed), which say nothing about why no place is found. Build 7e8f5b8: with the markers left out, nothing remained: at the level the log
+# keeps, the service writes no message at all while Maps asks. Its messages are of the level that is only seen while it is listened to. So:
+# while Maps runs, the service is listened to for 50 seconds at that level, and its lines are given each kind once with how often it came,
+# the 70 most frequent kinds; numbers with a fraction and numbers of four digits or more are replaced (a count such as "0 known" is what
+# is looked for), as are addresses and names, so no place or identifier can be in a line. Before that, whether the
+# service is switched on as its own settings file has it.
+GROUP = (" | /usr/bin/sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +locationd\\[[0-9a-fx:]+\\] //' | " + MASK +
+         " | /usr/bin/sed -E -e 's/0x[0-9A-Fa-f]+/<n>/g' -e 's/-?[0-9]+[.][0-9]+/<n>/g' -e 's/[0-9]{4,}/<n>/g' | /usr/bin/cut -c1-200 | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | "
+         "/usr/bin/head -n 70 | /usr/bin/sed 's/^/Surface place: /' > /dev/console; ")
 PLACE = ("seen=0; round=0; while [ $round -lt 90 ] && [ $seen -lt 2 ]; do round=$((round + 1)); /bin/sleep 20; "
-         "if /usr/bin/pgrep -x Maps > /dev/null 2>&1; then /bin/sleep 40; seen=$((seen + 1)); "
-         "/usr/bin/log show --last 90s --info --style compact --predicate 'process == \"locationd\" AND eventType == logEvent' > /private/tmp/surface-place.txt 2>&1; "
-         "echo \"Surface place: Maps runs; the location service wrote $(/usr/bin/grep -c -v Timestamp /private/tmp/surface-place.txt) messages in 90 s\" > /dev/console; "
-         "/usr/bin/grep -v Timestamp /private/tmp/surface-place.txt | /usr/bin/sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +locationd\\[[0-9a-fx:]+\\] //' | " + MASK +
-         " | /usr/bin/sed -E -e 's/0x[0-9A-Fa-f]+/<n>/g' -e 's/-?[0-9]+([.][0-9]+)?/<n>/g' | /usr/bin/cut -c1-200 | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | "
-         "/usr/bin/head -n 60 | /usr/bin/sed 's/^/Surface place: /' > /dev/console; "
+         "if /usr/bin/pgrep -x Maps > /dev/null 2>&1; then seen=$((seen + 1)); "
+         "echo \"Surface place: Maps runs; location switched on: $(/usr/bin/defaults read /var/db/locationd/Library/Preferences/ByHost/com.apple.locationd LocationServicesEnabled 2>&1 | /usr/bin/tail -n 1 | /usr/bin/cut -c1-60)\" > /dev/console; "
+         "/usr/bin/log stream --level debug --style compact --predicate 'process == \"locationd\"' > /private/tmp/surface-place.txt 2>&1 & listener=$!; "
+         "/bin/sleep 50; kill $listener 2>/dev/null; "
+         "echo \"Surface place: the location service wrote $(/usr/bin/grep -c 'locationd\\[' /private/tmp/surface-place.txt) lines in 50 s\" > /dev/console; "
+         "/usr/bin/grep 'locationd\\[' /private/tmp/surface-place.txt" + GROUP +
          "/bin/rm -f /private/tmp/surface-place.txt; /bin/sleep 120; fi; done")
 # Who the machine says it is, for signing in to an Apple account (asked for by the owner, 2026-12-26), without any of it: how long the serial number
 # and the two values a Mac's messages service asks for are and how many different characters each has (a made-up one shows as few), whether the
