@@ -31,6 +31,7 @@ extern "C" unsigned surface_wifi_rest_count(void);
 extern "C" unsigned armcpu_stats_row(unsigned index, char *row, unsigned size);     // UniXNU/ArmCpu: its statistics, one text row a call
 extern "C" void surface_idle_set(unsigned mode);                                       // SurfaceIdle.cpp
 extern "C" unsigned surface_idle_row(unsigned index, char *row, unsigned size);
+extern "C" void surface_llcc_report(void);                                              // SurfaceLlcc.cpp
 namespace {
 struct Page {
     volatile uint32_t *base = nullptr;
@@ -290,6 +291,10 @@ void body(void *, wait_result_t)
                 IOLog("Surface CPU: idle: from here idle cores wait in the firmware's retention state, %s\n", pass == 3 ? "all but the boot core" : "the boot core too");
             }
         }
+        // 2026-12-27: the chip's system cache, for the GPU (SurfaceLlcc.cpp): read alone, last, after a line that says what comes.
+        IOLog("Surface CPU: next: reading the system cache controller's state (its ACPI region, nothing written)\n");
+        IOSleep(5000);
+        surface_llcc_report();
         gState = -7;
         thread_terminate(current_thread());
     }

@@ -17,6 +17,7 @@
 // anywhere and not given to any program. What is still to come: handing the pictures to macOS as a camera.
 #include "SurfaceRails.h"
 #include "surface_camera.h"
+#include "surface_colour.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
@@ -209,6 +210,26 @@ int pictures(cam_io *io, int from, unsigned which)
         const cam_sight s = cam_sight_of(gMemory + static_cast<uint32_t>(slot) % places * step, &picture, kFill);
         IOLog("Surface camera: the last picture: %ux%u, %u of %u samples not written, across the middle %u levels from %u to %u, %u edges\n", picture.width, picture.height, s.untouched,
               (picture.bytes + 63) / 64, s.levels, s.lowest, s.highest, s.steps);
+    }
+    if (slot >= 0 && sensor) {
+        // 2026-12-27, the first step to a camera macOS can use (surface_colour.c): what the raw picture is as colour, in numbers alone.
+        // Both sensors send green red / blue green (Linux: MEDIA_BUS_FMT_SGRBG10_1X10 in ov02c10.c and ov13b10.c); if that holds
+        // here the two green places agree. The level for no light is this machine's own: its dark pictures of build 7d0087c had
+        // 15 to 18 of 255, which is 64 of 1023. The middle 64x64 is made colour and only its three means are said; the patch is
+        // wiped like the picture.
+        const surface_colour_raw raw = { gMemory + static_cast<uint32_t>(slot) % places * step, picture.width, picture.height, picture.stride, SURFACE_COLOUR_GRBG };
+        static surface_colour colour;
+        static uint8_t patch[64 * 64 * 4];
+        uint32_t mean[4] = {}, sum[3] = {};
+        surface_colour_sites(&raw, 8, mean);
+        surface_colour_begin(&colour, 64);
+        for (unsigned turn = 0; turn < 16; ++turn) surface_colour_balance(&colour, raw.pattern, mean);
+        const int made = surface_colour_bgra(&colour, &raw, (picture.width / 2 - 32) & ~1u, (picture.height / 2 - 32) & ~1u, 64, 64, patch, 64 * 4);
+        for (uint32_t i = 0; !made && i < sizeof(patch); i += 4) { sum[0] += patch[i + 2]; sum[1] += patch[i + 1]; sum[2] += patch[i]; }
+        IOLog("Surface camera: colour: the pattern's four places %u %u / %u %u of 1023 (green red / blue green), no light taken as 64; weights red %u green %u blue %u of 256; "
+              "the middle 64x64 as colour (%s): red %u green %u blue %u of 255\n", mean[0], mean[1], mean[2], mean[3], colour.gain[0], colour.gain[1], colour.gain[2],
+              made ? "not made" : "made", sum[0] / 4096, sum[1] / 4096, sum[2] / 4096);
+        bzero(patch, sizeof(patch));
     }
     for (uint32_t i = 0; i < CAM_MEMORY_BYTES; i += 8) *reinterpret_cast<volatile uint64_t *>(gMemory + i) = 0;        // nothing of a picture stays
     return r ? r : run.frames ? CAM_OK : CAM_RESET;
