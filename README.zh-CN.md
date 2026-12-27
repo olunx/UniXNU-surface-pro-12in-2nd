@@ -243,7 +243,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .
 | 3 | `locationd`（定位服务） | 程序没改。日志任务发现它开机后 30 秒内反复自己退出（4 次以上）时，本次开机把它停用，下次开机再试（`tools/build-wifi-log.py`） | 它反复退出时，Wi‑Fi 设置页和开关会一直等它 | `sudo launchctl enable system/com.apple.locationd`。定位做好后删掉这一段 |
 | 4 | 系统日志设置 | 给 `com.apple.iconservices`、`com.apple.renderbox` 两个子系统打开“记录私有数据”（`/Library/Preferences/Logging/Subsystems` 下两个文件） | 查应用图标不显示的问题 | 删掉这两个文件。图标问题查完后去掉 |
 | 5 | Spotlight、Apps、Siri AI 进程 | 程序没改。图标检查做完后把这三个进程结束一次，系统会自动重新启动它们 | 同上 | 和第 4 项一起去掉 |
-| 6 | Wi‑Fi 密码握手 | 程序没改。握手由包里自带的 `wpa_supplicant` 2.12 完成（自己的启动任务），没有用系统自己的 | Wi‑Fi 驱动移植自 Linux，在 macOS 里是以太网式的接口 | 等驱动能以苹果的 Wi‑Fi 接口出现；定位也依赖这一点 |
+| 6 | Wi‑Fi 密码握手 | 程序没改。握手由包里自带的 `wpa_supplicant` 2.12 完成（自己的启动任务），没有用系统自己的。系统的 Wi‑Fi 菜单照常扫描和加入网络，密码由内核转交给它 | Wi‑Fi 驱动移植自 Linux，握手照上游项目的做法交给 `wpa_supplicant` | 要去掉得让系统自己的握手流程接管，暂无计划 |
 | 7 | 摄像头扩展 | 程序没改。自己写的相机扩展，临时签名里带苹果私有的权限项，由启动任务注册，没有走系统扩展的安装流程（`tools/build-camera.py`） | 没有苹果开发者签名 | 只在按键 3 启用；构建时 `SURFACE_CAMERA=0` 可以不带 |
 | 8 | 声音设备 | 程序没改。在 `/Library/Audio/Plug-Ins/HAL` 放了音频插件 `ShengAudio.driver`，这是系统留给第三方的位置 | 系统靠插件才列出声音设备 | 不打包即可 |
 | 9 | 显示大小 | 程序没改。在 `/Library/Displays` 下放了本机屏幕的覆盖文件，是系统留给第三方的位置 | 增加清晰的显示大小 | 删掉文件 |
