@@ -184,7 +184,7 @@ A number key starts an entry at once. With no key, the first entry starts.
 | Key | Entry |
 | :-: | --- |
 | none | Every day: everything that has been shown to work or is close to it, with sleep, brightness, the sharp sizes, 5G, Wi‑Fi, Bluetooth and sound (**uses the SIM's data plan**) |
-| 2 | Under test: how the cores idle; the Wi‑Fi thread at rest, idle cores in the firmware's retention state (seven minutes with nothing to do) |
+| 2 | Under test: how the cores idle; the Wi‑Fi thread at rest, idle cores in the firmware's retention state (four and a half minutes with nothing to do, until the tone) |
 | 3 | Under test: the cameras for macOS (Photo Booth, FaceTime); a 5G connection called 5G and not LTE (the modem is told that this host knows the 5G data classes) |
 | 4 | Way back: without 5G, Wi‑Fi and sound |
 | 5 | Way back: 6 GB of memory, screen at its own size, no brightness control, no radios or sound |

@@ -163,6 +163,12 @@ void lightOff()
     if (gLightOff) { gPins.write(kLight * 0x1000 + 4, gLightWas & ~2u); gLightDue = 1; }
 }
 
+// A look for the volume buttons (2026-12-27; nothing reads them yet): the status byte the power key is a bit of has more bits,
+// and on this family of power chips one of them is the second key input, which tablets wire to a volume button. Its other bits
+// as last read, and how many changes have been logged.
+uint32_t gKeyOthers = ~0u, gKeyLooks;
+uint8_t gKeyByte;
+
 // One byte of the power chip through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
 int powerKey()
 {
@@ -173,7 +179,10 @@ int powerKey()
     for (;;) {
         const uint32_t status = gReads.read(at + 8);
         if (status & 0x7e) return -1;
-        if (status & 1) return (gReads.read(at + 0x18) & kPressed) ? 1 : 0;
+        if (status & 1) {
+            gKeyByte = static_cast<uint8_t>(gReads.read(at + 0x18));
+            return (gKeyByte & kPressed) ? 1 : 0;
+        }
         if (ticks() > end) return -1;
     }
 }
@@ -424,6 +433,13 @@ void body(void *, wait_result_t)
         if (gCharge.due && !gSleeping) charge(false);
         if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; continue; }
         const int key = powerKey();
+        if (key >= 0 && (gKeyByte & 0x7fu) != gKeyOthers) {       // the look: twelve changes are said, pressing a volume button should be one
+            if (gKeyOthers != ~0u && gKeyLooks < 12) {
+                ++gKeyLooks;
+                IOLog("Surface sleep: the power chip's key status beside the power key: %x -> %x\n", gKeyOthers, gKeyByte & 0x7fu);
+            }
+            gKeyOthers = gKeyByte & 0x7fu;
+        }
         if (key > 0 && !wasDown) down = now;
         if (!key && wasDown && down && now - down < 1500) sleepNow("power key");
         if (!key) down = 0;

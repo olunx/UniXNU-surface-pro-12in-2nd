@@ -32,6 +32,7 @@ extern "C" unsigned armcpu_stats_row(unsigned index, char *row, unsigned size); 
 extern "C" void surface_idle_set(unsigned mode);                                       // SurfaceIdle.cpp
 extern "C" unsigned surface_idle_row(unsigned index, char *row, unsigned size);
 extern "C" void surface_llcc_report(void);                                              // SurfaceLlcc.cpp
+extern "C" int surface_tone_ask(int percent);                                           // SurfaceAudio.cpp: the test tone; 0 asked for
 namespace {
 struct Page {
     volatile uint32_t *base = nullptr;
@@ -270,9 +271,12 @@ void body(void *, wait_result_t)
         // After the fourth reading the cores other than the boot core take it, after the fifth the boot core too; it stays so afterwards.
         // Each step's reading is the one a minute after it, so one start shows the machine as it was, with the Wi-Fi thread at rest,
         // and with each of the two modes: six readings, seven minutes.
+        // Later that day: the owner shut the machine down after three minutes three times (boots 28, 30 and 33: nothing on the
+        // screen says when it is over), so nothing from the fourth reading on was ever reached. Now the readings are forty seconds
+        // apart from the first minute, four and a half minutes in all, and the test tone says when it is over.
         for (unsigned pass = 0; pass < 6; ++pass) {
-            IOSleep(pass ? 60000 : 117000);
-            const unsigned at = 120u + 60u * pass;
+            IOSleep(pass ? 40000 : 57000);
+            const unsigned at = 60u + 40u * pass;
             char row[512];
             for (unsigned n = 0; n < 40; ++n) {
                 row[0] = 0;
@@ -295,6 +299,7 @@ void body(void *, wait_result_t)
         IOLog("Surface CPU: next: reading the system cache controller's state (its ACPI region, nothing written)\n");
         IOSleep(5000);
         surface_llcc_report();
+        IOLog("Surface CPU: the look is over (%d: the tone that says so was asked for)\n", surface_tone_ask(10));
         gState = -7;
         thread_terminate(current_thread());
     }

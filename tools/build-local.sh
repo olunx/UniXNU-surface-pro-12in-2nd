@@ -329,6 +329,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-camera.py "$RUNNER_TEMP/camera"
 
 say "Write the display's list of sharp sizes for System Settings"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-display-sizes.py "$RUNNER_TEMP/display-sizes"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-colour-profiles.py "${SURFACE_DRIVERS:-$HOME/Downloads/surface/surface-drivers}" "$RUNNER_TEMP/colour-profiles"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-log.py "$RUNNER_TEMP/wifi-log"
 
 say "Build the stand-in for system services that cannot run on this board (Wi-Fi waits for one of them)"
@@ -346,6 +347,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --extra "$RUNNER_TEMP/cell-menu" --extra "$RUNNER_TEMP/camera" \
     --extra "$RUNNER_TEMP/bluetooth-service" \
     --extra "$RUNNER_TEMP/display-sizes" \
+    --extra "$RUNNER_TEMP/colour-profiles" \
     --extra "$RUNNER_TEMP/wifi-log" \
     --extra "$RUNNER_TEMP/absent-service" \
     --extra "$RUNNER_TEMP/sound-device" \

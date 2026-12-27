@@ -26,6 +26,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
+#include <kern/thread.h>
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSString.h>
@@ -199,20 +200,38 @@ OSDefineMetaClassAndStructors(SurfaceCamera, IOService)
 // before the kernel's device layer is up, and registering a class there stopped the start (boot 31 of 2026-12-27, key 3, build
 // c0c3b2d: a kernel data abort at address 0 a second and a half in, right after "Surface power: handler installed"; the same
 // moment's own report has no service iterator yet). Nothing of the cameras is touched here.
-void surface_camera_service_probe(void)
+//
+// And in a thread of its own, ten seconds on, as the backlight and the battery register theirs: called straight from the display's
+// start it stopped the start again (boot 34 of 2026-12-27, build 0404359: no line of this file's, and from then on neither
+// "Surface backlight: published" nor "Surface battery: published", which come from threads that register classes; the starting
+// thread never went on to the disk). Registering a class takes the class loader's lock and then asks the kext list; on the starting
+// thread, while the display's own driver is being matched, that waited for ever and held the lock the others needed. Nothing needs
+// this service before somebody has logged in.
+namespace {
+void publish(void *, wait_result_t)
 {
-    static uint32_t once;
-    if (surfaceSwitch("camera") != 1u || __atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
+    IOSleep(10000);
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (handle) surface_camera_service_static_init();
     const bool ready = handle && OSMetaClass::postModLoad(handle) == kOSReturnSuccess;
     SurfaceCamera *service = ready ? OSTypeAlloc(SurfaceCamera) : nullptr;
     if (!service || !service->init() || !service->attach(IOService::getPlatform())) {
         IOLog("Surface camera: no service for macOS (class=%u)\n", unsigned(ready));
-        return;
+        thread_terminate(current_thread());
     }
     surface_camera_stream_ready();
     service->setName("SurfaceCamera");
     service->registerService();
     IOLog("Surface camera: service for macOS's camera extension published (cameras known: %x)\n", surface_camera_known());
+    thread_terminate(current_thread());
+}
+}  // namespace
+
+void surface_camera_service_probe(void)
+{
+    static uint32_t once;
+    if (surfaceSwitch("camera") != 1u || __atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(publish, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else IOLog("Surface camera: no thread for the service: no cameras for macOS in this start\n");
 }

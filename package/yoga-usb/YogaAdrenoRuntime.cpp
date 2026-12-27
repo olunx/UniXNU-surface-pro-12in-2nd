@@ -2390,6 +2390,15 @@ extern uint32_t c_segment_pages_compressed;
 extern uint64_t vm_idle_compress_runs, vm_idle_compress_pages_moved;
 void surface_vm_report(void);
 }
+// For the menu bar app (surface_optim_ctl.c: kern.surface_temp_chip, kern.surface_temp_gpu): tenths of a degree, 0 while no sensor is
+// mapped or valid. Readings only, of registers this file reads anyway.
+extern "C" int surface_temperature(int gpu);
+extern "C" int surface_temperature(int gpu) {
+    uint32_t chip = 0;
+    const uint32_t own = surfaceGpuHeat(&chip);
+    return static_cast<int>(gpu ? own : chip);
+}
+
 extern "C" void surface_vm_report(void) {
     const auto mib = [](uint64_t pages) { return static_cast<unsigned long long>(pages >> 8); };
     IOLog("Yoga VM: free=%lluM wired=%lluM active=%lluM inactive=%lluM spec=%lluM throttled=%lluM | anon=%lluM file=%lluM | "

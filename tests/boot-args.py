@@ -66,6 +66,11 @@ with tempfile.TemporaryDirectory() as temp:
         assert ask(line, '5g')[0] == {'look': '3', 'camera': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
     # 2026-12-27: the cameras for macOS are in their own entry and nowhere else.
     assert ask(entry['camera'], 'camera', 'wifi', 'audio', 'perf') == ['1', '4', '9', '0'] and ask(main, 'camera') == ['0'] and ask(entry['look'], 'camera') == ['0']
+    # 2026-12-27: the entry under test names its switches without a number (that is 1) for room; what it tries is in no other entry.
+    assert ask(entry['camera'], '5gx', 'loc', 'turn') == ['1', '1', '0']
+    for name in ('look', 'quiet', 'plain'):
+        assert ask(entry[name], 'camera', '5gx', 'loc', 'turn') == ['0', '0', '0', '0'], name
+    assert ask(main, '5gx', 'loc', 'turn') == ['0', '0', '0']
     assert ask('surface-on=ufs', *names) == ['0', '0', '0', '0', '1', '0'] and ask('-v', *names) == ['0'] * 6
     names = ('cover', 'touch', 'perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     assert ask('surface-on=covers,cov,wifi:x,perf:2 surface-bt=1 surface-touch=0', *names) == ['0', '0', '2', '0', '1', '0', '0', '0']
