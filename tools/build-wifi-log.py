@@ -178,6 +178,8 @@ PLACE = ("seen=0; round=0; while [ $round -lt 90 ] && [ $seen -lt 2 ]; do round=
 # setting enableWSAA of com.apple.CoreDisplay is set (Dippy1234/blade-native27 found the window server's load halved with it off at a scaled size;
 # 'sudo defaults write /Library/Preferences/com.apple.CoreDisplay enableWSAA -bool false' and a restart try it here, 'defaults delete' undoes it).
 SHAPE = "$(printf %s \"$v\" | /usr/bin/wc -c | /usr/bin/tr -d ' ') characters, $(printf %s \"$v\" | /usr/bin/fold -w 1 | /usr/bin/sort -u | /usr/bin/wc -l | /usr/bin/tr -d ' ') different"
+# Who wakes the cores: twice in a start, the fourteen programs with the most wake-ups of an idle core in ten seconds (their names, share
+# of a core and count; the kernel's own threads are one line, kernel_task).
 LOAD = ("/bin/sleep 61; tree=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null); "
         "v=$(echo \"$tree\" | /usr/bin/awk -F'\"' '$2 == \"IOPlatformSerialNumber\" {print $4; exit}'); serial=\"" + SHAPE + "\"; "
         "v=$(echo \"$tree\" | /usr/bin/awk -F'\"' '$2 == \"IOPlatformUUID\" {print $4; exit}'); uuid=\"" + SHAPE + "\"; "
@@ -186,6 +188,8 @@ LOAD = ("/bin/sleep 61; tree=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice 2>
         "echo \"Surface identity: serial number $serial; hardware UUID $uuid; MLB $mlb; ROM $rom; virtual machine $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null); "
         "model $(/usr/sbin/sysctl -n hw.model 2>/dev/null), $(/usr/sbin/sysctl -n hw.targettype 2>/dev/null)\" > /dev/console; "
         "round=0; while [ $round -lt 45 ]; do round=$((round + 1)); "
+        "if [ $round -eq 2 ] || [ $round -eq 6 ]; then /usr/bin/top -l 2 -s 10 -c d -n 14 -o idlew -stats command,cpu,idlew 2>/dev/null | "
+        "/usr/bin/awk '/^COMMAND/ {seen++; next} seen == 2 && NF {print}' | /usr/bin/cut -c1-70 | /usr/bin/sed 's/^/Surface wakeups (10 s): /' > /dev/console; fi; "
         "echo \"Surface load: window server $(/bin/ps -axo %cpu,comm | /usr/bin/awk '/WindowServer$/ {print $1; exit}') % of a core; enableWSAA "
         "$(/usr/bin/defaults read /Library/Preferences/com.apple.CoreDisplay enableWSAA 2>/dev/null || echo not set); battery "
         "$(/usr/bin/pmset -g batt 2>/dev/null | /usr/bin/grep -o '[0-9]*%; [a-zA-Z ]*' | /usr/bin/head -n 1) at $(/bin/date -u +%H:%M:%S)\" > /dev/console; /bin/sleep 61; done")

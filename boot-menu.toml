@@ -45,13 +45,15 @@ windows = "5  Windows, this once"
 # One thing that only looks: how the cores idle, and what the firmware offers for powering an idle core down (perf:4 with the framework's
 # diag=1: the CPU driver's own figures and the firmware's answers to three PSCI questions, read twice, at two and three minutes). Six cores
 # awake all the time are this machine's heat and battery drain; these figures say whether powering idle cores down is worth writing.
+# Build 3773fda: the firmware offers it, and the cores are woken thousands of times a second; so the readings are four now, a minute
+# apart, and in the third minute this port's Wi-Fi thread rests longer when idle (SurfaceWifiStack.cpp), the first suspect.
 # What was here before: the USB-C ports' reports (dp:1): the link works and reports are switched on, and plugging the charger brings no
 # message of that part (build acb139a: its only messages are the answers to the request); the rest waits for a display. The speed
 # controller's look (perf:2): done; the shared memory at the reference board's address differs from start to start and is no message
 # channel, the receive block's words are all zero, reading the transmit block restarts the machine (builds 7e8f5b8, acb139a).
 [[variant]]
 id = "look"
-title = "2  Under test: looks only: how the cores idle (three minutes, nothing to do)"
+title = "2  Under test: how the cores idle, and the Wi-Fi thread at rest (five and a half minutes, nothing to do)"
 add = ["surface-on=wifi:4,5g:3,audio:9,perf:4", "diag=1"]
 remove = ["surface-on"]
 

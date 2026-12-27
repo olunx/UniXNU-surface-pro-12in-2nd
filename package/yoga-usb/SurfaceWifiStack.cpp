@@ -229,6 +229,12 @@ kern_ctl_ref gControl;
 IOLock *gControlLock;
 Client *gClient;
 volatile uint32_t gWake;
+}
+namespace { volatile uint32_t surface_wifi_rest, surface_wifi_rested; }         // the trial switch, and how many longer rests were taken
+// For SurfacePerf.cpp's idle look (functions, as every other call between the two parts of this port is).
+extern "C" void surface_wifi_rest_set(unsigned on) { __atomic_store_n(&surface_wifi_rest, on ? 1u : 0u, __ATOMIC_RELEASE); }
+extern "C" unsigned surface_wifi_rest_count(void) { return __atomic_load_n(&surface_wifi_rested, __ATOMIC_RELAXED); }
+namespace {
 
 errno_t error(int status)
 {
@@ -297,7 +303,11 @@ int controlSend(void *, uint64_t session, const void *bytes, size_t length)
     const errno_t e = ctl_enqueuedata(gControl, unit, const_cast<void *>(bytes), length, CTL_DATA_EOR);     // with no lock of this file held
     return !e ? NW_CONTROL_SEND_OK : e == ENOBUFS || e == EWOULDBLOCK ? NW_CONTROL_SEND_AGAIN : NW_CONTROL_SEND_CLOSED;
 }
-void controlWake(void *) { __atomic_store_n(&gWake, 1u, __ATOMIC_RELEASE); }
+void controlWake(void *)
+{
+    __atomic_store_n(&gWake, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&surface_wifi_rest, __ATOMIC_RELAXED)) thread_wakeup(event_t(&gWake));      // the stack's thread may be in a longer rest
+}
 int controlStart()
 {
     gControlLock = IOLockAlloc();
@@ -459,8 +469,26 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
             gNetUp = 1;
         }
         if (__atomic_exchange_n(&gWake, 0u, __ATOMIC_ACQ_REL)) continue;
-        if (!busy) { IOSleep(1); slice = nowNs(); }
-        else if (nowNs() - slice >= 4000000) { thread_yield_to_preemption(); slice = nowNs(); }
+        // This thread looks at the card every millisecond for as long as the machine is up, with or without traffic: a thousand
+        // wake-ups a second of a core (build 3773fda: the cores' idle periods are nearly all under a millisecond). Under trial, off unless
+        // surface_wifi_rest is set (the idle look of SurfacePerf.cpp sets it for one of its minutes): after five idle looks it looks every
+        // 5 ms, after fifteen every 10 ms; any work, and a request from the system (controlWake), makes it quick again at once.
+        static unsigned idle;
+        if (!busy) {
+            ++idle;
+            const unsigned ms = !__atomic_load_n(&surface_wifi_rest, __ATOMIC_RELAXED) || idle <= 5 ? 1 : idle <= 15 ? 5 : 10;
+            if (ms == 1) IOSleep(1);
+            else {
+                __atomic_add_fetch(&surface_wifi_rested, 1u, __ATOMIC_RELAXED);
+                assert_wait_timeout(event_t(&gWake), THREAD_UNINT, ms * 1000u, NSEC_PER_USEC);
+                if (__atomic_load_n(&gWake, __ATOMIC_ACQUIRE)) (void)clear_wait(current_thread(), THREAD_AWAKENED);
+                else (void)thread_block(THREAD_CONTINUE_NULL);
+            }
+            slice = nowNs();
+        } else {
+            idle = 0;
+            if (nowNs() - slice >= 4000000) { thread_yield_to_preemption(); slice = nowNs(); }
+        }
         static uint64_t address;
         if (gNetUp && nowMs() >= address) { address = nowMs() + 20; ownAddress(); }
         static uint64_t follow;
