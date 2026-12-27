@@ -30,6 +30,7 @@ void surface_sleep_held(int held);
 void surface_sleep_person(void);
 void surface_sleep_light(int on);                           // 2: a person is here; the panel's light on again if the display's own sleep put it out
 void surface_perf_person(void);                             // SurfacePerf.cpp: a person is here, for the processor's speed
+extern volatile uint32_t surface_display_turned, surface_turn_way;   // surface_backlight_ctl.c: an upright display size in use, and which way up
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
 }
@@ -383,6 +384,8 @@ void touchDeliver(void *, const uint8_t *report, uint32_t length)
 {
     surface_sleep_light(2);                                 // a finger on the screen: as a key (coverInput)
     surface_perf_person();
+    // An upright display size in use (switch turn): the display driver says so and kern.surface_turn says which way up.
+    gTouch->pointer.turn = __atomic_load_n(&surface_display_turned, __ATOMIC_RELAXED) ? 1u + (surface_turn_way & 1u) : 0u;
     surface_touch_report(&gTouch->pointer, report, length, microseconds());
 }
 

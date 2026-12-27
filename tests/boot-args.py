@@ -60,12 +60,12 @@ with tempfile.TemporaryDirectory() as temp:
     day = entry['day']
     assert day == 'surface-on=wifi:4,5g:3,audio:9' and ask(day, *names) == ['0', '4', '0', '0', '0', '3'] and ask(day, 'audio', 'wifi-ref', 'dp') == ['9', '0', '0']
     # The everyday start has nothing that has not run on the device: none of the switches under test, and no AirDrop.
-    under_test = ('camera', '5gx', 'id', 'gc', 'nap')
-    assert ask(day, *under_test, 'turn', 'awdl') == ['0'] * 7 and 'awdl' not in day
+    under_test = ('camera', '5gx', 'id', 'gc', 'nap', 'turn')
+    assert ask(day, *under_test, 'awdl') == ['0'] * 7 and 'awdl' not in day
     # The start without a key: the everyday three, then every switch under test, each by its own name (surface-<name>=0 leaves one
     # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
     assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,' + ','.join(under_test) and ' awdl=1 ' in f' {main} '
-    assert ask(main, *names) == ['0', '4', '0', '0', '0', '3'] and ask(main, *under_test, 'turn', 'audio') == ['1'] * 5 + ['0', '9']
+    assert ask(main, *names) == ['0', '4', '0', '0', '0', '3'] and ask(main, *under_test, 'audio') == ['1'] * 6 + ['9']
     assert ask(main + ' surface-gc=0', 'gc', 'nap') == ['0', '1'] and ask(main.replace(',gc,', ',gc:2,'), 'gc') == ['2']
     # What the drivers do by default since build 9acee5b ran (sound with all the memory, the place in Maps, the retention state, the
     # Wi-Fi thread's rest) is named in no entry: a name there would only be a way to switch one off.

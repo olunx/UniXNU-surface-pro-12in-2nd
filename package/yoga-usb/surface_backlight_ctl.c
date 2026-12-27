@@ -43,6 +43,34 @@ surface_display_draws SYSCTL_HANDLER_ARGS
 	return 0;
 }
 
+/*
+ * 2026-12-27, switch turn: which way up an upright size is shown (SurfaceScale.h turned). 0: the picture's top at the panel's left
+ * edge; 1: at its right edge. The display driver reads it at every frame and the touch screen at every touch, so a change shows
+ * with the next picture. Any user may set it (the menu bar tool's switch). Without the switch turn the value does not exist.
+ */
+volatile uint32_t surface_turn_way;
+volatile uint32_t surface_display_turned;                  /* 1 while macOS draws an upright size; set by the display driver */
+extern unsigned surface_switch_get(const char *name, unsigned otherwise);
+
+static int
+surface_turn SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = (int)surface_turn_way;
+	if (surface_switch_get("turn", 0) == 0) {
+		return ENXIO;
+	}
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value < 0 || value > 1) {
+		return EINVAL;
+	}
+	surface_turn_way = (uint32_t)value;
+	return 0;
+}
+
 static int
 surface_brightness SYSCTL_HANDLER_ARGS
 {
@@ -59,5 +87,6 @@ surface_brightness SYSCTL_HANDLER_ARGS
 }
 
 SYSCTL_PROC(_kern, OID_AUTO, surface_display_draws, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_display_draws, "I", "Pixels across that macOS draws at, as the menu bar tool knows it");
+SYSCTL_PROC(_kern, OID_AUTO, surface_turn, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_turn, "I", "Which way up an upright display size is shown: 0 or 1");
 SYSCTL_PROC(_kern, OID_AUTO, surface_brightness, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_brightness, "I", "Panel brightness, 0 to 100");
 SYSCTL_INT(_kern, OID_AUTO, surface_display_off, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_display_off, 0, "Panel light out when macOS puts the display to sleep (1) or kept at its least (0)");

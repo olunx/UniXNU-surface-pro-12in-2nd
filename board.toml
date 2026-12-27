@@ -114,7 +114,7 @@ gmu-sid = 5
 volume = "SURFPRO12"
 size_mib = 200
 loader = "payload"
-title = "1  Under test: AirDrop, cameras, Apple account, 5G shown as 5G, GPU cache, sleep record"
+title = "1  Under test: AirDrop, upright screen, cameras, Apple account, 5G shown as 5G, GPU cache, sleep record"
 kernel_args = [
   # First Surface boot: no argument that makes the inherited X1E package touch
   # hardware (GPU, GPUCC/CX rail, USB device-mode console) is passed.
@@ -159,8 +159,9 @@ kernel_args = [
   #   camera  the cameras as cameras of macOS        5gx  5G called 5G, not LTE        id  this machine's own serial number
   #   gc      the GPU's share of the chip's system cache (gc:2: the cache controller's side only)
   #   nap     a record of what is running as the machine goes to sleep and comes back (reads only)
+  #   turn    one upright display size on offer (780 x 1170 points); chosen, the picture is turned by a quarter as it is copied
   # awdl=1 below is AirDrop: the framework's kernel and UniXNU-sheng's files read it by that name.
-  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,gc,nap",
+  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,gc,nap,turn",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",
