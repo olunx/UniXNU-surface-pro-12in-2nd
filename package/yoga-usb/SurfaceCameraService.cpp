@@ -39,7 +39,7 @@ int surface_camera_stream_start(unsigned which, uint32_t out[4]);
 void surface_camera_stream_stop(void);
 int surface_camera_stream_wait(uint64_t last, uint32_t ms, uint64_t out[3]);
 unsigned surface_camera_known(void);
-void surfaceCameraPublish(void);
+void surface_camera_service_probe(void);
 }
 
 namespace {
@@ -195,8 +195,11 @@ public:
 };
 OSDefineMetaClassAndStructors(SurfaceCamera, IOService)
 
-// From the start of the port's own drivers (YogaUsbTransport.cpp). Nothing of the cameras is touched here.
-void surfaceCameraPublish(void)
+// With the port's other drivers, when the display has started (YogaDisplay.cpp), and not where the system disk starts: that is
+// before the kernel's device layer is up, and registering a class there stopped the start (boot 31 of 2026-12-27, key 3, build
+// c0c3b2d: a kernel data abort at address 0 a second and a half in, right after "Surface power: handler installed"; the same
+// moment's own report has no service iterator yet). Nothing of the cameras is touched here.
+void surface_camera_service_probe(void)
 {
     static uint32_t once;
     if (surfaceSwitch("camera") != 1u || __atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;

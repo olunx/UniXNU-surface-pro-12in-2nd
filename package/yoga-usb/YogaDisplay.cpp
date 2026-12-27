@@ -72,6 +72,7 @@ extern void surface_audio_probe(void);
 extern void surface_sleep_probe(void);
 extern void surface_ufs_probe(void);
 extern void surface_backlight_probe(void);
+extern void surface_camera_service_probe(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 IOService *native_legacy_display_allocate(void);
 
@@ -199,6 +200,7 @@ void native_legacy_display_late_probe(void) {
     surface_sleep_probe();
     surface_ufs_probe();
     surface_backlight_probe();
+    surface_camera_service_probe();
 }
 
 bool native_legacy_gop_mapping_observed(IOService *, IOMemoryMap *map, uint32_t w, uint32_t h) {
