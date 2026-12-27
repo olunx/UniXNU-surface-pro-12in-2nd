@@ -404,6 +404,10 @@ JOBS="$(sysctl -n hw.ncpu)" \
 bash "$UNIXNU_OUT_DIR/tree/scripts/build-darwinboot.sh"
 fi
 
+# This machine's own identity for macOS (serial number, board number, network identifier): made once, random, private to this
+# computer; the kernel uses it only in a menu entry with the switch "id". The bundle then holds it: do not upload the bundle.
+python3 UniXNU-surface-pro-12in-2nd/tools/make-identity.py "$WORK/private/identity.env"
+
 data_seed="$RUNNER_TEMP/yoga-data.dbr"
 if [[ -f "$WORK/private/account-data.dbr" ]]; then
     # Made by tools/add-macos-account.py: the same first-install volume with the owner's account in it.
@@ -449,6 +453,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
     --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
     --root-policies "$UNIXNU_OUT_DIR/tree/build/sheng-source-storage/root-policies.bin" \
     --data-seed "$data_seed" \
+    --identity "$WORK/private/identity.env" \
     --wireless-fw "$RUNNER_TEMP/wireless-fw.img" \
     --build-note "$build_note" \
     --trust-cache "$RUNNER_TEMP/yoga-owner.trustcache" \

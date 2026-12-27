@@ -159,6 +159,8 @@ def main():
                         '(tools/sign-boot.py): shim starts first, and --unixnu-efi and --darwinboot-efi are the signed programs')
     parser.add_argument('--output-dir', required=True, type=Path)
     parser.add_argument('--unique-chip-id', default='0x1122334455667788')
+    parser.add_argument('--identity', type=Path, help="the owner's private file of tools/make-identity.py: its three values travel in the device "
+                        'tree under names of this port, and the kernel uses them only with the switch "id"')
     args = parser.parse_args()
     usb_root = args.root_policies is not None
     if usb_root != (args.data_seed is not None) or usb_root != (args.trust_cache is not None):
@@ -213,6 +215,16 @@ def main():
     sys.path.insert(0, str(unixnu_root / 'scripts'))
     from unixnu import devicetree  # noqa: E402
 
+    if args.identity is not None:
+        # Under names nothing reads (patches/xnu/surface-own-identity.patch puts them in place, with the switch only). No value is printed.
+        import runpy
+        identity = runpy.run_path(str(Path(__file__).resolve().parent / 'make-identity.py'))
+        try:
+            own = identity['properties'](identity['read'](args.identity))
+        except (OSError, ValueError) as error:
+            raise SystemExit(f'identity: {args.identity} is not usable ({error})')
+        board_config.setdefault('adt', {}).setdefault('root', {}).setdefault('bytes', {}).update(own)
+        print(f'identity: {len(own)} values of {args.identity} are in the device tree (used only with the switch "id")')
     adt_bytes = devicetree.generate(dtb_path, board_config, unique_chip_id=args.unique_chip_id,
                                    root_policies=usb_root, data=usb_root, trust=usb_root,
                                    addon=args.gpu_addon is not None)

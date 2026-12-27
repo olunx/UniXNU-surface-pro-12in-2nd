@@ -25,3 +25,4 @@ surface-memsize-fitted.patch
 surface-shared-region-signal.patch
 surface-no-zero-cpu-frequency.patch
 surface-own-clock-name.patch
+surface-own-identity.patch

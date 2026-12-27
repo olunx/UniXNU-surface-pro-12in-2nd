@@ -1,0 +1,151 @@
+This machine's own identity, behind the switch "id" (2026-12-27, asked for by the owner for signing in to an Apple account). macOS here has no
+serial number (its length in the log is 0), no board number and no network identifier in NVRAM, which Apple's account services ask for. The
+build puts three values made on the owner's computer (tools/make-identity.py: random, well-formed, registered nowhere, kept in the owner's private
+directory and in no repository or log) into the device tree under names of this port's, which nothing reads. With the switch, and only then, the
+kernel puts them where the system looks before the NVRAM object is made: the root's serial-number and mlb-serial-number, and an NVRAM image of the
+V3 form with MLB and ROM in place of the empty one. Without the switch the kernel does what it did. The hardware UUID is made from other values
+and does not change. The places and the image's needs are from mccding/Snapdragon8Elite-Hackintosh (BSD-2-Clause-Patent); no value is printed.
+
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 76555f6..a291681 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -51,6 +51,7 @@
+ #include <libkern/c++/OSContainers.h>
+ #include <libkern/c++/OSSharedPtr.h>
+ #include <libkern/crypto/sha1.h>
++#include <libkern/crc.h>
+ #include <libkern/OSAtomic.h>
+ 
+ #if defined(__arm64__)
+@@ -2173,9 +2174,130 @@ IOPlatformExpertDevice::free()
+ 	}
+ }
+ 
++/*
++ * Surface: this machine's own identity, with the switch "id" only (surface-id=1, or id in the list surface-on).
++ *
++ * The device tree carries three values made on the owner's computer (tools/make-identity.py: random, in the form of a serial
++ * number, a board number and a network identifier; registered nowhere) under names of this port's, which nothing reads. With
++ * the switch they are put where the system looks: the root's serial-number and mlb-serial-number, and an NVRAM image of the
++ * V3 form holding MLB and ROM under the GUID 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14, in place of the empty one, before the
++ * NVRAM object is made from it. Without the switch nothing here changes anything. The image's layout is the kernel's own
++ * (IONVRAMV3Handler.cpp); that these are the values and the places is from mccding/Snapdragon8Elite-Hackintosh
++ * (tooling/adt/nvv3.py and make-piano-adt.py, BSD-2-Clause-Patent), which also found that the image needs /chosen/nvram-raw.
++ * No value is printed.
++ */
++static bool
++surfaceIdentityNamed(const char *list)
++{
++	for (const char *at = list; *at;) {
++		const char *end = at;
++		while (*end && *end != ',') {
++			end++;
++		}
++		const size_t length = (size_t)(end - at);
++		if ((length == 2 && at[0] == 'i' && at[1] == 'd') ||
++		    (length == 4 && at[0] == 'i' && at[1] == 'd' && at[2] == ':' && at[3] == '1')) {
++			return true;
++		}
++		at = *end ? end + 1 : end;
++	}
++	return false;
++}
++
++/* The image: a 24-byte header, then MLB and ROM, each a 36-byte header, its name and its value; 0xff to the end. Returns how many it holds. */
++static uint32_t
++surfaceIdentityBank(uint8_t *bank, uint32_t size, const uint8_t *board, uint32_t boardLength, const uint8_t *rom, uint32_t romLength)
++{
++	static const uint8_t guid[16] = {0x4d, 0x1e, 0xde, 0x05, 0x38, 0xc7, 0x4a, 0x6a, 0x9c, 0xc6, 0x4b, 0xcc, 0xa8, 0xb3, 0x8c, 0x14};
++	const char *const names[2] = {"MLB", "ROM"};
++	const uint8_t *const values[2] = {board, rom};
++	const uint32_t lengths[2] = {boardLength, romLength};
++	const uint32_t system = 0x4000;
++	uint32_t at = 24, count = 0;
++
++	if (size < 2 * system) {
++		return 0;
++	}
++	memset(bank, 0xff, size);
++	/* name 'NVV3', size, generation 1, {state 0, flags 0, version 1, reserved 0}, the system part's size, the common part's */
++	const uint32_t header[6] = {0x4e565633, size, 1, 0x00010000, system, size - system};
++	memcpy(bank, header, sizeof(header));
++	for (unsigned i = 0; i < 2; i++) {
++		const uint32_t nameSize = 4, length = lengths[i];
++		if (!values[i] || !length || length > 64 || at + 36 + nameSize + length > system) {
++			continue;
++		}
++		uint8_t *entry = bank + at;
++		const uint32_t crc = crc32(0, values[i], length);
++		entry[0] = 0xaa;        /* startId 0x55aa */
++		entry[1] = 0x55;
++		entry[2] = 0x7f;        /* state: added */
++		entry[3] = 0;
++		memset(entry + 4, 0, 4);        /* attributes */
++		memcpy(entry + 8, &nameSize, 4);
++		memcpy(entry + 12, &length, 4);
++		memcpy(entry + 16, guid, 16);
++		memcpy(entry + 32, &crc, 4);
++		memcpy(entry + 36, names[i], nameSize);
++		memcpy(entry + 36 + nameSize, values[i], length);
++		at += 36 + nameSize + length;
++		count++;
++	}
++	return count;
++}
++
++static void
++surfaceOwnIdentity(IORegistryEntry *root)
++{
++	uint32_t wanted = 0;
++	char list[96];
++
++	if (PE_parse_boot_argn("surface-id", &wanted, sizeof(wanted))) {
++		wanted = wanted == 1;
++	} else {
++		wanted = PE_parse_boot_arg_str("surface-on", list, sizeof(list)) && surfaceIdentityNamed(list);
++	}
++	if (!wanted) {
++		return;
++	}
++	OSData *serial = OSDynamicCast(OSData, root->getProperty("surface-serial-number"));
++	OSData *board = OSDynamicCast(OSData, root->getProperty("surface-mlb-serial-number"));
++	OSData *rom = OSDynamicCast(OSData, root->getProperty("surface-rom"));
++	const bool serialOk = serial && serial->getLength() == 32;
++	const bool boardOk = board && board->getLength() == 18;
++	bool nvramOk = false;
++
++	if (serialOk) {
++		root->setProperty("serial-number", serial);
++	}
++	if (boardOk) {
++		root->setProperty("mlb-serial-number", board);
++	}
++	IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
++	if (chosen && boardOk && rom && rom->getLength() == 6) {
++		uint32_t size = 0x10000, zero = 0;
++		uint8_t *bank = (uint8_t *)IOMallocData(size);
++		if (bank) {
++			/* the board number without its closing zero, as the image holds it */
++			if (surfaceIdentityBank(bank, size, (const uint8_t *)board->getBytesNoCopy(), 17,
++			    (const uint8_t *)rom->getBytesNoCopy(), 6) == 2) {
++				chosen->setProperty("nvram-bank-size", &size, sizeof(size));
++				chosen->setProperty("nvram-proxy-data", bank, size);
++				chosen->setProperty("nvram-raw", &zero, sizeof(zero));
++				nvramOk = true;
++			}
++			IOFreeData(bank, size);
++		}
++	}
++	OSSafeReleaseNULL(chosen);
++	IOLog("Surface identity: this machine's own values asked for: serial number %d, board number %d, NVRAM values %d\n",
++	    serialOk, boardOk, nvramOk);
++}
++
+ void
+ IOPlatformExpertDevice::configureDefaults( void )
+ {
++	surfaceOwnIdentity(this);
+ 	createNVRAM();
+ 	// Parse the serial-number data and publish a user-readable string
+ 	OSData* mydata = (OSData*) (getProperty("serial-number"));
