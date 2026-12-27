@@ -379,6 +379,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "2026-12-27, after 591bb5a: files this area shares were changed for the batch after build abe7fc0 (the late-class list and its test, the sound guard behind snd, menu entry 2 as a day, the watch of the power chips' lines, the READMEs); see input, audio, power and configuration. Nothing else of this area was touched.",
   "2026-12-27, after e46a174: files this area shares were changed for the look (a corrected comment in SurfacePerf.cpp; the start-up job of tools/build-wifi-log.py holds off idle sleep in the look's entry only); see power. Nothing else of this area was touched.",
   "2026-12-27: files this area shares were changed for other areas (the camera service's own thread, see input; the look's schedule, see power; the key status look, see input); nothing of the disks or the installer was touched, and the internal disk stays shut (tests/inner-shut.py).",
   "package/yoga-usb/SurfaceCameraService.cpp: 2026-12-27, the camera's service for macOS is no longer published from the system disk's start but with the other drivers (see diagnostics, boot 31). Nothing else specific to this area.",
