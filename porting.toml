@@ -1186,6 +1186,7 @@ procedure = [
   "Download the artifact surface-pro-12in-2nd-stage1-esp and extract it to a FAT32 EFI partition on a USB stick.",
 ]
 findings = [
+  "tools/build-cell-menu.py: changed on 2026-12-27 for the screen's sharp sizes in ErhaiStatus (host checks only; see the cellular area). Nothing else specific to this area.",
   "2026-12-27, host only: the add-on carries the cameras' extension (tools/build-camera.py: camera/SurfaceCamera.systemextension and Library/LaunchAgents/org.surface.camera.plist; see input). Its program's code hash joins the owner's trust record like every program of the archive, which is what makes the rights in its signature count. boot-menu.toml has the entry camera (key 3); the ways back are keys 4 and 5 and Windows is key 6.",
   "2026-12-27, host and emulator only: SURFACE_SECUREBOOT=1 in tools/build-local.sh (default 0) signs the two UEFI programs with the owner's key and packs shim in front of them (tools/sign-boot.py, tools/fetch-shim.py, tools/pack-stage1-esp.py --secure-boot; see firmware). Such a bundle has three files more on the first partition (EFI/BOOT/grubaa64.efi, EFI/BOOT/mmaa64.efi, EFI/UniXNU/mok.cer) and starts with Secure Boot off as well; the disk tool and the internal volume take a bundle's files as they are.",
   "scripts/build-yoga-usb-storage.py: changed on 2026-12-27 for the system cache's look and the cameras' colour numbers (host checks only; see the gpu and input areas for what and why). Nothing else specific to this area.",
