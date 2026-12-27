@@ -28,6 +28,7 @@ bool yogaUsbDataSync();
 // The last thing before the machine goes off: the disk writes its cache out, if the bus can still be had.
 void yogaUsbBeforePowerOff();
 void surfacePowerInstall();
+extern "C" void surfaceCameraPublish(void);   // SurfaceCameraService.cpp: the cameras for macOS, when asked for (camera:1)
 void surfaceIdleInstall();      // SurfaceIdle.cpp: idle cores in the firmware's retention state, when asked for
 void yogaSampleReport();
 uint64_t yogaWriterProgress();

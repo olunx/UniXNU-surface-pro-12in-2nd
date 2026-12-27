@@ -324,6 +324,9 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-service.py "$SURFACE_WIFI_C
 say "Build the status tool in the menu bar (ErhaiStatus with the 5G switches; its sources are fetched the first time)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-cell-menu.py "$RUNNER_TEMP/cell-menu" "$WORK/cache/erhai-status"
 
+say "Build the cameras' extension for macOS (used only with the start entry for the cameras)"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-camera.py "$RUNNER_TEMP/camera"
+
 say "Write the display's list of sharp sizes for System Settings"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-display-sizes.py "$RUNNER_TEMP/display-sizes"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-wifi-log.py "$RUNNER_TEMP/wifi-log"
@@ -340,7 +343,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --base-trust "$RUNNER_TEMP/yoga.trustcache" \
     --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
     --wifi-service "$RUNNER_TEMP/wifi-service" \
-    --extra "$RUNNER_TEMP/cell-menu" \
+    --extra "$RUNNER_TEMP/cell-menu" --extra "$RUNNER_TEMP/camera" \
     --extra "$RUNNER_TEMP/bluetooth-service" \
     --extra "$RUNNER_TEMP/display-sizes" \
     --extra "$RUNNER_TEMP/wifi-log" \

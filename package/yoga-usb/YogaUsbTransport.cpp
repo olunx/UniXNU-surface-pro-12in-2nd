@@ -208,6 +208,7 @@ static bool innerStart(const char **reason)
     yoga_bootlog_start();
     surfacePowerInstall();
     surfaceIdleInstall();
+    surfaceCameraPublish();
     yoga_cdc_start();
     return true;
 }
@@ -428,6 +429,7 @@ bool yogaUsbStart(const char **reason)
     yoga_bootlog_start();
     surfacePowerInstall();
     surfaceIdleInstall();
+    surfaceCameraPublish();
     yoga_cdc_start();                                       // the log over a USB cable, if asked for (package/yoga-cdc)
     return true;
 }

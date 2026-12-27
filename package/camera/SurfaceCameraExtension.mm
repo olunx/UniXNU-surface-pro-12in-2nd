@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The Surface Pro 12-inch's cameras as cameras of macOS: a CoreMediaIO camera extension. Written 2026-12-27 without a Mac to
+// compile it on and without the machine; tools/build-camera.py builds it and leaves it out when it does not compile.
+//
+// How macOS comes to use it is the OPPO Pad Mini port's way (GuangYiDing/OPPO-Pad-Mini-macOS-Release, tools/tablet/OPDCamera,
+// BSD-2-Clause-Patent), which runs under the same macOS 27.3: the bundle is not activated as a system extension; a job of the
+// logged-in user names it to CoreMediaIO's register assistant (the job's LaunchEvents), and its rights are those of its own
+// signature, which the owner's trust record makes valid. The classes below are the ones CoreMediaIO's public interface asks
+// of every camera extension (provider, device, stream). No program of Apple's is changed.
+//
+// The pictures come from this port's kernel (package/yoga-usb/SurfaceCameraService.cpp): ten-bit raw as the sensor sends it,
+// in memory the kernel maps here read-only. One picture is copied out at once (the kernel's writer comes round to its place
+// again), made colour by the port's own conversion (package/yoga-usb/surface_colour.c, the same code the kernel's test uses)
+// and handed to CoreMediaIO as BGRA. Nothing of a picture is written anywhere or logged; the log has counts alone. The sensor
+// is on, and its light with it, only while a program has the stream started.
+#import <CoreMedia/CoreMedia.h>
+#import <CoreMediaIO/CoreMediaIO.h>
+#import <CoreVideo/CoreVideo.h>
+#import <Foundation/Foundation.h>
+#import <IOKit/IOKitLib.h>
+#import <IOKit/audio/IOAudioTypes.h>
+#import <os/log.h>
+
+#include <atomic>
+#include <cstring>
+#include <mach/mach.h>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+extern "C" {
+#include "surface_colour.h"
+}
+
+static os_log_t gLog;
+
+namespace {
+constexpr uint32_t kWidth = 1920, kHeight = 1080;           // what is offered, cut from the middle of the sensor's picture
+constexpr uint16_t kNoLight = 64;                           // of 1023: this machine's dark pictures (the kernel's colour line shows it)
+constexpr size_t kSlices = 4;
+
+// The kernel's service (SurfaceCameraService.cpp): calls with numbers alone, and the pictures' memory.
+class Kernel {
+    io_connect_t connection_ = IO_OBJECT_NULL;
+    const uint8_t *memory_ = nullptr;
+    size_t bytes_ = 0;
+
+public:
+    bool open()
+    {
+        if (connection_ != IO_OBJECT_NULL) return true;
+        io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("SurfaceCamera"));
+        if (service == IO_OBJECT_NULL) return false;
+        kern_return_t r = IOServiceOpen(service, mach_task_self(), 0, &connection_);
+        IOObjectRelease(service);
+        if (r != KERN_SUCCESS) {
+            connection_ = IO_OBJECT_NULL;
+            return false;
+        }
+        mach_vm_address_t at = 0;
+        mach_vm_size_t size = 0;
+        r = IOConnectMapMemory64(connection_, 0, mach_task_self(), &at, &size, kIOMapAnywhere | kIOMapReadOnly);
+        if (r != KERN_SUCCESS || !at) {
+            IOServiceClose(connection_);
+            connection_ = IO_OBJECT_NULL;
+            return false;
+        }
+        memory_ = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(at));
+        bytes_ = static_cast<size_t>(size);
+        return true;
+    }
+
+    // Bit 0: the front camera is there, bit 1: the rear one. 0 without the service (the kernel's switch is off).
+    uint32_t cameras()
+    {
+        uint64_t out[3] = {};
+        uint32_t count = 3;
+        if (!open() || IOConnectCallScalarMethod(connection_, 0, nullptr, 0, out, &count) != KERN_SUCCESS || out[0] != 1) return 0;
+        return static_cast<uint32_t>(out[1]) & 3u;
+    }
+
+    bool start(uint32_t which, surface_colour_raw *shape, uint32_t *pictureBytes)
+    {
+        const uint64_t in[1] = { which };
+        uint64_t out[4] = {};
+        uint32_t count = 4;
+        if (!open() || IOConnectCallScalarMethod(connection_, 1, in, 1, out, &count) != KERN_SUCCESS) return false;
+        shape->bytes = nullptr;
+        shape->width = static_cast<uint32_t>(out[0]);
+        shape->height = static_cast<uint32_t>(out[1]);
+        shape->stride = static_cast<uint32_t>(out[2]);
+        shape->pattern = SURFACE_COLOUR_GRBG;               // both sensors, as the kernel's colour line says
+        *pictureBytes = static_cast<uint32_t>(out[3]);
+        const bool fits = shape->width >= kWidth && shape->height >= kHeight && *pictureBytes && *pictureBytes <= bytes_ &&
+            static_cast<uint64_t>(shape->stride) * shape->height <= *pictureBytes;
+        if (!fits) stop();
+        return fits;
+    }
+
+    void stop()
+    {
+        if (connection_ != IO_OBJECT_NULL) IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr);
+    }
+
+    // 0: a picture, copied to `to`; 1: none yet; -1: the stream has ended.
+    int next(uint64_t *last, uint32_t pictureBytes, uint8_t *to)
+    {
+        const uint64_t in[2] = { *last, 200 };
+        uint64_t out[3] = {};
+        uint32_t count = 3;
+        const kern_return_t r = IOConnectCallScalarMethod(connection_, 3, in, 2, out, &count);
+        if (r == kIOReturnTimeout) return 1;
+        if (r != KERN_SUCCESS) return -1;
+        *last = out[0];
+        if (out[1] > bytes_ || pictureBytes > bytes_ - out[1]) return 1;
+        memcpy(to, memory_ + out[1], pictureBytes);
+        return 0;
+    }
+};
+
+Kernel gKernel;
+std::atomic<bool> gTaken{false};                            // one stream at a time: the kernel has one receiver
+}  // namespace
+
+@interface SurfaceCameraStream : NSObject <CMIOExtensionStreamSource>
+@property (nonatomic, strong) CMIOExtensionStream *stream;
+- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name streamID:(NSUUID *)streamID;
+@end
+
+@implementation SurfaceCameraStream {
+    uint32_t _which;
+    CMIOExtensionStreamFormat *_format;
+    CVPixelBufferPoolRef _pool;
+    std::thread _worker;
+    std::atomic<bool> _running, _over;                      // started; and its thread has ended by itself
+    std::mutex _control;
+}
+
+- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name streamID:(NSUUID *)streamID {
+    self = [super init];
+    if (!self) return nil;
+    _which = which;
+    _running = false;
+    _over = false;
+    CMVideoFormatDescriptionRef description = nullptr;
+    CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCVPixelFormatType_32BGRA, kWidth, kHeight, nullptr, &description);
+    if (description) {
+        _format = [[CMIOExtensionStreamFormat alloc] initWithFormatDescription:description
+                                                              maxFrameDuration:CMTimeMake(1, 30)
+                                                              minFrameDuration:CMTimeMake(1, 30)
+                                                           validFrameDurations:nil];
+        CFRelease(description);
+    }
+    NSDictionary *buffers = @{
+        (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+        (id)kCVPixelBufferWidthKey : @(kWidth),
+        (id)kCVPixelBufferHeightKey : @(kHeight),
+        (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+    };
+    CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)buffers, &_pool);
+    _stream = [[CMIOExtensionStream alloc] initWithLocalizedName:name
+                                                        streamID:streamID
+                                                       direction:CMIOExtensionStreamDirectionSource
+                                                       clockType:CMIOExtensionStreamClockTypeHostTime
+                                                          source:self];
+    return self;
+}
+
+- (void)dealloc {
+    [self halt];
+    if (_pool) CVPixelBufferPoolRelease(_pool);
+}
+
+- (NSArray<CMIOExtensionStreamFormat *> *)formats {
+    return _format ? @[_format] : @[];
+}
+
+- (NSSet<CMIOExtensionProperty> *)availableProperties {
+    return [NSSet setWithObjects:CMIOExtensionPropertyStreamActiveFormatIndex, CMIOExtensionPropertyStreamFrameDuration, nil];
+}
+
+- (CMIOExtensionStreamProperties *)streamPropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
+    CMIOExtensionStreamProperties *answer = [CMIOExtensionStreamProperties streamPropertiesWithDictionary:@{}];
+    if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) answer.activeFormatIndex = @0;
+    if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) {
+        answer.frameDuration = CFBridgingRelease(CMTimeCopyAsDictionary(CMTimeMake(1, 30), kCFAllocatorDefault));
+    }
+    return answer;
+}
+
+- (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)streamProperties error:(NSError **)outError {
+    return YES;
+}
+
+- (BOOL)authorizedToStartStreamForClient:(CMIOExtensionClient *)client {
+    return YES;                                             // CoreMediaIO has asked the person before it comes here
+}
+
+// One picture after the other until told to stop or the kernel's stream ends.
+- (void)runWithShape:(surface_colour_raw)shape bytes:(uint32_t)pictureBytes {
+    std::vector<uint8_t> raw(pictureBytes);
+    shape.bytes = raw.data();
+    const uint32_t left = ((shape.width - kWidth) / 2) & ~1u, top = ((shape.height - kHeight) / 2) & ~1u;
+    surface_colour colour;
+    surface_colour_begin(&colour, kNoLight);
+    uint64_t last = 0, sent = 0;
+    const surface_colour_raw *rawShape = &shape;
+    const surface_colour *weights = &colour;
+    while (_running.load()) {
+        const int got = gKernel.next(&last, pictureBytes, raw.data());
+        if (got < 0) break;
+        if (got > 0) continue;
+        uint32_t mean[4] = {};
+        surface_colour_sites(&shape, 8, mean);
+        surface_colour_balance(&colour, shape.pattern, mean);
+        CVPixelBufferRef buffer = nullptr;
+        if (!_pool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &buffer) != kCVReturnSuccess || !buffer) continue;
+        if (CVPixelBufferLockBaseAddress(buffer, 0) == kCVReturnSuccess) {
+            uint8_t *out = static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(buffer));
+            const uint32_t outStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRow(buffer));
+            // Four bands of rows at once; each begins on an even row, as the conversion asks.
+            dispatch_apply(kSlices, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t slice) {
+                const uint32_t from = static_cast<uint32_t>(slice * kHeight / kSlices) & ~1u;
+                const uint32_t to = slice + 1 == kSlices ? kHeight : static_cast<uint32_t>((slice + 1) * kHeight / kSlices) & ~1u;
+                surface_colour_bgra(weights, rawShape, left, top + from, kWidth, to - from, out + static_cast<size_t>(from) * outStride, outStride);
+            });
+            CVPixelBufferUnlockBaseAddress(buffer, 0);
+            CMVideoFormatDescriptionRef description = nullptr;
+            if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, buffer, &description) == noErr && description) {
+                CMSampleTimingInfo timing = {};
+                timing.duration = CMTimeMake(1, 30);
+                timing.presentationTimeStamp = CMClockGetTime(CMClockGetHostTimeClock());
+                timing.decodeTimeStamp = kCMTimeInvalid;
+                CMSampleBufferRef sample = nullptr;
+                if (CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, buffer, true, nullptr, nullptr, description, &timing, &sample) == noErr && sample) {
+                    [_stream sendSampleBuffer:sample
+                                discontinuity:CMIOExtensionStreamDiscontinuityFlagNone
+                        hostTimeInNanoseconds:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)];
+                    CFRelease(sample);
+                    ++sent;
+                }
+                CFRelease(description);
+            }
+        }
+        CVPixelBufferRelease(buffer);
+    }
+    memset(raw.data(), 0, raw.size());                      // the copy of the last picture does not stay in memory
+    os_log(gLog, "camera %u: stream over after %llu pictures", _which, sent);
+    _over = true;
+}
+
+// With _control held. Ends the thread, has the kernel switch the sensor off, and gives the receiver back.
+- (void)haltLocked {
+    if (!_running.exchange(false)) return;
+    if (_worker.joinable()) _worker.join();
+    gKernel.stop();
+    gTaken = false;
+}
+
+- (void)halt {
+    std::lock_guard<std::mutex> lock(_control);
+    [self haltLocked];
+}
+
+- (BOOL)startStreamAndReturnError:(NSError **)outError {
+    std::lock_guard<std::mutex> lock(_control);
+    if (_running.load() && !_over.load()) return YES;
+    [self haltLocked];                                      // a stream the kernel ended (no pictures for five seconds) is begun again
+    surface_colour_raw shape = {};
+    uint32_t pictureBytes = 0;
+    // The other camera's stream, if it runs, has the kernel's one receiver: this start is refused, as a camera in use is.
+    if (gTaken.exchange(true)) {
+        if (outError) *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:kCMIOHardwareNotRunningError userInfo:nil];
+        return NO;
+    }
+    if (!gKernel.start(_which, &shape, &pictureBytes)) {
+        gTaken = false;
+        os_log_error(gLog, "camera %u: the kernel did not start a stream", _which);
+        if (outError) *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:kCMIOHardwareNotRunningError userInfo:nil];
+        return NO;
+    }
+    os_log(gLog, "camera %u: stream of %ux%u raw, shown as %ux%u", _which, shape.width, shape.height, kWidth, kHeight);
+    _over = false;
+    _running = true;
+    SurfaceCameraStream *me = self;
+    _worker = std::thread([me, shape, pictureBytes]() {
+        @autoreleasepool {
+            [me runWithShape:shape bytes:pictureBytes];
+        }
+    });
+    return YES;
+}
+
+- (BOOL)stopStreamAndReturnError:(NSError **)outError {
+    [self halt];
+    return YES;
+}
+@end
+
+@interface SurfaceCameraDevice : NSObject <CMIOExtensionDeviceSource>
+@property (nonatomic, strong) CMIOExtensionDevice *device;
+@property (nonatomic, strong) SurfaceCameraStream *source;
+@property (nonatomic, copy) NSString *model;
+@property (nonatomic) BOOL first;
+- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID streamID:(NSString *)streamID first:(BOOL)first;
+@end
+
+@implementation SurfaceCameraDevice
+- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID streamID:(NSString *)streamID first:(BOOL)first {
+    self = [super init];
+    if (!self) return nil;
+    _model = [model copy];
+    _first = first;
+    _device = [[CMIOExtensionDevice alloc] initWithLocalizedName:name deviceID:[[NSUUID alloc] initWithUUIDString:deviceID] legacyDeviceID:nil source:self];
+    _source = [[SurfaceCameraStream alloc] initWithCamera:which name:[name stringByAppendingString:@" Stream"] streamID:[[NSUUID alloc] initWithUUIDString:streamID]];
+    NSError *error = nil;
+    if (![_device addStream:_source.stream error:&error]) os_log_error(gLog, "camera %u: no stream: %{public}@", which, error);
+    return self;
+}
+
+- (NSSet<CMIOExtensionProperty> *)availableProperties {
+    return [NSSet setWithObjects:CMIOExtensionPropertyDeviceModel, CMIOExtensionPropertyDeviceTransportType, CMIOExtensionPropertyDeviceCanBeDefaultInputDevice, nil];
+}
+
+- (CMIOExtensionDeviceProperties *)devicePropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
+    CMIOExtensionDeviceProperties *answer = [CMIOExtensionDeviceProperties devicePropertiesWithDictionary:@{}];
+    if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) answer.model = _model;
+    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) answer.transportType = @(kIOAudioDeviceTransportTypeBuiltIn);
+    if ([properties containsObject:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice]) {
+        [answer setPropertyState:[CMIOExtensionPropertyState propertyStateWithValue:@(_first)] forProperty:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice];
+    }
+    return answer;
+}
+
+- (BOOL)setDeviceProperties:(CMIOExtensionDeviceProperties *)deviceProperties error:(NSError **)outError {
+    return YES;
+}
+@end
+
+@interface SurfaceCameraProvider : NSObject <CMIOExtensionProviderSource>
+@property (nonatomic, strong) CMIOExtensionProvider *provider;
+@property (nonatomic, strong) NSMutableArray<SurfaceCameraDevice *> *devices;
+- (instancetype)initWithClientQueue:(dispatch_queue_t)queue;
+@end
+
+@implementation SurfaceCameraProvider
+- (instancetype)initWithClientQueue:(dispatch_queue_t)queue {
+    self = [super init];
+    if (!self) return nil;
+    _provider = [[CMIOExtensionProvider alloc] initWithSource:self clientQueue:queue];
+    _devices = [NSMutableArray array];
+    // Only the cameras the kernel has; none when its switch is off, and macOS then has no camera, as before.
+    const uint32_t cameras = gKernel.cameras();
+    if (cameras & 1u) {
+        [_devices addObject:[[SurfaceCameraDevice alloc] initWithCamera:0 name:@"Surface Front Camera" model:@"Surface Pro 12-inch OV02C10"
+                                                              deviceID:@"5F0C0001-12A2-4150-8C10-500000000001" streamID:@"5F0C0001-12A2-4150-8C10-500000000011" first:YES]];
+    }
+    if (cameras & 2u) {
+        [_devices addObject:[[SurfaceCameraDevice alloc] initWithCamera:1 name:@"Surface Rear Camera" model:@"Surface Pro 12-inch OV13B10"
+                                                              deviceID:@"5F0C0002-12A2-4150-8B10-500000000002" streamID:@"5F0C0002-12A2-4150-8B10-500000000012" first:NO]];
+    }
+    for (SurfaceCameraDevice *device in _devices) {
+        NSError *error = nil;
+        if (![_provider addDevice:device.device error:&error]) os_log_error(gLog, "a camera was not added: %{public}@", error);
+    }
+    os_log(gLog, "cameras from the kernel: %x", cameras);
+    return self;
+}
+
+- (BOOL)connectClient:(CMIOExtensionClient *)client error:(NSError **)outError {
+    return YES;
+}
+
+- (void)disconnectClient:(CMIOExtensionClient *)client {
+}
+
+- (NSSet<CMIOExtensionProperty> *)availableProperties {
+    return [NSSet setWithObjects:CMIOExtensionPropertyProviderName, CMIOExtensionPropertyProviderManufacturer, nil];
+}
+
+- (CMIOExtensionProviderProperties *)providerPropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
+    CMIOExtensionProviderProperties *answer = [CMIOExtensionProviderProperties providerPropertiesWithDictionary:@{}];
+    if ([properties containsObject:CMIOExtensionPropertyProviderName]) answer.name = @"Surface Cameras";
+    if ([properties containsObject:CMIOExtensionPropertyProviderManufacturer]) answer.manufacturer = @"UniXNU Surface Pro 12-inch";
+    return answer;
+}
+
+- (BOOL)setProviderProperties:(CMIOExtensionProviderProperties *)providerProperties error:(NSError **)outError {
+    return YES;
+}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        gLog = os_log_create("org.surface.camera", "extension");
+        SurfaceCameraProvider *source = [[SurfaceCameraProvider alloc] initWithClientQueue:dispatch_queue_create("org.surface.camera.clients", DISPATCH_QUEUE_SERIAL)];
+        [CMIOExtensionProvider startServiceWithProvider:source.provider];
+        CFRunLoopRun();
+    }
+    return 0;
+}
