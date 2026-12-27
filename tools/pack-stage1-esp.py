@@ -155,6 +155,8 @@ def main():
     parser.add_argument('--wireless-fw', type=Path, help='image of tools/fetch-wireless-fw.py; travels in the bundle beside the EFI files')
     parser.add_argument('--trust-cache', type=Path)
     parser.add_argument('--gpu-addon', type=Path)
+    parser.add_argument('--secure-boot', type=Path, help='directory with shimaa64.efi, mmaa64.efi (tools/fetch-shim.py) and mok.cer '
+                        '(tools/sign-boot.py): shim starts first, and --unixnu-efi and --darwinboot-efi are the signed programs')
     parser.add_argument('--output-dir', required=True, type=Path)
     parser.add_argument('--unique-chip-id', default='0x1122334455667788')
     args = parser.parse_args()
@@ -215,7 +217,23 @@ def main():
                                    root_policies=usb_root, data=usb_root, trust=usb_root,
                                    addon=args.gpu_addon is not None)
 
-    shutil.copy2(args.unixnu_efi, boot_dir / 'BOOTAA64.EFI')
+    if args.secure_boot is None:
+        shutil.copy2(args.unixnu_efi, boot_dir / 'BOOTAA64.EFI')
+    else:
+        # For a start with Secure Boot on (tools/sign-boot.py): the firmware starts the Microsoft-signed shim, shim starts the
+        # loader under the one name it knows, and shim's key manager lies beside it for the one enrolment of mok.cer. With
+        # Secure Boot off the same files start as before, through shim. A program that is not signed would stop the start
+        # only once Secure Boot is on, so it is refused here.
+        for program in (args.unixnu_efi, args.darwinboot_efi):
+            data = program.read_bytes()
+            optional = struct.unpack_from('<I', data, 0x3c)[0] + 24
+            if struct.unpack_from('<II', data, optional + 112 + 32) == (0, 0) or b'.sbat\0\0\0' not in data[:struct.unpack_from('<I', data, optional + 60)[0]]:
+                raise SystemExit(f'--secure-boot: {program} is not signed by tools/sign-boot.py')
+        shutil.copy2(args.secure_boot / 'shimaa64.efi', boot_dir / 'BOOTAA64.EFI')
+        shutil.copy2(args.secure_boot / 'mmaa64.efi', boot_dir / 'mmaa64.efi')
+        shutil.copy2(args.unixnu_efi, boot_dir / 'grubaa64.efi')
+        shutil.copy2(args.secure_boot / 'mok.cer', esp_dir / 'EFI/UniXNU/mok.cer')
+        print('Secure Boot: shim starts first; the loader and DarwinBoot.efi carry the owner\'s signature; EFI/UniXNU/mok.cer is the key to enrol')
     shutil.copy2(args.darwinboot_efi, payloads_dir / 'DarwinBoot.efi')
 
     payload_cfg = board_config.get('payload', {})

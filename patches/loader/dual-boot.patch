@@ -1,8 +1,10 @@
 The loader's quiet start ([boot] quiet), its actions "windows", "internal-first" and "internal-remove", and the note macOS leaves for a start of Windows. SPDX-License-Identifier: BSD-2-Clause-Patent
 
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Boot.c b/package/UniXNUPkg/Library/UniXNULib/Boot.c
+index 4b1e737..6575335 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Boot.c
 +++ b/package/UniXNUPkg/Library/UniXNULib/Boot.c
-@@ -25,6 +25,12 @@
+@@ -25,6 +25,12 @@ RunAction (
        UniXNULog ("action: shutdown");
        gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
        break;
@@ -15,9 +17,21 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
      case UniXNUActionExit:
        UniXNULog ("action: exit");
        return EFI_SUCCESS;
+@@ -178,7 +184,9 @@ UniXNUBootEntry (
+   }
+ 
+   Image  = NULL;
++  UniXNUShimBegin ();
+   Status = gBS->LoadImage (FALSE, ImageHandle, Path, NULL, 0, &Image);
++  UniXNUShimEnd ();
+   FreePool (Path);
+   if (EFI_ERROR (Status)) {
+     if ((Status == EFI_SECURITY_VIOLATION) && (Image != NULL)) {
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Config.c b/package/UniXNUPkg/Library/UniXNULib/Config.c
+index 59db487..1ad4978 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Config.c
 +++ b/package/UniXNUPkg/Library/UniXNULib/Config.c
-@@ -1150,6 +1150,12 @@
+@@ -1150,6 +1150,12 @@ AddEntry (
        Entry->Action = UniXNUActionExit;
      } else if (AsciiStrCmp (Action, "tools") == 0) {
        Entry->Action = UniXNUActionTools;
@@ -30,7 +44,7 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
      } else {
        ConfigError (Config, "%a: unknown action '%a'", Origin, Action);
      }
-@@ -1390,6 +1396,7 @@
+@@ -1390,6 +1396,7 @@ ApplyRoot (
    Config->RotateSeconds   = (UINTN)MAX (0, TomlGetInteger (Boot, "rotate", 0));
    Config->FallbackTimeout = (UINTN)MAX (1, TomlGetInteger (Boot, "fallback_timeout", 10));
    Config->ConnectAll      = TomlGetBoolean (Boot, "connect_all", TRUE);
@@ -38,9 +52,25 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
  
    Ui              = TomlGet (Root, "ui");
    Config->Title   = UniXNUAsciiToUnicode (TomlGetString (Ui, "title", "UniXNU"));
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Inject.c b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+index 08f07b8..1130cfe 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Inject.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+@@ -90,7 +90,9 @@ UniXNUInjectDrivers (
+       continue;
+     }
+ 
++    UniXNUShimBegin ();
+     Status = gBS->LoadImage (FALSE, ImageHandle, Path, NULL, 0, &Image);
++    UniXNUShimEnd ();
+     FreePool (Path);
+     if (EFI_ERROR (Status)) {
+       //
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Internal.h b/package/UniXNUPkg/Library/UniXNULib/Internal.h
+index e3a1220..957426a 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Internal.h
 +++ b/package/UniXNUPkg/Library/UniXNULib/Internal.h
-@@ -203,7 +203,10 @@
+@@ -203,7 +203,10 @@ typedef enum {
    UniXNUActionReset,
    UniXNUActionShutdown,
    UniXNUActionExit,
@@ -52,7 +82,7 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
  } UNIXNU_ACTION;
  
  typedef struct {
-@@ -267,6 +270,7 @@
+@@ -267,6 +270,7 @@ typedef struct {
    UINTN          RotateSeconds;    ///< Idle highlight rotation step, 0 = off.
    UINTN          FallbackTimeout;  ///< Used when Timeout < 0 and no input exists.
    BOOLEAN        ConnectAll;       ///< ConnectController all handles after drivers.
@@ -60,10 +90,11 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
    //
    // [ui]
    //
-@@ -305,6 +309,30 @@
+@@ -304,6 +308,30 @@ typedef struct {
+   UINTN          KitsSkipped;
  } UNIXNU_CONFIG;
  
- /**
++/**
 +  Ask the firmware to start Windows once, and restart. Returns only when that failed.
 +**/
 +EFI_STATUS
@@ -87,13 +118,33 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
 +  IN BOOLEAN  First
 +  );
 +
-+/**
+ /**
    Find a config file on the boot volume or any other volume and parse it;
    fall back to the built-in configuration. Never fails.
- **/
+@@ -666,4 +694,18 @@ UniXNUMenuConfirm (
+   OUT UINTN      *Choice
+   );
+ 
++/**
++  Shim.c: around this loader's own LoadImage. When shim started the loader (Secure Boot on), the firmware's check of a
++  program asks shim first; without shim neither does anything.
++**/
++VOID
++UniXNUShimBegin (
++  VOID
++  );
++
++VOID
++UniXNUShimEnd (
++  VOID
++  );
++
+ #endif
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Main.c b/package/UniXNUPkg/Library/UniXNULib/Main.c
+index c54a57a..7486930 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Main.c
 +++ b/package/UniXNUPkg/Library/UniXNULib/Main.c
-@@ -46,6 +46,28 @@
+@@ -46,6 +46,28 @@ UniXNULog (
    }
  }
  
@@ -122,7 +173,7 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
  EFI_STATUS
  EFIAPI
  UniXNURun (
-@@ -83,6 +105,7 @@
+@@ -83,6 +105,7 @@ UniXNURun (
    // SimpleFileSystem and payload discovery reports that no payload exists.
    //
    UniXNUConnectAll ();
@@ -130,7 +181,7 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
  
    UniXNUConfigLoad (ImageHandle, &Config);
    UniXNULog (
-@@ -106,6 +129,24 @@
+@@ -106,6 +129,24 @@ UniXNURun (
    UniXNUInjectDrivers (ImageHandle, &Config, &Stats);
    UniXNUInjectAcpi (&Config, &Stats);
  
@@ -155,7 +206,7 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
    UniXNUUiInit (&Config, &Ui);
  
    UnicodeSPrint (
-@@ -118,7 +159,6 @@
+@@ -118,7 +159,6 @@ UniXNURun (
      (UINT32)Stats.AcpiInstalled
      );
  
@@ -163,6 +214,8 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
    for ( ; ;) {
      Index  = UniXNUMenuRun (&Ui, &Config, Countdown);
      Entry  = &Config.Entries[Index];
+diff --git a/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf b/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
+index 2128590..3b8fae4 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
 +++ b/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
 @@ -16,6 +16,7 @@
@@ -173,7 +226,7 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
    Config.c
    Font.c
    FontOcLike.c
-@@ -29,6 +30,10 @@
+@@ -29,6 +30,11 @@
    Ui.c
    UiOcLike.c
    Volume.c
@@ -181,10 +234,11 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
 +  Notes.h
 +  Once.c
 +  First.c
++  Shim.c
  
  [Packages]
    MdePkg/MdePkg.dec
-@@ -49,6 +54,7 @@
+@@ -49,6 +55,7 @@
  
  [Guids]
    gEfiFileInfoGuid                ## CONSUMES
@@ -192,3 +246,12 @@ The loader's quiet start ([boot] quiet), its actions "windows", "internal-first"
    gFdtTableGuid                   ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
    gLinuxEfiInitrdMediaGuid        ## SOMETIMES_PRODUCES
    gUniXNUBlockSliceGuid        ## SOMETIMES_PRODUCES
+@@ -62,6 +69,8 @@
+   gEfiGraphicsOutputProtocolGuid    ## SOMETIMES_CONSUMES
+   gEfiLoadedImageProtocolGuid       ## CONSUMES
+   gEfiLoadFile2ProtocolGuid         ## SOMETIMES_PRODUCES
++  gEfiSecurityArchProtocolGuid      ## SOMETIMES_CONSUMES
++  gEfiSecurity2ArchProtocolGuid     ## SOMETIMES_CONSUMES
+   gEfiSerialIoProtocolGuid          ## SOMETIMES_CONSUMES
+   gEfiSimpleFileSystemProtocolGuid  ## SOMETIMES_CONSUMES
+   gEfiSimpleTextInProtocolGuid      ## SOMETIMES_CONSUMES

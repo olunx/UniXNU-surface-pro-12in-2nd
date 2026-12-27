@@ -412,13 +412,35 @@ room="$(python3 UniXNU-surface-pro-12in-2nd/tools/kernel-room.py "$UNIXNU_OUT_DI
 build_note="{\"revision\": \"$(git -C "$DEVICE" rev-parse HEAD)\", \"room\": $room}"
 echo "$build_note"
 
+# SURFACE_SECUREBOOT=1 (not the default): a bundle that also starts with Secure Boot on, so that the red bar goes. The two
+# UEFI programs get the owner's own signature (the key is made once and stays in $WORK/private/secureboot; it is never put
+# into the bundle), and the Microsoft-signed shim is fetched to start them. Nothing changes on a disk until the bundle is
+# written there, and such a bundle starts with Secure Boot off as before. tools/sign-boot.py says what the key can do.
+loader_efi="$UNIXNU_OUT_DIR/package/Build/Out/AARCH64-RELEASE/UniXNU.efi"
+second_efi="$UNIXNU_OUT_DIR/tree/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi"
+secure_boot=""
+if [[ "${SURFACE_SECUREBOOT:-0}" == 1 ]]; then
+    say "Sign the loader and DarwinBoot.efi with your own key, for a start with Secure Boot on"
+    secure_boot="$RUNNER_TEMP/secure-boot"
+    rm -rf "$secure_boot"
+    mkdir -p "$secure_boot"
+    python3 UniXNU-surface-pro-12in-2nd/tools/sign-boot.py key "$WORK/private/secureboot"
+    python3 UniXNU-surface-pro-12in-2nd/tools/fetch-shim.py "$secure_boot" --cache "$WORK/cache/shim"
+    python3 UniXNU-surface-pro-12in-2nd/tools/sign-boot.py sign "$WORK/private/secureboot" "$loader_efi" "$secure_boot/grubaa64.efi" unixnu-surface
+    python3 UniXNU-surface-pro-12in-2nd/tools/sign-boot.py sign "$WORK/private/secureboot" "$second_efi" "$secure_boot/DarwinBoot.efi" darwinboot-surface
+    cp "$WORK/private/secureboot/mok.cer" "$secure_boot/mok.cer"
+    loader_efi="$secure_boot/grubaa64.efi"
+    second_efi="$secure_boot/DarwinBoot.efi"
+fi
+
 say "Seal and verify the USB root loader bundle"
 rm -rf stage1-out
 python3 UniXNU-surface-pro-12in-2nd/tools/pack-stage1-esp.py \
     --unixnu-root UniXNU \
     --device-root UniXNU-surface-pro-12in-2nd \
-    --unixnu-efi "$UNIXNU_OUT_DIR/package/Build/Out/AARCH64-RELEASE/UniXNU.efi" \
-    --darwinboot-efi "$UNIXNU_OUT_DIR/tree/build/DarwinBoot/RELEASE_CLANGPDB/AARCH64/DarwinBoot.efi" \
+    --unixnu-efi "$loader_efi" \
+    --darwinboot-efi "$second_efi" \
+    ${secure_boot:+--secure-boot "$secure_boot"} \
     --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
     --root-policies "$UNIXNU_OUT_DIR/tree/build/sheng-source-storage/root-policies.bin" \
     --data-seed "$data_seed" \
