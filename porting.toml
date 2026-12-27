@@ -368,6 +368,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/SurfaceModem.cpp: 2026-12-27, changed with the 5G name and generation for the menu, the 5G extension version under test in key 3 (5gx:1), or the READMEs' list of changes to Apple's programs (see cellular and packaging). Nothing else specific to this area.",
   "package/yoga-usb/surface_llcc.c: 2026-12-27, snprintf declared in the file after the owner's build stopped there (see diagnostics). Nothing else specific to this area.",
   "package/yoga-usb/SurfaceCamera.cpp: 2026-12-27, comma expressions made separate statements or a host test given its stand-ins, after the owner's build stopped at the host tests (see diagnostics). Nothing else specific to this area.",
   "package/camera/SurfaceCameraExtension.mm: changed on 2026-12-27 for the cameras as cameras of macOS (host checks only, off unless the start entry camera is chosen; see the input and packaging areas for what and why). Nothing else specific to this area.",
