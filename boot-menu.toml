@@ -42,21 +42,18 @@ windows = "5  Windows, this once"
 # that the clock does not follow the channel it writes ("levels learnt -1"), so it does nothing; --update-loader --args
 # "surface-on=wifi:4,5g:3,audio:9,perf:3" still starts it. "mem14g" is gone since build dba8f56: it is the main entry (board.toml).
 
-# Two things that only look, in one start (the owner, 2026-12-26: what can be tried together, together). dp:1: the USB-C ports' reports
-# from the control processor are listened to; build 967be92 showed the link to it up and the reports switched on, with nothing plugged
-# in or out during the start, so the charger is to be plugged in and out once. perf:2: the processor's speed controller's mailbox and
-# shared memory as found, then the first message to it. Build 7d0087c restarted twice, without a panic, about seven seconds into this
-# entry, where the speed controller's readings were, before the desktop and before the display part began; which access it was is not in
-# the log. So the readings now wait until 150 s after the start, after the ports' part, and each is named in the log five seconds before
-# it is made (SurfacePerf.cpp): a restart then names its cause. Build 7e8f5b8: it was the reading of the controller's transmit block, at
-# 167 s; that read is gone, the rest of the look goes on from there, and no message is written unless the shared memory looks like a
-# channel (it did not). No port report came with the charger; the channel's other messages are now logged by their headers. Asking a
-# display (dp:2) waits for a display.
+# One thing that only looks: how the cores idle, and what the firmware offers for powering an idle core down (perf:4 with the framework's
+# diag=1: the CPU driver's own figures and the firmware's answers to three PSCI questions, read twice, at two and three minutes). Six cores
+# awake all the time are this machine's heat and battery drain; these figures say whether powering idle cores down is worth writing.
+# What was here before: the USB-C ports' reports (dp:1): the link works and reports are switched on, and plugging the charger brings no
+# message of that part (build acb139a: its only messages are the answers to the request); the rest waits for a display. The speed
+# controller's look (perf:2): done; the shared memory at the reference board's address differs from start to start and is no message
+# channel, the receive block's words are all zero, reading the transmit block restarts the machine (builds 7e8f5b8, acb139a).
 [[variant]]
 id = "look"
-title = "2  Under test: USB-C port reports (plug the charger in and out), then the speed controller (may restart)"
+title = "2  Under test: looks only: how the cores idle (three minutes, nothing to do)"
+add = ["surface-on=wifi:4,5g:3,audio:9,perf:4", "diag=1"]
 remove = ["surface-on"]
-add = ["surface-on=wifi:4,5g:3,audio:9,perf:2,dp:1"]
 
 [[variant]]
 id = "quiet"

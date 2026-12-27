@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as temp:
     # processor's speed by load and the external display are the entry "tune", which is the main entry with those two.
     # 2026-12-26: "tune" restarted the machine twice; the display's part is an entry of its own, the speed's part is in none.
     assert ask(main, 'dp') == ['0'] and ask(entry['quiet'], 'dp', 'perf') == ['0', '0']
-    assert ask(entry['look'], 'perf', 'dp', 'wifi', '5g', 'audio') == ['2', '1', '4', '3', '9']          # both only look
+    assert ask(entry['look'], 'perf', 'dp', 'wifi', '5g', 'audio') == ['4', '0', '4', '3', '9']          # only looks
     assert ask(main, 'wifi-ref', 'audio', 'wifi') == ['0', '9', '4'] and ask(entry['plain'], 'wifi-ref', 'audio') == ['0', '0']
     assert 'surface-on' in tomllib.loads((root / 'boot-menu.toml').read_text())['variant'][1]['remove'] and ask(entry['quiet'], 'wifi', 'audio', '5g') == ['0', '0', '0']
     assert ask('surface-on=wifi-ref', 'wifi', 'wifi-ref') == ['0', '1'] and ask('surface-wifi-ref=0 surface-on=wifi-ref,wifi:4', 'wifi-ref', 'wifi') == ['0', '4']

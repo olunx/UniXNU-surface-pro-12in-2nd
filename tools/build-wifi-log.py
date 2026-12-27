@@ -151,13 +151,26 @@ LOCATION = (
 GROUP = (" | /usr/bin/sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +locationd\\[[0-9a-fx:]+\\] //' | " + MASK +
          " | /usr/bin/sed -E -e 's/0x[0-9A-Fa-f]+/<n>/g' -e 's/-?[0-9]+[.][0-9]+/<n>/g' -e 's/[0-9]{4,}/<n>/g' | /usr/bin/cut -c1-200 | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | "
          "/usr/bin/head -n 70 | /usr/bin/sed 's/^/Surface place: /' > /dev/console; ")
+# Build acb139a: listening found 0 lines twice, with the service switched on (its settings file says 1), and the job could not tell an
+# empty listening from one that failed. Third form, each part saying how much it saw: (a) all the service has written since the start,
+# markers too, by kind; (b) what Maps itself wrote about location in the last two minutes, by kind; (c) whether Maps is in the service's
+# list of clients and what is noted for it (key names and small numbers only); (d) the listening again, with the number of lines of any
+# kind it brought, so that "the listening saw nothing" and "the listening did not work" can be told apart.
 PLACE = ("seen=0; round=0; while [ $round -lt 90 ] && [ $seen -lt 2 ]; do round=$((round + 1)); /bin/sleep 20; "
          "if /usr/bin/pgrep -x Maps > /dev/null 2>&1; then seen=$((seen + 1)); "
-         "echo \"Surface place: Maps runs; location switched on: $(/usr/bin/defaults read /var/db/locationd/Library/Preferences/ByHost/com.apple.locationd LocationServicesEnabled 2>&1 | /usr/bin/tail -n 1 | /usr/bin/cut -c1-60)\" > /dev/console; "
          "/usr/bin/log stream --level debug --style compact --predicate 'process == \"locationd\"' > /private/tmp/surface-place.txt 2>&1 & listener=$!; "
          "/bin/sleep 50; kill $listener 2>/dev/null; "
-         "echo \"Surface place: the location service wrote $(/usr/bin/grep -c 'locationd\\[' /private/tmp/surface-place.txt) lines in 50 s\" > /dev/console; "
+         "echo \"Surface place: Maps runs; location switched on: $(/usr/bin/defaults read /var/db/locationd/Library/Preferences/ByHost/com.apple.locationd LocationServicesEnabled 2>&1 | /usr/bin/tail -n 1 | /usr/bin/cut -c1-60); "
+         "listening for 50 s brought $(/usr/bin/grep -c '' /private/tmp/surface-place.txt) lines, $(/usr/bin/grep -c 'locationd\\[' /private/tmp/surface-place.txt) of the service\" > /dev/console; "
          "/usr/bin/grep 'locationd\\[' /private/tmp/surface-place.txt" + GROUP +
+         "/usr/bin/log show --last boot --info --debug --style compact --predicate 'process == \"locationd\"' > /private/tmp/surface-place.txt 2>&1; "
+         "echo \"Surface place: since the start the service wrote $(/usr/bin/grep -c 'locationd\\[' /private/tmp/surface-place.txt) lines\" > /dev/console; "
+         "/usr/bin/grep 'locationd\\[' /private/tmp/surface-place.txt" + GROUP +
+         "/usr/bin/log show --last 2m --info --debug --style compact --predicate 'process == \"Maps\" AND (eventMessage CONTAINS[c] \"location\" OR subsystem CONTAINS[c] \"location\")' > /private/tmp/surface-place.txt 2>&1; "
+         "echo \"Surface place: Maps wrote $(/usr/bin/grep -c 'Maps\\[' /private/tmp/surface-place.txt) lines about location in two minutes\" > /dev/console; "
+         "/usr/bin/grep 'Maps\\[' /private/tmp/surface-place.txt | /usr/bin/sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +Maps\\[[0-9a-fx:]+\\] /Maps: /'" + GROUP.replace("/usr/bin/head -n 70", "/usr/bin/head -n 25") +
+         "/usr/bin/defaults read /var/db/locationd/clients 2>&1 | /usr/bin/grep -i -A 14 'com.apple.Maps.*= *{' | "
+         "/usr/bin/grep -E '= -?[0-9]{1,3};$|Maps|rror|does not exist' | /usr/bin/cut -c1-120 | /usr/bin/head -n 16 | /usr/bin/sed 's/^/Surface place: client: /' > /dev/console; "
          "/bin/rm -f /private/tmp/surface-place.txt; /bin/sleep 120; fi; done")
 # Who the machine says it is, for signing in to an Apple account (asked for by the owner, 2026-12-26), without any of it: how long the serial number
 # and the two values a Mac's messages service asks for are and how many different characters each has (a made-up one shows as few), whether the
@@ -172,9 +185,10 @@ LOAD = ("/bin/sleep 61; tree=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice 2>
         "v=$(/usr/sbin/nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM 2>/dev/null | /usr/bin/cut -f2); rom=\"" + SHAPE + "\"; v=; "
         "echo \"Surface identity: serial number $serial; hardware UUID $uuid; MLB $mlb; ROM $rom; virtual machine $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null); "
         "model $(/usr/sbin/sysctl -n hw.model 2>/dev/null), $(/usr/sbin/sysctl -n hw.targettype 2>/dev/null)\" > /dev/console; "
-        "round=0; while [ $round -lt 10 ]; do round=$((round + 1)); "
+        "round=0; while [ $round -lt 45 ]; do round=$((round + 1)); "
         "echo \"Surface load: window server $(/bin/ps -axo %cpu,comm | /usr/bin/awk '/WindowServer$/ {print $1; exit}') % of a core; enableWSAA "
-        "$(/usr/bin/defaults read /Library/Preferences/com.apple.CoreDisplay enableWSAA 2>/dev/null || echo not set)\" > /dev/console; /bin/sleep 61; done")
+        "$(/usr/bin/defaults read /Library/Preferences/com.apple.CoreDisplay enableWSAA 2>/dev/null || echo not set); battery "
+        "$(/usr/bin/pmset -g batt 2>/dev/null | /usr/bin/grep -o '[0-9]*%; [a-zA-Z ]*' | /usr/bin/head -n 1) at $(/bin/date -u +%H:%M:%S)\" > /dev/console; /bin/sleep 61; done")
 ICONS = ("{ /bin/ps -axo pid,etime,rss,comm | /usr/bin/grep iconservices | /usr/bin/grep -v grep; "
          "/usr/bin/log show --last 5m --info --style compact --predicate "
          "'process BEGINSWITH \"iconservices\" OR subsystem == \"com.apple.iconservices\"' 2>&1 | "

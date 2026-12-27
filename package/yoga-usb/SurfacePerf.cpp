@@ -26,6 +26,7 @@ extern int surface_cpu_governor;                            // surface_optim_ctl
 void surface_perf_person(void);
 }
 
+extern "C" unsigned armcpu_stats_row(unsigned index, char *row, unsigned size);     // UniXNU/ArmCpu: its statistics, one text row a call
 namespace {
 struct Page {
     volatile uint32_t *base = nullptr;
@@ -251,6 +252,23 @@ void body(void *, wait_result_t)
     for (unsigned n = 0; n < 8; ++n) (void)gSensors[n].open(0x0c22c000 + 0x1000 * n, 0x1000);
     gHot = hottest();
     IOLog("Surface CPU: %u MHz as the firmware left it, hottest %u.%u C\n", gBefore, gHot / 10, gHot % 10);
+    if (wanted == 4) {
+        // How the cores idle, and what the firmware offers for powering an idle core down: the framework's CPU driver keeps the figures (with
+        // boot-arg diag=1 also for each core: how long the idle periods are and what ends them) and asks the firmware once (PSCI version,
+        // CPU_SUSPEND, the suspend mode; calls that change nothing). They are only read here, twice, after the start's own work.
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            IOSleep(pass ? 60000 : 117000);
+            char row[512];
+            for (unsigned n = 0; n < 40; ++n) {
+                row[0] = 0;
+                if (!armcpu_stats_row(n, row, sizeof(row))) break;
+                IOLog("Surface CPU: idle (%u s): %s\n", pass ? 180u : 120u, row);
+            }
+            IOLog("Surface CPU: idle (%u s): %u MHz, hottest %u.%u C\n", pass ? 180u : 120u, megahertz(), hottest() / 10, hottest() % 10);
+        }
+        gState = -7;
+        thread_terminate(current_thread());
+    }
     if (wanted == 3) {
         // The governor wrote a level into a register block (0x1a980000) that no description of this chip has; on the device the clock did not
         // follow it (build cad920f). Until this machine's way to the speed controller is known, nothing is written on a guess: perf:3 only says so.
@@ -369,7 +387,7 @@ void body(void *, wait_result_t)
 extern "C" void surface_perf_probe(void)
 {
     const unsigned wanted = surfaceSwitch("perf");
-    if (!wanted || wanted > 3) return;
+    if (!wanted || wanted > 4) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else gState = -1;
