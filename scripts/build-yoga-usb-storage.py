@@ -334,7 +334,7 @@ def main():
                ROOT / 'kits/VerifiedRoot/adapters/xnu_crypto.c', anchor]
     latency = None
 ''' + script[last:]
-    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'SurfaceUsbDisk.cpp', 'SurfaceBattery.cpp', 'SurfaceBacklight.cpp', 'ShengAudioService.cpp'):")
+    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'SurfaceUsbDisk.cpp', 'SurfaceBattery.cpp', 'SurfaceBacklight.cpp', 'ShengAudioService.cpp', 'SurfaceCameraService.cpp'):")
     # The serial device for macOS's Bluetooth service is BSD kernel code.
     script = replace(script, "'WifiFirmware.c', 'BluetoothFirmware.c'}", "'WifiFirmware.c', 'BluetoothFirmware.c', 'qbt_tty.c', 'surface_cell_ctl.c', 'surface_backlight_ctl.c', 'surface_audio_ctl.c', 'surface_clock_ctl.c', 'surface_optim_ctl.c'}")
     script = replace(script, '        result = subprocess.run(command, cwd=record', "        if source.name == 'qbt_tty.c':\n            command.append('-Wno-sign-compare')\n        if source in shared:\n            command.append('-Wno-error')\n"

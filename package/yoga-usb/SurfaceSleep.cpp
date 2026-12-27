@@ -169,22 +169,50 @@ void lightOff()
 uint32_t gKeyOthers = ~0u, gKeyLooks;
 uint8_t gKeyByte;
 
-// One byte of the power chip through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
-int powerKey()
+// The second look (build abe7fc0, boot 35: the owner pressed both volume buttons and no other bit of that byte moved, so neither
+// is the block's second key input). The firmware's tables give the two buttons as lines of the power chips (its button device,
+// numbers 0x72 and 0x208, whose meaning is not known here); Linux's description of the reference board of this chip family has
+// volume up on a line of the second power chip (glymur-crd.dtsi: pmh0101, line 6). So the lines of the first two chips are
+// watched: their real-time status, read only, one line every 25 ms, and a change is said (24 at most). A button held for three
+// seconds is seen. Nothing is written to any line.
+struct Line { uint32_t channel; uint8_t chip, line, last, seen; };
+Line gLines[24];
+uint32_t gLineCount, gLineNext, gLineSaid;
+
+// One byte of a power chip's block through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
+int readByte(uint32_t at, uint32_t address)
 {
-    if (!gKeyChannel) return -1;
-    const uint32_t at = gKeyChannel;
-    gReads.write(at, 1u << 27 | (kPowerKey & 0xff) << 4);   // read a byte, long address
+    if (!at) return -1;
+    gReads.write(at, 1u << 27 | (address & 0xff) << 4);     // read a byte, long address
     const uint64_t end = ticks() + rate() / 1000;
     for (;;) {
         const uint32_t status = gReads.read(at + 8);
         if (status & 0x7e) return -1;
-        if (status & 1) {
-            gKeyByte = static_cast<uint8_t>(gReads.read(at + 0x18));
-            return (gKeyByte & kPressed) ? 1 : 0;
-        }
+        if (status & 1) return static_cast<int>(gReads.read(at + 0x18) & 0xff);
         if (ticks() > end) return -1;
     }
+}
+
+int powerKey()
+{
+    const int byte = readByte(gKeyChannel, kPowerKey & 0xff);
+    if (byte < 0) return -1;
+    gKeyByte = static_cast<uint8_t>(byte);
+    return (gKeyByte & kPressed) ? 1 : 0;
+}
+
+void watchLines()
+{
+    if (!gLineCount) return;
+    Line &l = gLines[gLineNext++ % gLineCount];
+    const int now = readByte(l.channel, 0x10);              // the line's real-time status; bit 0 is its level
+    if (now < 0) return;
+    if (l.seen && static_cast<uint8_t>(now) != l.last && gLineSaid < 24) {
+        ++gLineSaid;
+        IOLog("Surface sleep: power chip %u, line %u: status %x -> %x\n", l.chip, l.line, l.last, now);
+    }
+    l.last = static_cast<uint8_t>(now);
+    l.seen = 1;
 }
 
 // The arbiter's table says which of its channels goes to which block of which chip; the one that belongs to this side comes first.
@@ -194,16 +222,27 @@ bool findKey()
     if (!core.open(kArbiter, 0x1000) || !map.open(kArbiterMap, 0x8000) || !owner.open(kArbiterOwner, 0x8000) || !gReads.open(kArbiterRead, 0x40000)) return false;
     const uint32_t version = core.read(0), count = core.read(4) & 0x1fff;
     int found = -1;
+    bool own = false;                                       // the key's own channel is found: the rest of the table is read for the lines only
     for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
         const uint32_t entry = map.read(4 * n);
-        if (!entry || (entry & 0x1fff) != kPowerKey >> 8) continue;
+        // The lines of the first chip (blocks 0xb8 to 0xbf) and of the second (0x88 to 0x97), by Linux's pmk8850.dtsi and pmh0101.dtsi.
+        const uint32_t chip = (entry >> 8) & 0x1f, block = entry & 0xff;
+        if (entry && ((chip == 0 && block >= 0xb8 && block <= 0xbf) || (chip == 1 && block >= 0x88 && block <= 0x97))) {
+            const uint8_t line = static_cast<uint8_t>(block - (chip ? 0x88 : 0xb8) + 1);
+            bool had = false;
+            for (uint32_t i = 0; i < gLineCount; ++i) had = had || (gLines[i].chip == chip && gLines[i].line == line);
+            if (!had && gLineCount < 24) gLines[gLineCount++] = Line{0x20u * n, static_cast<uint8_t>(chip), line, 0, 0};
+        }
+        if (own || !entry || (entry & 0x1fff) != kPowerKey >> 8) continue;
         const bool ours = !(owner.read(4 * n) & 7);
         if (found < 0 || ours) found = static_cast<int>(n);
-        if (ours) break;
+        own = ours;
     }
     if (version >> 28 == 8 && found > 0) gKeyChannel = 0x20u * static_cast<uint32_t>(found);
     const int now = powerKey();
     IOLog("Surface sleep: power chip arbiter %x, %u channels, the key's is %d, key now %d\n", version, count, found, now);
+    if (version >> 28 != 8 || now < 0) gLineCount = 0;
+    IOLog("Surface sleep: watching %u lines of the power chips for the volume buttons (read only)\n", gLineCount);
     if (now < 0) gKeyChannel = 0;
     return gKeyChannel != 0;
 }
@@ -433,6 +472,7 @@ void body(void *, wait_result_t)
         if (gCharge.due && !gSleeping) charge(false);
         if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; continue; }
         const int key = powerKey();
+        watchLines();
         if (key >= 0 && (gKeyByte & 0x7fu) != gKeyOthers) {       // the look: twelve changes are said, pressing a volume button should be one
             if (gKeyOthers != ~0u && gKeyLooks < 12) {
                 ++gKeyLooks;

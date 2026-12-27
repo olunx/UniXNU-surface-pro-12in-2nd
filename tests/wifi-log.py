@@ -154,7 +154,8 @@ load = [l for l in lines if l.startswith('Surface load: ')]
 # The shape of the serial number and not the number: the stand-in's ABC1234XYZ is ten characters of ten kinds; no value of the two keys is there.
 assert len(who) == 1 and 'serial number 10 characters, 10 different; hardware UUID 36 characters, 2 different; MLB 0 characters, 0 different' in who[0], who
 assert 'ABC1234XYZ' not in out and '00000000-0000' not in out and len(load) == 45 and all('enableWSAA' in l and '; battery ' in l for l in load), load
-assert len(p2p) + len(respawn) + len(why) + len(later) + len(sample) + len(icons) + len(page) + len(kept) + len(draws) + len(who) + len(load) + 2 == len(lines)
+assert len(p2p) + len(respawn) + len(why) + len(later) + len(sample) + len(icons) + len(page) + len(kept) + len(draws) + len(who) + len(load) + 3 == len(lines)
+assert sum(l.startswith('Surface colour profiles: ') and l.endswith("of this panel's in /Library/ColorSync/Profiles") for l in lines) == 1
 assert len(page) == 2 * len(sample) and 'mach_msg2_trap' in page[3]          # the page's, then airportd's
 assert len(icons) == 2 and icons[0] == icons[1], icons
 assert icons[0].split()[0] == '2' and 'iconservicesagent[N] Failed to draw icon 0xN <id>' in icons[0], icons

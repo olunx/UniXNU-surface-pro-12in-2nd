@@ -61,6 +61,7 @@ extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, ui
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 }
 
+extern "C" boolean_t pmap_valid_page(ppnum_t pn);        // osfmk/vm/pmap.h: whether the kernel manages this page
 namespace {
 
 constexpr uint64_t kSmem = 0xffe00000, kSmemBytes = 0x200000, kMutex = 0x01f43000, kIpcc = 0x03e04000, kAoss = 0x0c300000, kRsc = 0x18920000, kTcs = 0xd00,
@@ -724,9 +725,21 @@ void faults(const char *when)
 
 int start(unsigned level)
 {
-    if (max_mem > 8ull << 30) {                             // the 14 GiB entry takes free memory outside its window too: this processor's may be in it
-        IOLog("Surface audio: not with %llu MiB of memory in use\n", max_mem >> 20);
-        return -40;
+    if (max_mem > 8ull << 30) {
+        // With more than the first 6 GiB in use the kernel may also take free memory outside its window, and this processor's
+        // own memory might be in that: so the driver stopped here. That has been every start of the everyday entry since all the
+        // memory became its default (build dba8f56): no sound there, unnoticed until the key-2 look asked for its tone and got -1
+        // (boot 36, 2026-12-27). Now, with the switch snd: the kernel is asked about each page of the memory the processor is given
+        // (its program, its tree, the shared words and the commands); only if one of them is the kernel's does the driver stop.
+        // The upstream change that lets the kernel take such memory makes pmap_valid_page true for exactly the pages it has.
+        static const struct { uint64_t base, bytes; } kTheirs[] = {{kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSmem, kSmemBytes}, {kCommands, kCommandsBytes}};
+        const bool asked = surfaceSwitch("snd") == 1u;
+        unsigned taken = 0;
+        for (const auto &part : kTheirs)
+            for (uint64_t at = part.base; asked && at < part.base + part.bytes; at += 4096) taken += pmap_valid_page(static_cast<ppnum_t>(at >> 12)) ? 1u : 0u;
+        IOLog("Surface audio: %llu MiB of memory in use; the processor's own memory asked about: %u, pages of it that are the kernel's: %u\n",
+              max_mem >> 20, unsigned(asked), taken);
+        if (!asked || taken) return -40;
     }
     if (!g->smem.open(kSmem, kSmemBytes) || !g->mutex.open(kMutex, 0x1000) || !g->bell.open(kIpcc, 0x1000) || !g->aoss.open(kAoss, 0x1000) || !g->rsc.open(kRsc, 0x10000)) return -41;
     g->memory = {g->smem.at, static_cast<uint32_t>(kSmemBytes)};

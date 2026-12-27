@@ -265,6 +265,7 @@ say "Check the porting record and run the host tests"
 python3 UniXNU-surface-pro-12in-2nd/tests/yoga-launch-policy.py UniXNU
 python3 UniXNU-surface-pro-12in-2nd/tests/yoga-worker.py
 python3 UniXNU-surface-pro-12in-2nd/tests/boot-args.py
+python3 UniXNU-surface-pro-12in-2nd/tests/late-classes.py UniXNU
 
 say "Resolve the configuration, fetch components and system image members, assemble the tree"
 (
