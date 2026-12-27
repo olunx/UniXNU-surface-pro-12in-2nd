@@ -4,7 +4,8 @@
  * password at every switch is to go unless the system demands it, and it does not: who may write these values is this file's choice):
  *     sysctl kern.surface_cell_data kern.surface_cell_roaming kern.surface_cell_state kern.surface_cell_rx_bytes kern.surface_cell_tx_bytes
  *     sysctl kern.surface_cell_roaming=1
- * state: registered (0 no, 1 home, 2 roaming) + 16 if connected + 256 times the signal (0 to 31, 99 unknown). The switches exist only in a
+ * state: registered (0 no, 1 home, 2 roaming) + 16 if connected + 256 times the signal (0 to 31, 99 unknown) + 65536 times the
+ * generation (2 to 5: 4 LTE, 5 5G; 0 not known). The switches exist only in a
  * boot whose entry starts the data connection; elsewhere a change is refused (ENXIO). Built with the BSD side's flags, as UniXNU-sheng's
  * package/BootDiagExport.c is, which declares its sysctl values the same way.
  *
@@ -13,7 +14,8 @@
  *     sysctl kern.surface_cell_scan=1           look for networks now (any user: it changes nothing but takes a minute or three)
  *     sysctl kern.surface_cell_operators        the list of the last look, a network a line: number, state, signal, name (tabs between)
  *     sysctl kern.surface_cell_operator         "auto 52501 0 0": mode, the network's number, the last choice's state and status
- *     sysctl kern.surface_cell_operator=52501          register with that network by hand; =auto lets the modem choose again */
+ *     sysctl kern.surface_cell_operator=52501          register with that network by hand; =auto lets the modem choose again
+ *     sysctl kern.surface_cell_name             the name of the network it is registered with, as the modem gives it; empty: not known */
 #include <sys/param.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
@@ -25,6 +27,7 @@ extern int surface_cellular_scan(int start);
 extern int surface_cellular_operators(char *out, int room);
 extern int surface_cellular_operator_now(char *out, int room);
 extern int surface_cellular_operator(const char *id);
+extern int surface_cellular_name(char *out, int room);
 
 static int
 surface_cell_switch SYSCTL_HANDLER_ARGS
@@ -42,7 +45,7 @@ static int
 surface_cell_state SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2)
-	int value = (int)(surface_cellular_get(2) | surface_cellular_get(3) << 4 | (surface_cellular_get(4) & 0xff) << 8);
+	int value = (int)(surface_cellular_get(2) | surface_cellular_get(3) << 4 | (surface_cellular_get(4) & 0xff) << 8 | (surface_cellular_get(7) & 0xf) << 16);
 	return sysctl_handle_int(oidp, &value, 0, req);
 }
 
@@ -76,6 +79,15 @@ surface_cell_operators SYSCTL_HANDLER_ARGS
 }
 
 static int
+surface_cell_name SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char text[64];
+	const int bytes = surface_cellular_name(text, (int)sizeof(text));
+	return SYSCTL_OUT(req, text, (size_t)bytes + 1);
+}
+
+static int
 surface_cell_operator SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2)
@@ -91,6 +103,7 @@ surface_cell_operator SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_scan, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_cell_scan, "I", "5G: look for networks (1), and how that went");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_operators, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_cell_operators, "A", "5G: the networks of the last look");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_operator, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_cell_operator, "A", "5G: the network it is registered with; auto or a number to choose");
+SYSCTL_PROC(_kern, OID_AUTO, surface_cell_name, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_cell_name, "A", "5G: the name of the network it is registered with");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_data, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_cell_switch, "I", "5G mobile data: 1 on, 0 off");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_roaming, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 1, surface_cell_switch, "I", "5G data when roaming: 1 yes, 0 no");
 SYSCTL_PROC(_kern, OID_AUTO, surface_cell_state, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_cell_state, "I", "5G: registered, connected, signal");

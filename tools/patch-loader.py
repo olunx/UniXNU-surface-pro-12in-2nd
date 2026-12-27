@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ADDED = ('Windows.c', 'BootOption.h', 'Notes.h', 'Once.c', 'First.c')
+ADDED = ('Windows.c', 'BootOption.h', 'Notes.h', 'Once.c', 'First.c', 'Shim.c')
 here = Path(__file__).resolve().parent.parent / 'patches/loader'
 framework = Path(sys.argv[1]).resolve()
 library = framework / 'package/UniXNUPkg/Library/UniXNULib'

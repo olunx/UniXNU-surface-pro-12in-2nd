@@ -29,6 +29,10 @@ void surface_perf_person(void);
 extern "C" void surface_wifi_rest_set(unsigned on);                                     // SurfaceWifiStack.cpp
 extern "C" unsigned surface_wifi_rest_count(void);
 extern "C" unsigned armcpu_stats_row(unsigned index, char *row, unsigned size);     // UniXNU/ArmCpu: its statistics, one text row a call
+extern "C" void surface_idle_set(unsigned mode);                                       // SurfaceIdle.cpp
+extern "C" unsigned surface_idle_row(unsigned index, char *row, unsigned size);
+extern "C" void surface_llcc_report(void);                                              // SurfaceLlcc.cpp
+extern "C" int surface_tone_ask(int percent);                                           // SurfaceAudio.cpp: the test tone; 0 asked for
 namespace {
 struct Page {
     volatile uint32_t *base = nullptr;
@@ -263,22 +267,41 @@ void body(void *, wait_result_t)
         // 8 ms), so nearly no idle period is long enough for it. The second reading was not reached. Now four readings a minute apart,
         // so that three minutes at rest can be told from the start's own work; in the third of them this port's Wi-Fi thread rests
         // longer when it has nothing to do (surface_wifi_rest), to see what its look every millisecond costs. It stays so afterwards.
-        for (unsigned pass = 0; pass < 4; ++pass) {
-            IOSleep(pass ? 60000 : 117000);
-            const unsigned at = 120u + 60u * pass;
+        // 2026-12-27 (written without a device run between): two readings more, for the idle cores' retention state (SurfaceIdle.cpp).
+        // After the fourth reading the cores other than the boot core take it, after the fifth the boot core too; it stays so afterwards.
+        // Each step's reading is the one a minute after it, so one start shows the machine as it was, with the Wi-Fi thread at rest,
+        // and with each of the two modes: six readings, seven minutes.
+        // Later that day: boots 30 and 33 got two readings and one. Not because the owner left early, as was first written here: left
+        // alone on battery, macOS went to sleep by itself 213 s and 157 s after the start and slept until he came back (274 s and
+        // 424 s; this log's clock does not count a sleep). So the entry's start-up job now holds idle sleep off for five minutes
+        // (tools/build-wifi-log.py), the readings are forty seconds apart from the first minute, four and a half minutes in all, and
+        // the test tone says when it is over.
+        for (unsigned pass = 0; pass < 6; ++pass) {
+            IOSleep(pass ? 40000 : 57000);
+            const unsigned at = 60u + 40u * pass;
             char row[512];
             for (unsigned n = 0; n < 40; ++n) {
                 row[0] = 0;
                 if (!armcpu_stats_row(n, row, sizeof(row))) break;
                 IOLog("Surface CPU: idle (%u s): %s\n", at, row);
             }
+            for (unsigned n = 0; (n = surface_idle_row(n, row, sizeof(row))) != 0;) IOLog("Surface CPU: rest (%u s): %s\n", at, row);
             IOLog("Surface CPU: idle (%u s): %u MHz, hottest %u.%u C; the Wi-Fi thread's longer rests so far %u\n", at, megahertz(), hottest() / 10, hottest() % 10,
                   surface_wifi_rest_count());
             if (pass == 1) {
                 surface_wifi_rest_set(1);
                 IOLog("Surface CPU: idle: from here the Wi-Fi thread rests longer when it has nothing to do\n");
             }
+            if (pass == 3 || pass == 4) {
+                surface_idle_set(pass - 2);
+                IOLog("Surface CPU: idle: from here idle cores wait in the firmware's retention state, %s\n", pass == 3 ? "all but the boot core" : "the boot core too");
+            }
         }
+        // 2026-12-27: the chip's system cache, for the GPU (SurfaceLlcc.cpp): read alone, last, after a line that says what comes.
+        IOLog("Surface CPU: next: reading the system cache controller's state (its ACPI region, nothing written)\n");
+        IOSleep(5000);
+        surface_llcc_report();
+        IOLog("Surface CPU: the look is over (%d: the tone that says so was asked for)\n", surface_tone_ask(10));
         gState = -7;
         thread_terminate(current_thread());
     }

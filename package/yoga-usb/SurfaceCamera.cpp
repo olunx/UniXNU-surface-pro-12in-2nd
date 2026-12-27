@@ -17,8 +17,10 @@
 // anywhere and not given to any program. What is still to come: handing the pictures to macOS as a camera.
 #include "SurfaceRails.h"
 #include "surface_camera.h"
+#include "surface_colour.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <kern/thread.h>
 #pragma clang diagnostic ignored "-Wformat-security"
 // The words of the log lines stay out of the kernel's constant text, which is short of room (SurfaceAudio.cpp tells why).
@@ -210,6 +212,34 @@ int pictures(cam_io *io, int from, unsigned which)
         IOLog("Surface camera: the last picture: %ux%u, %u of %u samples not written, across the middle %u levels from %u to %u, %u edges\n", picture.width, picture.height, s.untouched,
               (picture.bytes + 63) / 64, s.levels, s.lowest, s.highest, s.steps);
     }
+    if (slot >= 0 && sensor) {
+        // 2026-12-27, the first step to a camera macOS can use (surface_colour.c): what the raw picture is as colour, in numbers alone.
+        // Both sensors send green red / blue green (Linux: MEDIA_BUS_FMT_SGRBG10_1X10 in ov02c10.c and ov13b10.c); if that holds
+        // here the two green places agree. The level for no light is this machine's own: its dark pictures of build 7d0087c had
+        // 15 to 18 of 255, which is 64 of 1023. The middle 64x64 is made colour and only its three means are said; the patch is
+        // wiped like the picture.
+        const surface_colour_raw raw = { gMemory + static_cast<uint32_t>(slot) % places * step, picture.width, picture.height, picture.stride, SURFACE_COLOUR_GRBG };
+        // Allocated for the moment: the kernel's own data has no room for buffers (AGENTS.md).
+        constexpr uint32_t kPatch = 64 * 64 * 4;
+        surface_colour *made_colour = static_cast<surface_colour *>(IOMallocData(sizeof(surface_colour)));
+        uint8_t *patch = static_cast<uint8_t *>(IOMallocData(kPatch));
+        uint32_t mean[4] = {}, sum[3] = {};
+        surface_colour none = {};
+        surface_colour &colour = made_colour ? *made_colour : none;
+        surface_colour_sites(&raw, 8, mean);
+        int made = 1;
+        if (made_colour && patch) {
+            surface_colour_begin(&colour, 64);
+            for (unsigned turn = 0; turn < 16; ++turn) surface_colour_balance(&colour, raw.pattern, mean);
+            made = surface_colour_bgra(&colour, &raw, (picture.width / 2 - 32) & ~1u, (picture.height / 2 - 32) & ~1u, 64, 64, patch, 64 * 4);
+        }
+        for (uint32_t i = 0; !made && i < kPatch; i += 4) { sum[0] += patch[i + 2]; sum[1] += patch[i + 1]; sum[2] += patch[i]; }
+        IOLog("Surface camera: colour: the pattern's four places %u %u / %u %u of 1023 (green red / blue green), no light taken as 64; weights red %u green %u blue %u of 256; "
+              "the middle 64x64 as colour (%s): red %u green %u blue %u of 255\n", mean[0], mean[1], mean[2], mean[3], colour.gain[0], colour.gain[1], colour.gain[2],
+              made ? "not made" : "made", sum[0] / 4096, sum[1] / 4096, sum[2] / 4096);
+        if (patch) { bzero(patch, kPatch); IOFreeData(patch, kPatch); }
+        if (made_colour) IOFreeData(made_colour, sizeof(surface_colour));
+    }
     for (uint32_t i = 0; i < CAM_MEMORY_BYTES; i += 8) *reinterpret_cast<volatile uint64_t *>(gMemory + i) = 0;        // nothing of a picture stays
     return r ? r : run.frames ? CAM_OK : CAM_RESET;
 }
@@ -271,7 +301,195 @@ void body(void *argument, wait_result_t)
     __atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);
     thread_terminate(current_thread());
 }
+// ---- A stream of pictures for macOS's camera (SurfaceCameraService.cpp), 2026-12-27; not run on the machine.
+// The same steps as a try with a sensor (body and pictures above), without the pauses for the log, and going on until the one
+// client stops it: power and clocks, the I/O memory unit, the sensor (its light first), the decoder and writer, the link. The
+// writer goes round the places of the pictures' memory; a finished picture's place stays untouched until the next but one is
+// finished. Nothing of a picture is logged or kept: when the stream ends, everything that writes is stopped, the sensor and its
+// light go off, and the memory is wiped. A stream that brings no picture for five seconds ends by itself, so that no sensor
+// stays powered behind a link that fell silent.
+struct Stream {
+    IOLock *lock;
+    unsigned which;
+    uint32_t wanted, running, live;
+    int result;                                             // of the start: kPending until the thread knows
+    uint64_t sequence, at;
+    uint32_t offset;
+    cam_picture picture;
+} gStream;
+constexpr int kPending = 0x7fffffff;
+
+// As a try fills the memory: word by word through the mapping, no block operation on memory a device writes.
+void streamWipe()
+{
+    for (uint32_t i = 0; gMemory && i < CAM_MEMORY_BYTES; i += 8) *reinterpret_cast<volatile uint64_t *>(gMemory + i) = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+void streamSay(int result, uint32_t live)
+{
+    IOLockLock(gStream.lock);
+    gStream.result = result;
+    gStream.live = live;
+    IOLockWakeup(gStream.lock, &gStream.sequence, false);
+    IOLockUnlock(gStream.lock);
+}
+
+void streamBody(void *, wait_result_t)
+{
+    const unsigned which = gStream.which;
+    cam_wiring *wiring = &gWiring[which];
+    cam_io io = {rd, wr, waitUs, rail, supply, nullptr, 0};
+    gFaults = gFaultAt = 0;
+    const cam_picture picture = gStream.picture;
+    const uint32_t step = (picture.bytes + 4095) & ~4095u;
+    const uint32_t places = CAM_MEMORY_BYTES / step < CAM_SLOTS ? CAM_MEMORY_BYTES / step : CAM_SLOTS;
+    bool mapped = true;
+    for (Window &w : gWindow) {
+        if (!w.at) w.at = map(w.from, w.bytes, kIOMapInhibitCache, &w.map);
+        mapped = mapped && w.at;
+    }
+    if (!gMemory) gMemory = map(CAM_MEMORY, CAM_MEMORY_BYTES, kIOMapWriteCombineCache);
+    int r = mapped && gMemory && places && usable() && !surface_level_on("mxc.lvl", 256) ? CAM_OK : CAM_POWER;
+    uint32_t had = 0, frames = 0, errors = 0, complaints = 0;
+    const uint64_t began = milliseconds();
+    if (!r) {
+        r = cam_up(&io, &had);
+        uint32_t place = 0xff, version = 0;
+        if (!r) r = cam_open_iommu(&io, &place);
+        if (!r) {
+            streamWipe();
+            r = cam_sensor_on(&io, which, wiring);
+        }
+        if (!r) {
+            cam_run run = {};
+            run.picture = picture;
+            for (uint32_t i = 0; i < CAM_SLOTS; ++i) run.slot[i] = CAM_MEMORY + i % places * step;
+            r = cam_receive(&io, &run, CAM_FROM_LINK, wiring->link, wiring->lanes);
+            if (!r) r = cam_link_start(&io, wiring->link, wiring->lanes, cam_sensors[which].link_hz, &version);
+            if (!r) r = cam_sensor_start(&io, which, wiring);
+            streamSay(r, !r);
+            uint64_t last = milliseconds();
+            while (!r && __atomic_load_n(&gStream.wanted, __ATOMIC_ACQUIRE)) {
+                const int done = cam_poll(&io, &run);
+                if (done < 0) {
+                    if (milliseconds() - last > 5000) {
+                        IOLog("Surface camera: stream: no picture for five seconds: it ends\n");
+                        break;
+                    }
+                    IOSleep(2);
+                    continue;
+                }
+                last = milliseconds();
+                uint64_t now = 0;
+                absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+                IOLockLock(gStream.lock);
+                gStream.offset = static_cast<uint32_t>(done) % places * step;
+                gStream.at = now;
+                ++gStream.sequence;
+                IOLockWakeup(gStream.lock, &gStream.sequence, false);
+                IOLockUnlock(gStream.lock);
+            }
+            // Everything that writes to the memory is stopped, as after a try.
+            cam_sensor_off(&io, which, wiring);
+            cam_link_stop(&io, wiring->link);
+            cam_receive_stop(&io);
+            frames = run.frames;
+            errors = run.link_errors;
+            complaints = run.violations;
+        }
+        cam_down(&io, had);
+    }
+    streamWipe();
+    IOLog("Surface camera: stream of the %s sensor ended: start %d (at %x), %u pictures in %llu ms, link errors %u, writer's complaints %u, refused %u (first at %x)\n",
+          which == CAM_FRONT ? "front" : "rear", r, io.failed_at, frames, milliseconds() - began, errors, complaints, gFaults, gFaultAt);
+    IOLockLock(gStream.lock);
+    if (gStream.result == kPending) gStream.result = r ? r : CAM_POWER;
+    gStream.live = gStream.running = gStream.wanted = 0;
+    IOLockWakeup(gStream.lock, &gStream.sequence, false);
+    IOLockUnlock(gStream.lock);
+    __atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);
+    thread_terminate(current_thread());
+}
+
+void streamSleep(uint32_t ms)
+{
+    AbsoluteTime deadline;
+    clock_interval_to_deadline(ms, kMillisecondScale, &deadline);
+    IOLockSleepDeadline(gStream.lock, &gStream.sequence, deadline, THREAD_UNINT);
+}
 }  // namespace
+
+// Which cameras the board's wiring is known for: bit 0 the front one, bit 1 the rear one.
+extern "C" unsigned surface_camera_known(void)
+{
+    return (gWiring[CAM_FRONT].known ? 1u : 0u) | (gWiring[CAM_REAR].known ? 2u : 0u);
+}
+
+// For SurfaceCameraService.cpp. Once, before any of the others.
+extern "C" void surface_camera_stream_ready(void)
+{
+    if (!gStream.lock) gStream.lock = IOLockAlloc();
+}
+
+// Stops the stream and returns when the sensor is off (ten seconds at most).
+extern "C" void surface_camera_stream_stop(void)
+{
+    if (!gStream.lock) return;
+    IOLockLock(gStream.lock);
+    __atomic_store_n(&gStream.wanted, 0u, __ATOMIC_RELEASE);
+    for (unsigned i = 0; gStream.running && i < 100; ++i) streamSleep(100);
+    IOLockUnlock(gStream.lock);
+}
+
+// which: CAM_FRONT or CAM_REAR. 0 and out = width, height, bytes a row, bytes a picture when pictures are on their way; else what
+// stopped it (a try's number; 1: something else has the cameras). One stream at a time.
+extern "C" int surface_camera_stream_start(unsigned which, uint32_t out[4])
+{
+    if (!gStream.lock || which > 1) return CAM_ARGUMENT;
+    if (!gWiring[which].known) return CAM_NO_WIRING;
+    uint32_t idle = 0;
+    if (!__atomic_compare_exchange_n(&gBusy, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
+    IOLockLock(gStream.lock);
+    gStream.which = which;
+    gStream.picture = cam_picture_of(cam_sensors[which].width, cam_sensors[which].height);
+    gStream.result = kPending;
+    gStream.sequence = gStream.at = 0;
+    gStream.offset = gStream.live = 0;
+    gStream.wanted = gStream.running = 1;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(streamBody, nullptr, &thread) != KERN_SUCCESS) {
+        gStream.wanted = gStream.running = 0;
+        IOLockUnlock(gStream.lock);
+        __atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);
+        return 1;
+    }
+    thread_deallocate(thread);
+    for (unsigned i = 0; gStream.result == kPending && i < 200; ++i) streamSleep(100);
+    const int r = gStream.result == kPending ? CAM_POWER : gStream.result;
+    out[0] = gStream.picture.width;
+    out[1] = gStream.picture.height;
+    out[2] = gStream.picture.stride;
+    out[3] = gStream.picture.bytes;
+    IOLockUnlock(gStream.lock);
+    if (r) surface_camera_stream_stop();
+    return r;
+}
+
+// Waits for a picture after number `last`, `ms` at most. 0 and out = its number, where it begins in the pictures' memory, and
+// when it was finished (ns of the machine's clock); 1: none yet; -1: no stream.
+extern "C" int surface_camera_stream_wait(uint64_t last, uint32_t ms, uint64_t out[3])
+{
+    if (!gStream.lock) return -1;
+    IOLockLock(gStream.lock);
+    if (gStream.live && gStream.sequence == last && ms) streamSleep(ms > 1000 ? 1000 : ms);
+    const int r = !gStream.live ? -1 : gStream.sequence == last ? 1 : 0;
+    out[0] = gStream.sequence;
+    out[1] = gStream.offset;
+    out[2] = gStream.at;
+    IOLockUnlock(gStream.lock);
+    return r;
+}
 
 // kern.surface_camera=N (surface_optim_ctl.c). 0: started; 1: one is running already, or no thread.
 extern "C" int surface_camera_try(int what)

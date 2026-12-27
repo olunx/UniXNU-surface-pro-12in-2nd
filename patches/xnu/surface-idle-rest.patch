@@ -1,0 +1,47 @@
+An idle core may wait in the firmware's retention state instead of WFI. The kernel's idle loop asks a hook, which the board's code
+installs (package/yoga-usb/SurfaceIdle.cpp, switch surface-on idle); without the hook nothing changes. The place of the hook is that of
+UniXNU-sheng's patches/xnu-12377/sheng-psci-idle.patch (70a7880, BSD-2-Clause-Patent), which powers the core down there and brings it
+back through the reset vector; this one is for a state that keeps the core's registers, so the wake path is untouched. The hook is given
+the ticks until the core's own next timer.
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -107,6 +107,15 @@
+  * fires and resumes through arm_init_cpu's wake path, as the virtual platform's test_sleep_in_vm does.
+  */
+ void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
++/*
++ * Surface Pro 12-inch 2nd Edition: where an idle core waits. Its firmware has a retention state for a single core (PSCI
++ * CPU_SUSPEND with a standby state: the core keeps its registers and comes back at the next instruction when an interrupt is
++ * pending, as from WFI, so nothing here or in the reset path changes). The hook is told how long the core may wait, in
++ * timebase ticks until its own next timer (rtcPop), and whether it is the boot core; it returns TRUE if it waited, and FALSE
++ * to have the WFI below. package/yoga-usb/SurfaceIdle.cpp of the device repository installs it when asked to (surface-on
++ * idle); without it this is the kernel's own idle. Interrupts are masked here, as for the WFI.
++ */
++boolean_t (*surface_idle_rest_hook)(uint64_t ticks_to_pop, boolean_t boot_cpu) = NULL;
+ extern void arm64_force_wfi_clock_gate(void);
+ #if defined(APPLETYPHOON)
+ // <rdar://problem/15827409>
+@@ -616,11 +625,20 @@
+ 		typhoon_prepare_for_wfi();
+ #endif
+ 		__builtin_arm_dsb(DSB_SY);
++		boolean_t surface_rested = FALSE;
++		if (surface_idle_rest_hook != NULL) {
++			const uint64_t surface_now = mach_absolute_time();
++			const uint64_t surface_pop = cpu_data_ptr->rtcPop;
++			surface_rested = surface_idle_rest_hook(surface_pop > surface_now ? surface_pop - surface_now : 0ULL,
++			    cpu_data_ptr == &BootCpuData);
++		}
++		if (!surface_rested) {
+ #if HAS_RETENTION_STATE
+-		arm64_retention_wfi();
++			arm64_retention_wfi();
+ #else
+-		__builtin_arm_wfi();
++			__builtin_arm_wfi();
+ #endif
++		}
+ 
+ #if defined(APPLETYPHOON)
+ 		// <rdar://problem/15827409> CPU1 Stuck in WFIWT Because of MMU Prefetch

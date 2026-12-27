@@ -2,10 +2,13 @@
 #include "surface_mbim.h"
 
 enum { OPEN = 1, COMMAND = 3, OPENED = 0x80000001, DONE = 0x80000003, FAILED = 0x80000004, TOLD = 0x80000007 };
-enum { READY = 2, RADIO = 3, PIN = 4, VISIBLE = 8, REGISTER = 9, PACKET = 10, SIGNAL = 11, CONNECT = 12, PROVISIONED = 13, ADDRESSES = 15 };
+enum { READY = 2, RADIO = 3, PIN = 4, VISIBLE = 8, REGISTER = 9, PACKET = 10, SIGNAL = 11, CONNECT = 12, PROVISIONED = 13, ADDRESSES = 15, SERVICES = 16 };
+enum { VERSION = 15 };                                              /* of the extensions' service */
 enum { FOR_SCAN = 1, FOR_CHOICE = 2 };
 enum { HOME = 3, ATTACHED = 2, ACTIVE = 1, UNKNOWN = -1, INFO = 48 };
 static const uint8_t basic[16] = {0xa2, 0x89, 0xcc, 0x33, 0xbc, 0xbb, 0x8b, 0x4f, 0xb6, 0xb0, 0x13, 0x3e, 0xc2, 0xaa, 0xe6, 0xdf};
+/* Microsoft's basic connect extensions, as Qualcomm's modems name the service (0d3a; some other makers' say 9d3a). */
+static const uint8_t extensions[16] = {0x3d, 0x01, 0xdc, 0xc5, 0xfe, 0xf5, 0x4d, 0x05, 0x0d, 0x3a, 0xbe, 0xf7, 0x05, 0x8e, 0x9a, 0xaf};
 static const uint8_t internet[16] = {0x7e, 0x5e, 0x2a, 0x7e, 0x4e, 0x6f, 0x72, 0x72, 0x73, 0x6b, 0x65, 0x6e, 0x7e, 0x5e, 0x2a, 0x7e};
 
 static void put32(uint8_t *p, uint32_t v) { for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> 8 * i); }
@@ -29,7 +32,9 @@ void mbim_begin(struct mbim *m)
     m->radio_hardware = m->radio_software = m->ready = m->pin = m->pin_state = m->registered = m->classes = m->packet = m->signal = m->active = ~0u;
     m->network_error = m->transaction = m->waiting = m->asked = m->open = m->tries = m->attempt = m->not_before = m->polled = m->refused = m->parts = 0;
     m->said[0] = m->said[1] = m->said[2] = m->said[3] = ~0u;
-    m->up = m->roaming_said = m->count = m->ours = 0;
+    m->up = m->roaming_said = m->count = m->ours = m->version_step = m->version_tries = m->over = 0;
+    m->data_class = m->extension = 0;
+    m->provider_now[0] = 0;
     m->register_mode = m->scan_status = m->choice_status = m->found = m->patience = m->waiting_for = 0;
     m->operator_now[0] = m->chosen[0] = 0;
     m->scan = m->scan == MBIM_SCAN_ASKED || m->scan == MBIM_SCAN_RUNS ? MBIM_SCAN_ASKED : MBIM_SCAN_NONE;      /* a wish survives a new start of the modem */
@@ -73,15 +78,25 @@ static void message(struct mbim *m, uint8_t *b, uint32_t type, uint32_t bytes, u
 }
 
 /* A command of the basic service: a question without, a setting with `set`. */
-static void command(struct mbim *m, unsigned id, int set, uint8_t *b, uint32_t info, uint32_t now)
+static void command_of(struct mbim *m, const uint8_t *service, unsigned id, int set, uint8_t *b, uint32_t info, uint32_t now)
 {
     put32(b + 12, 1);
     put32(b + 16, 0);
-    copy(b + 20, basic, 16);
+    copy(b + 20, service, 16);
     put32(b + 36, id);
     put32(b + 40, (uint32_t)set);
     put32(b + 44, info);
     message(m, b, COMMAND, INFO + info, now);
+}
+static void command(struct mbim *m, unsigned id, int set, uint8_t *b, uint32_t info, uint32_t now) { command_of(m, basic, id, set, b, info, now); }
+/* The one question of the extensions' service: which version of the extensions both sides speak. This host says 2.0, the first
+ * with the 5G data classes; what it reads of the answers is where 1.0 has it, and 2.0 only adds to their ends. */
+static void version(struct mbim *m, uint32_t now)
+{
+    uint8_t b[INFO + 4];
+    put16(b + INFO, 0x0100);
+    put16(b + INFO + 2, 0x0200);
+    command_of(m, extensions, VERSION, 0, b, 4, now);
 }
 static void ask(struct mbim *m, unsigned id, uint32_t now) { uint8_t b[INFO + 4]; command(m, id, 0, b, 0, now); }
 static void set1(struct mbim *m, unsigned id, uint32_t value, uint32_t now) { uint8_t b[INFO + 4]; put32(b + INFO, value); command(m, id, 1, b, 4, now); }
@@ -130,6 +145,22 @@ void mbim_tick(struct mbim *m, uint32_t now)
         ++m->tries;
         put32(b + 12, 4096);
         message(m, b, OPEN, 16, now);
+        return;
+    }
+    /* The version of the extensions, where wanted, before anything else: the modem takes it only as the first question after it has
+     * told its services, so that list is asked for (and not read: whether it knows the question shows in its answer to it). An
+     * answer that does not come or a refusal leaves everything as it was without the extensions. */
+    if (m->extension_wanted && m->version_step < 2) {
+        if (!m->version_step) {
+            uint8_t b[INFO + 4];
+            if (++m->version_tries > 3) { m->version_step = 2; return; }
+            command(m, SERVICES, 0, b, 0, now);
+            if (m->waiting) { m->version_step = 1; m->patience = 10000; }
+            return;
+        }
+        m->version_step = 2;
+        version(m, now);
+        if (m->waiting) m->patience = 10000;
         return;
     }
     static const uint8_t first[] = {RADIO, READY, PIN, REGISTER, PACKET, SIGNAL, PROVISIONED};
@@ -284,6 +315,20 @@ static void providers(struct mbim *m, const uint8_t *i, uint32_t bytes)
     m->scan = MBIM_SCAN_DONE;
 }
 
+static uint32_t length8(const char *text) { uint32_t n = 0; while (text[n]) ++n; return n; }
+
+static unsigned generation(uint32_t classes)
+{
+    return classes & 0xc0 ? 5 : classes & 0x20 ? 4 : classes & 0x6001c ? 3 : classes & 0x10003 ? 2 : 0;
+}
+
+unsigned mbim_generation(const struct mbim *m)
+{
+    if (m->registered != HOME && m->registered != 4 && m->registered != 5) return 0;
+    if (m->data_class && m->data_class != ~0u) return generation(m->data_class);
+    return m->classes != ~0u ? generation(m->classes) : 0;
+}
+
 static void contexts(struct mbim *m, const uint8_t *i, uint32_t bytes)
 {
     const uint32_t count = field(i, bytes, 0);
@@ -318,8 +363,15 @@ static void answer(struct mbim *m, unsigned id, const uint8_t *i, uint32_t bytes
         if (m->registered == HOME) m->roaming_said = 0;
         const uint32_t id = field(i, bytes, 20), id_bytes = field(i, bytes, 24);
         if (!id_bytes || !inside(bytes, id, id_bytes) || !number(m->operator_now, i + id, id_bytes)) m->operator_now[0] = 0;
+        /* Its name, for the owner's menu; written only when it changed, since the menu reads it from another thread. */
+        const uint32_t name = field(i, bytes, 28), name_bytes = field(i, bytes, 32);
+        char named[sizeof(m->provider_now)];
+        named[0] = 0;
+        if ((m->registered == HOME || m->registered == 4 || m->registered == 5) && name_bytes && inside(bytes, name, name_bytes)) name8(named, sizeof(named), i + name, name_bytes);
+        if (!same((const uint8_t *)named, (const uint8_t *)m->provider_now, length8(named) + 1)) copy((uint8_t *)m->provider_now, (const uint8_t *)named, length8(named) + 1);
     } else if (id == PACKET && bytes >= 8) {
         m->packet = get32(i + 4);
+        m->data_class = m->packet == ATTACHED ? field(i, bytes, 8) : 0;
         if (m->packet == 4 && m->active == ACTIVE) { m->active = 3; down(m); }
     } else if (id == SIGNAL && bytes >= 4) {
         if (m->signal == ~0u) m->say(m->ctx, "signal (0 to 31, 99 unknown), data classes", get32(i), m->classes, 0, 0);
@@ -344,6 +396,12 @@ static void whole(struct mbim *m, uint32_t type, uint32_t transaction, const uin
     if (bytes < head || get32(p + head - 4) > bytes - head) return;
     const int ours = type == DONE && transaction == m->waiting;
     if (ours) answered(m, get32(p + 20) != 0, get32(p + 20));
+    if (ours && same(p, extensions, 16) && get32(p + 16) == VERSION) {
+        const uint32_t refused = get32(p + 20), size = get32(p + head - 4);
+        m->extension = !refused && size >= 4 ? get16(p + head + 2) : 0;
+        m->say(m->ctx, "extensions: status, the version both speak (200: with the 5G data classes)", refused, m->extension, 0, 0);
+        return;
+    }
     if (!same(p, basic, 16)) return;
     const uint32_t id = get32(p + 16), status = type == DONE ? get32(p + 20) : 0;
     if (status) {
@@ -351,6 +409,7 @@ static void whole(struct mbim *m, uint32_t type, uint32_t transaction, const uin
         if (id == CONNECT) m->active = 3;
         return;
     }
+    if (id == SERVICES) return;                                     /* asked only so that the version may be asked next */
     answer(m, id, p + head, get32(p + head - 4), ours, now);
 }
 
@@ -368,19 +427,24 @@ void mbim_message(struct mbim *m, const uint8_t *d, uint32_t bytes, uint32_t now
     }
     if (type == FAILED && bytes >= 16) {
         m->say(m->ctx, "protocol error", get32(d + 12), 0, 0, 0);
-        if (get32(d + 12) == 5) { m->open = m->tries = m->asked = 0; down(m); }      /* not opened: from the beginning */
+        if (get32(d + 12) == 5) { m->open = m->tries = m->asked = 0; m->version_step = 0; down(m); }      /* not opened: from the beginning */
         answered(m, 1, ~0u);
         return;
     }
     if ((type != DONE && type != TOLD) || bytes < 20) return;
     const uint32_t parts = get32(d + 12), part = get32(d + 16);
     if (parts < 2) { whole(m, type, transaction, d + 20, bytes - 20, now); return; }
-    if (!part) { m->parts = parts; m->part = m->filled = 0; }
-    if (parts != m->parts || part != m->part || bytes - 20 > sizeof(m->whole) - m->filled) { m->parts = 0; return; }
-    copy(m->whole + m->filled, d + 20, bytes - 20);
-    m->filled += bytes - 20;
+    if (!part) { m->parts = parts; m->part = m->filled = 0; m->over = 0; }
+    if (parts != m->parts || part != m->part) { m->parts = 0; return; }
+    if (bytes - 20 > sizeof(m->whole) - m->filled) m->over = 1;     /* longer than is kept: its pieces are counted, not kept */
+    if (!m->over) { copy(m->whole + m->filled, d + 20, bytes - 20); m->filled += bytes - 20; }
     if (++m->part < parts) return;
     m->parts = 0;
+    if (m->over) {                                                  /* the question is answered all the same: nothing waits a minute for it */
+        m->say(m->ctx, "an answer longer than is kept: pieces", parts, 0, 0, 0);
+        if (type == DONE && transaction == m->waiting) answered(m, 1, ~0u);
+        return;
+    }
     whole(m, type, transaction, m->whole, m->filled, now);
 }
 

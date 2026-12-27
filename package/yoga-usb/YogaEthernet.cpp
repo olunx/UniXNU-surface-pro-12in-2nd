@@ -133,6 +133,9 @@ bool YogaEthernet::start(IOService *provider)
     // while the built-in one of this same class was named within seconds in every boot. The modem is soldered to the board: built-in is
     // also what it is. surface-cellbuiltin=0: as before.
     setProperty("IOBuiltin", !cellular || surfaceSwitch("cellbuiltin", 1) == 1);
+    // Which kind of network this instance is, for the status tool in the menu bar (ErhaiStatus, hardware.network_kind_property): the two
+    // instances are of one class, and macOS takes both for wired networks. Read by that tool alone.
+    setProperty("surface-link", cellular ? "cellular" : "wifi");
     if (!attachInterface(reinterpret_cast<IONetworkInterface **>(&interface), true)) return false;
     return true;
 }

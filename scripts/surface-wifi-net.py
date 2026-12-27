@@ -8,6 +8,12 @@ lets them go: requests carried no name of who made them, and the end of a scan w
 who makes each request (the process's name; 900 of them, not 300), when a scan is asked for and with how many channels, when its end
 is told and how long after, a request for the held results, and how many results a reader took. No name of a network and no address
 is in any of them. Since round 67 it also tells each airportd that turns up that the driver is available (event 55).
+2026-12-27, with the switch "loc" only: after the end of a scan that went on the air and left networks held, the system is also told that
+the held networks were renewed (event 15). Without it the location service never reads them: no place in Apple's Maps here, with
+Location Services on, the service running and Maps allowed. From the OPPO Pad Mini port (hikkiflove/OPD2515-macOS, BSD-2-Clause-Patent,
+commit 6194546 "notify Core Location when OPD2515 Wi-Fi scans refresh the BSS cache", board/opd2515/package/Opd2515WifiNet.cpp:
+kEvScanCacheUpdated = 15 on 26C5035r, posted after event 10, never for a scan answered from the held list); that port declares a
+virtual machine as this one does, and its location works.
 Every replacement must be found exactly once, so a change of the pinned source stops the build here."""
 import sys
 from pathlib import Path
@@ -17,6 +23,7 @@ CHANGES = [
      'extern "C" int sheng_kev_post(struct kev_msg *) __asm__("_kev_post_msg");\n'
      'extern "C" void proc_selfname(char *, int);\n'
      'extern "C" int proc_selfpid(void);\n'
+     'extern "C" unsigned surface_switch_get(const char *name);   // SurfaceWifiStack.cpp: the switch list of this board\n'
      'static unsigned long long gSurfaceScanAsked;'),
     ('  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);\n}',
      '  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);\n'
@@ -39,6 +46,18 @@ CHANGES = [
     ('{ static unsigned said; if (said++ < 16) log(6, "wifi-net: scan request: scan type %u, ssid length %u, %d networks held", scanType, ssidLength, nw_wifi_bss_count()); }',
      '{ static unsigned said; gSurfaceScanAsked = continuous_ms();\n'
      '        if (said++ < 40) log(6, "wifi-net: scan %u asked for: type %u, a name of %u bytes, %u channels named, %d networks held", said, scanType, ssidLength, frequencies, nw_wifi_bss_count()); }'),
+    ('void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }',
+     'void surface_scan_done(bool air) {\n'
+     '  __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0);\n'
+     '  static int wanted = -1; if (wanted < 0) wanted = surface_switch_get("loc") == 1u;\n'
+     '  const int held = nw_wifi_bss_count();\n'
+     '  if (!wanted || !air || !gPower || held <= 0) return;\n'
+     '  post_event(15, nullptr, 0);\n'
+     '  static unsigned told; if (told++ < 20) log(6, "wifi-net: the held list is told as renewed (%u): %d held", told, held);\n'
+     '}\n'
+     'void on_scan_done() { surface_scan_done(true); }'),
+    ('void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }',
+     'void cached_scan_done(thread_call_param_t, thread_call_param_t) { surface_scan_done(false); }'),
     ('if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) { gScanCursor = 0; gResultsShown = 24; return 0; }',
      'if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) { static unsigned held; log(6, "wifi-net: the held networks are asked for (%u), no scan", ++held); gScanCursor = 0; gResultsShown = 24; return 0; }'),
     ('{ gScanCursor = 0; return EIO; }   // after the last record',
