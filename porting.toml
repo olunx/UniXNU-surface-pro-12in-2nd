@@ -368,6 +368,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/surface_llcc.c: 2026-12-27, snprintf declared in the file after the owner's build stopped there (see diagnostics). Nothing else specific to this area.",
   "package/yoga-usb/SurfaceCamera.cpp: 2026-12-27, comma expressions made separate statements or a host test given its stand-ins, after the owner's build stopped at the host tests (see diagnostics). Nothing else specific to this area.",
   "package/camera/SurfaceCameraExtension.mm: changed on 2026-12-27 for the cameras as cameras of macOS (host checks only, off unless the start entry camera is chosen; see the input and packaging areas for what and why). Nothing else specific to this area.",
   "package/yoga-usb/SurfaceCamera.cpp: changed on 2026-12-27 for the system cache's look and the cameras' colour numbers (host checks only; see the gpu and input areas for what and why). Nothing else specific to this area.",
