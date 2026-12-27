@@ -29,6 +29,8 @@ void surface_perf_person(void);
 extern "C" void surface_wifi_rest_set(unsigned on);                                     // SurfaceWifiStack.cpp
 extern "C" unsigned surface_wifi_rest_count(void);
 extern "C" unsigned armcpu_stats_row(unsigned index, char *row, unsigned size);     // UniXNU/ArmCpu: its statistics, one text row a call
+extern "C" void surface_idle_set(unsigned mode);                                       // SurfaceIdle.cpp
+extern "C" unsigned surface_idle_row(unsigned index, char *row, unsigned size);
 namespace {
 struct Page {
     volatile uint32_t *base = nullptr;
@@ -263,7 +265,11 @@ void body(void *, wait_result_t)
         // 8 ms), so nearly no idle period is long enough for it. The second reading was not reached. Now four readings a minute apart,
         // so that three minutes at rest can be told from the start's own work; in the third of them this port's Wi-Fi thread rests
         // longer when it has nothing to do (surface_wifi_rest), to see what its look every millisecond costs. It stays so afterwards.
-        for (unsigned pass = 0; pass < 4; ++pass) {
+        // 2026-12-27 (written without a device run between): two readings more, for the idle cores' retention state (SurfaceIdle.cpp).
+        // After the fourth reading the cores other than the boot core take it, after the fifth the boot core too; it stays so afterwards.
+        // Each step's reading is the one a minute after it, so one start shows the machine as it was, with the Wi-Fi thread at rest,
+        // and with each of the two modes: six readings, seven minutes.
+        for (unsigned pass = 0; pass < 6; ++pass) {
             IOSleep(pass ? 60000 : 117000);
             const unsigned at = 120u + 60u * pass;
             char row[512];
@@ -272,11 +278,16 @@ void body(void *, wait_result_t)
                 if (!armcpu_stats_row(n, row, sizeof(row))) break;
                 IOLog("Surface CPU: idle (%u s): %s\n", at, row);
             }
+            for (unsigned n = 0; (n = surface_idle_row(n, row, sizeof(row))) != 0;) IOLog("Surface CPU: rest (%u s): %s\n", at, row);
             IOLog("Surface CPU: idle (%u s): %u MHz, hottest %u.%u C; the Wi-Fi thread's longer rests so far %u\n", at, megahertz(), hottest() / 10, hottest() % 10,
                   surface_wifi_rest_count());
             if (pass == 1) {
                 surface_wifi_rest_set(1);
                 IOLog("Surface CPU: idle: from here the Wi-Fi thread rests longer when it has nothing to do\n");
+            }
+            if (pass == 3 || pass == 4) {
+                surface_idle_set(pass - 2);
+                IOLog("Surface CPU: idle: from here idle cores wait in the firmware's retention state, %s\n", pass == 3 ? "all but the boot core" : "the boot core too");
             }
         }
         gState = -7;

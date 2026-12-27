@@ -207,6 +207,7 @@ static bool innerStart(const char **reason)
     printf("Surface internal disk: ready, root [%llu, %llu)\n", (unsigned long long)firstSector, (unsigned long long)endSector);
     yoga_bootlog_start();
     surfacePowerInstall();
+    surfaceIdleInstall();
     yoga_cdc_start();
     return true;
 }
@@ -426,6 +427,7 @@ bool yogaUsbStart(const char **reason)
            storage.sectors, (unsigned long long)firstSector, (unsigned long long)endSector);
     yoga_bootlog_start();
     surfacePowerInstall();
+    surfaceIdleInstall();
     yoga_cdc_start();                                       // the log over a USB cable, if asked for (package/yoga-cdc)
     return true;
 }

@@ -28,6 +28,7 @@ bool yogaUsbDataSync();
 // The last thing before the machine goes off: the disk writes its cache out, if the bus can still be had.
 void yogaUsbBeforePowerOff();
 void surfacePowerInstall();
+void surfaceIdleInstall();      // SurfaceIdle.cpp: idle cores in the firmware's retention state, when asked for
 void yogaSampleReport();
 uint64_t yogaWriterProgress();
 bool yogaCriticalPending();
