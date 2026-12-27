@@ -16,7 +16,7 @@ archive, and that is what makes them count. They are: to be a camera extension w
 macOS whether the person has allowed the camera to the program that wants pictures, to open this port's camera service (and the
 surfaces pictures travel in), and to show the camera's indicator. No program of Apple's is changed.
 
-The kernel's side is off unless the start has the switch camera (boot-menu.toml, entry camera): without it the extension finds
+The kernel's side is off unless the start has the switch camera (boot-menu.toml, the entry under test): without it the extension finds
 no service and offers no camera. Written without a Mac to compile it on: when it does not compile or its signature does not
 pass, the build goes on without it and says so. SURFACE_CAMERA=0 leaves it out outright. A job of an earlier build stays on the
 Data volume, so one marked Disabled is written whenever the extension is not built.
