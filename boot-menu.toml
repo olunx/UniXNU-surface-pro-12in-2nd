@@ -34,7 +34,7 @@
 timeout = 8
 # Windows, once: the firmware is asked for it (BootNext) and the machine restarts; the start after that is as always. After the variants,
 # so its key is one more than theirs.
-windows = "6  Windows, this once"
+windows = "4  Windows, this once"
 
 # The menu since 2026-12-26 (the owner: update the menu after build cad920f's starts): what is under test first, then the two ways back.
 # Gone: "all" (Wi-Fi, 5G, Bluetooth and sound under test with the sound processor's older level; all of it is in the main entry since
@@ -59,36 +59,25 @@ windows = "6  Windows, this once"
 # switches here (there is no room for more in the 1023 characters): sound with all the memory, the place in Maps, idle cores in the
 # firmware's retention state and the Wi-Fi thread's rest. So the entry "day" is gone, and the entries after it move up by one.
 
-# 2026-12-27, not run on the machine: the cameras as cameras of macOS (SurfaceCameraService.cpp publishes its service only with
-# the switch camera; the extension of tools/build-camera.py then offers them to Photo Booth, FaceTime and the like). The everyday
-# entry without anything else under test.
-# 2026-12-27, the owner: one entry for everything under test, as long as none of it stops the start. Each of the three ran on the
-# device in an entry of its own without stopping it (build 9acee5b, boots 40 and 41), so they share one: the cameras for macOS, 5G
-# called 5G, and this machine's own identity for an Apple account. Each keeps its own switch (surface-camera=0 and so on leave one out);
-# a start that fails here leaves the everyday entry and the ways back as they are.
+# 2026-12-27, the owner, after build 9acee5b: three entries and no more. Without a key: everything under test, in one start
+# (board.toml payload.kernel_args has the switches). Key 2: every day, all that has run on the device; it is also the way back when
+# the start under test fails. Key 3: Windows. Gone: "trial" (it is the start without a key now), and the two older ways back,
+# "quiet" (no 5G, Wi-Fi or sound) and "plain" (6 GB of memory, the screen at its own size, no brightness control, no radios or
+# sound); --update-loader --args "surface-looks=0 surface-backlight=0 window-auto=0" on the entry "day" with surface-on left
+# out is "plain" again without a rebuild, and the owner's backup bundle is the way back behind that.
 [[variant]]
-id = "trial"
-title = "2  Under test: the cameras for macOS; 5G called 5G, not LTE; this machine's own serial number for an Apple account"
-add = ["surface-on=wifi:4,5g:3,audio:9,camera,5gx,id"]
-remove = ["surface-on"]
-[[variant]]
-id = "quiet"
-title = "3  Way back: without 5G, Wi-Fi and sound"
-remove = ["surface-on"]
-
-[[variant]]
-id = "plain"
-title = "4  Way back: 6 GB of memory, screen at its own size, no brightness control, no radios or sound"
-remove = ["surface-on"]
-add = ["surface-looks=0", "surface-backlight=0", "window-auto=0"]
+id = "day"
+title = "2  Every day, and the way back: 5G, Wi-Fi, sound, sleep (uses your data plan, not when roaming)"
+remove = ["surface-on", "awdl"]
+add = ["surface-on=wifi:4,5g:3,audio:9"]
 
 # Branch native-metal (2026-12-27): the everyday start with the other Metal plugin. metal:1 makes the kernel name
 # NMAdrenoMetal.bundle (NativeMetal built for the X2-45, tools/build-native-metal.py) to macOS where every other entry names
-# NativeAdrenoMetal.bundle (AdrenoMetal over Turnip); both are in the payload, the kernel service is the same. Last in the list so
-# that the keys of the entries above stay; Windows is one key further. Not on the device yet: if no desktop comes, restart and
-# take any other entry.
+# NativeAdrenoMetal.bundle (AdrenoMetal over Turnip); both are in the payload, the kernel service is the same. An entry of its
+# own, because it is likely to end without a desktop (the owner's rule for what may stop the start); Windows is one key further
+# on this branch. Not on the device yet: if no desktop comes, restart and take key 2.
 [[variant]]
 id = "metal"
-title = "5  Under test: native Metal (NativeMetal for the X2-45 in place of Turnip)"
+title = "3  Under test: native Metal (NativeMetal for the X2-45 in place of Turnip), on the everyday start"
 add = ["surface-on=wifi:4,5g:3,audio:9,metal:1"]
-remove = ["surface-on"]
+remove = ["surface-on", "awdl"]

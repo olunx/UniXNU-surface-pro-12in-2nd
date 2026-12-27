@@ -27,6 +27,7 @@
 extern "C" void _disable_preemption(void);
 extern "C" void _enable_preemption(void);
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);                 // WifiNet.cpp
+extern "C" void sheng_wifi_awdl_start(const uint8_t mac[6]);                // WifiAwdl.cpp: with awdl=1 only
 extern "C" void nw_wifi_try_setup(int kind);
 extern "C" void nw_wifi_tx_follow(uint32_t now, int allowed);                // surface_wifi_try.c: is what is sent acknowledged, and what to try if not
 extern "C" void nw_wifi_htt_stats(int type);                               // the component's nw_wifi.c: the firmware's statistics, logged as they come
@@ -108,6 +109,14 @@ bool has(const char *s, const char *what)
 void logLine(int level, const char *line)
 {
     static uint32_t recent[16], told;
+    // AirDrop's file (upstream's WifiAwdl.cpp, unchanged) has two lines with an address in them: a neighbouring device's, as it comes
+    // and goes, and this machine's own as the interface starts. Both are told without the address; neighbours as a count.
+    if (has(line, "wifi-awdl: node ")) {
+        static uint32_t neighbours;
+        if (level <= 6 && (++neighbours <= 3 || neighbours % 50 == 0)) IOLog("Surface Wi-Fi stack: %d AirDrop: a neighbour came or went (%u times so far)\n", level, neighbours);
+        return;
+    }
+    if (has(line, "wifi-awdl: started awdl0")) line = "wifi-awdl: started awdl0 (AirDrop's interface is up)";
     // Names of networks and addresses stay out of it.
     if (level > 6 || has(line, "chan scan list") || has(line, "mac channel [") || has(line, "scan result") || has(line, "address") || has(line, "ssid ")) return;
     uint32_t h = 2166136261u;
@@ -378,7 +387,16 @@ uint32_t gRounds;
 // What the network side calls and reads (the names are its own; it takes them for optional, Apple's linker does not).
 extern "C" volatile uint32_t sheng_power_mode;
 volatile uint32_t sheng_power_mode = 0;                     // automatic
-extern "C" void sheng_wifi_awdl_radio_power(int) {}         // no AirDrop interface
+// AirDrop's interface (awdl0) is UniXNU-sheng's WifiAwdl.cpp, built with this file since 2026-12-27 (scripts/build-yoga-display.py); it
+// does nothing without the boot argument awdl=1, which is also what lets the framework's kernel start the peer-to-peer daemon.
+// That file tells the Bluetooth driver when AirDrop is on channel 6 (upstream's BluetoothProbe.cpp steps aside then); this port's
+// Bluetooth has no such step yet, and the statically linked kernel needs the name: it is taken note of and nothing is done.
+extern "C" void sheng_bt_set_awdl_coex(int active);
+extern "C" void sheng_bt_set_awdl_coex(int active)
+{
+    static int said = -1;
+    if (active != said) { said = active; IOLog("Surface Wi-Fi: AirDrop on channel 6: %d (Bluetooth is not told yet)\n", active); }
+}
 extern "C" void native_wifi_logf(int level, const char *format, ...)
 {
     char line[160];
@@ -469,6 +487,7 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
             nw_wifi_status_get(&now);
             publishAddress(now.mac);
             sheng_wifi_net_start(now.mac);
+            sheng_wifi_awdl_start(now.mac);                 // after the network side, as upstream's WifiProbe.cpp does
             gNetUp = 1;
         }
         if (__atomic_exchange_n(&gWake, 0u, __ATOMIC_ACQ_REL)) continue;

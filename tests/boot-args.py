@@ -21,7 +21,8 @@ for number, variant in enumerate(tomllib.loads((root / 'boot-menu.toml').read_te
     assert variant['title'].startswith(f'{number}  ' if number < 10 else '-  '), variant['title']
 for variant in [{'id': 'xnu'}] + tomllib.loads((root / 'boot-menu.toml').read_text())['variant']:
     drop = set(variant.get('remove', []))
-    line = [a for a in main.split() if a.lstrip('-').split('=', 1)[0] not in drop] + variant.get('add', []) + ['surface-entry=' + variant['id']]
+    # The packing adds the entry's name to every entry but the main one (tools/pack-stage1-esp.py).
+    line = [a for a in main.split() if a.lstrip('-').split('=', 1)[0] not in drop] + variant.get('add', []) + (['surface-entry=' + variant['id']] if variant['id'] != 'xnu' else [])
     assert sum(a.startswith('surface-on=') for a in line) <= 1, variant['id']          # one list: the first is the one that is read
     size = len(' '.join(line)) + added
     longest = max(longest, (size, variant['id']))
@@ -50,29 +51,26 @@ with tempfile.TemporaryDirectory() as temp:
         return subprocess.check_output([str(work / 'main'), line, *names], text=True).split()
 
     entry = {v['id']: ' '.join(v.get('add', [])) for v in tomllib.loads((root / 'boot-menu.toml').read_text())['variant']}
+    menu = tomllib.loads((root / 'boot-menu.toml').read_text())
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
-    assert ask(entry['quiet'], *names) == ['0', '0', '0', '0', '0', '0'] and ask(main, *names) == ['0', '4', '0', '0', '0', '3']
-    # Round 85: the main entry is the everyday one with 5G, Wi-Fi and sound; the ways back have none of them.
-    # 2026-12-25: what has not run on the device is not in the main entry (it is what the installer puts on the internal disk): the
-    # processor's speed by load and the external display are the entry "tune", which is the main entry with those two.
-    # 2026-12-26: "tune" restarted the machine twice; the display's part is an entry of its own, the speed's part is in none.
-    assert ask(main, 'dp') == ['0'] and ask(entry['quiet'], 'dp', 'perf') == ['0', '0']
-    # 2026-12-27, after build 9acee5b on the device: sound with all the memory, the place in Maps, the retention state and the Wi-Fi
-    # thread's rest are defaults of the drivers; no entry names them (a name there would only be a way to switch one off: idle:0).
-    assert all(ask(l, 'snd', 'idle', 'rest', 'loc') == ['0', '0', '0', '0'] for l in [main, *entry.values()])
-    assert ask(main, 'wifi-ref', 'audio', 'wifi') == ['0', '9', '4'] and ask(entry['plain'], 'wifi-ref', 'audio') == ['0', '0']
-    assert 'surface-on' in tomllib.loads((root / 'boot-menu.toml').read_text())['variant'][1]['remove'] and ask(entry['quiet'], 'wifi', 'audio', '5g') == ['0', '0', '0']
+    # 2026-12-27, the owner: no key is everything under test, key 2 the everyday start and the way back, key 3 Windows; nothing else.
+    # Branch native-metal: one entry more, native Metal on the everyday start (likely to end without a desktop, so its own entry).
+    assert [v['id'] for v in menu['variant']] == ['day', 'metal'] and menu['windows'].startswith('4  ') and set(menu['variant'][0]['remove']) == {'surface-on', 'awdl'}
+    assert entry['metal'] == entry['day'] + ',metal:1' and ask(entry['metal'], 'metal', 'gc', 'camera') == ['1', '0', '0']
+    day = entry['day']
+    assert day == 'surface-on=wifi:4,5g:3,audio:9' and ask(day, *names) == ['0', '4', '0', '0', '0', '3'] and ask(day, 'audio', 'wifi-ref', 'dp') == ['9', '0', '0']
+    # The everyday start has nothing that has not run on the device: none of the switches under test, and no AirDrop.
+    under_test = ('camera', '5gx', 'id', 'gc', 'nap')
+    assert ask(day, *under_test, 'turn', 'awdl') == ['0'] * 7 and 'awdl' not in day
+    # The start without a key: the everyday three, then every switch under test, each by its own name (surface-<name>=0 leaves one
+    # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
+    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,' + ','.join(under_test) and ' awdl=1 ' in f' {main} '
+    assert ask(main, *names) == ['0', '4', '0', '0', '0', '3'] and ask(main, *under_test, 'turn', 'audio') == ['1'] * 5 + ['0', '9']
+    assert ask(main + ' surface-gc=0', 'gc', 'nap') == ['0', '1'] and ask(main.replace(',gc,', ',gc:2,'), 'gc') == ['2']
+    # What the drivers do by default since build 9acee5b ran (sound with all the memory, the place in Maps, the retention state, the
+    # Wi-Fi thread's rest) is named in no entry: a name there would only be a way to switch one off.
+    assert all(ask(l, 'snd', 'idle', 'rest', 'loc') == ['0', '0', '0', '0'] for l in [main, day])
     assert ask('surface-on=wifi-ref', 'wifi', 'wifi-ref') == ['0', '1'] and ask('surface-wifi-ref=0 surface-on=wifi-ref,wifi:4', 'wifi-ref', 'wifi') == ['0', '4']
-    # A data connection, and one when roaming, only where the entry's title says so.
-    for name, line in entry.items():
-        assert ask(line, '5g')[0] == {'trial': '3', 'metal': '3', 'cellold': '3', 'modemlook': '2', 'modemroam': '4'}.get(name, '0'), name
-    # 2026-12-27: the cameras for macOS are in their own entry and nowhere else.
-    # 2026-12-27, the owner: one entry for all that is under test (each part ran on the device in an entry of its own first). It is the
-    # everyday entry with the three switches; no other entry has any of them, nor a switch for what is not written yet.
-    assert ask(entry['trial'], 'camera', '5gx', 'id', 'wifi', '5g', 'audio', 'perf', 'turn') == ['1', '1', '1', '4', '3', '9', '0', '0']
-    assert entry['trial'] == main.split('surface-on=')[1].split()[0].join(['surface-on=', ',camera,5gx,id'])
-    for name, line in [('main', main), ('quiet', entry['quiet']), ('plain', entry['plain'])]:
-        assert ask(line, 'camera', '5gx', 'id', 'turn') == ['0', '0', '0', '0'], name
     assert ask('surface-on=ufs', *names) == ['0', '0', '0', '0', '1', '0'] and ask('-v', *names) == ['0'] * 6
     names = ('cover', 'touch', 'perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     assert ask('surface-on=covers,cov,wifi:x,perf:2 surface-bt=1 surface-touch=0', *names) == ['0', '0', '2', '0', '1', '0', '0', '0']

@@ -22,6 +22,16 @@
 #define SURFACE_LLCC_ACT_CLEAR(n) (0x8u + (n) * 0x1000u)
 #define SURFACE_LLCC_ACTIVE       0x1u          /* in the state: the slice is in use */
 #define SURFACE_LLCC_ACT_COMPLETE 0x10u         /* in the state: the last request is done */
+#define SURFACE_LLCC_INACTIVE     0x2u          /* in the state: the slice is out of use */
+// Asking for a slice (llcc_slice_activate, llcc_update_act_ctrl): the request with its trigger, the request alone, then
+// the state is waited for and the request cleared.
+#define SURFACE_LLCC_ASK          0x2u
+#define SURFACE_LLCC_ASK_TRIGGER  0x1u
+#define SURFACE_LLCC_ASK_CLEAR    0x1u
+#define SURFACE_LLCC_WAIT_US      100u
+// How many banks the cache has (STATUS0), and a share in KiB as the fourth word: bytes a bank, in cache lines.
+#define SURFACE_LLCC_BANKS(status0) ((status0) >> 28 & 0xfu)
+#define SURFACE_LLCC_ATTR3_OF(kib, banks) ((kib) * 1024u / (banks) >> 6)
 #define SURFACE_LLCC_ATTR0(n)     (0x41000u + (n) * 0x40u)
 #define SURFACE_LLCC_ATTR1(n)     (0x41008u + (n) * 0x40u)
 #define SURFACE_LLCC_ATTR2(n)     (0x41010u + (n) * 0x40u)
@@ -30,13 +40,16 @@
 #define SURFACE_LLCC_WRS_EN       0x42080u
 #define SURFACE_LLCC_WRS_CACHEABLE 0x42088u
 #define SURFACE_LLCC_STALE_EN     0x42008u
+// All of them, in the order Linux writes them; bit k of a slice's "bits" below is what register k gets at the slice's place.
+#define SURFACE_LLCC_BIT_REGISTERS 10u
+static const uint32_t surface_llcc_bit_register[10] = {0x42080u, 0x42088u, 0x42008u, 0x42010u, 0x42018u, 0x42020u, 0x42028u, 0x42030u, 0x42038u, 0x42040u};
 
 // What Linux sets for the GPU's two slices (glymur_data): the slice's number, its most in KiB, and its words.
 struct surface_llcc_slice {
     const char *name;
-    uint32_t slice, max_kib, attr0, attr1, attr2, write_en, write_cacheable, stale;
+    uint32_t slice, max_kib, attr0, attr1, attr2, write_en, write_cacheable, stale, bits;
 };
 static const struct surface_llcc_slice surface_llcc_gpu[2] = {
-    {"GPU", 9u, 7680u, 0x0u, 0xfffu, 0x1000u, 1u, 1u, 1u},
-    {"GPU page table walks", 11u, 512u, 0x0u, 0xfffu, 0x1100u, 0u, 0u, 0u},
+    {"GPU", 9u, 7680u, 0x0u, 0xfffu, 0x1000u, 1u, 1u, 1u, 0x207u},
+    {"GPU page table walks", 11u, 512u, 0x0u, 0xfffu, 0x1100u, 0u, 0u, 0u, 0x200u},
 };
