@@ -6,7 +6,8 @@
 
 apps/ErhaiStatus.app           the owner's fork of ErhaiStatus (olunx/ErhaiStatus, branch surface, the commit pinned below): CPU, memory,
                                network and power in the menu bar, and for this machine the 5G switches, usage and choice of network,
-                               the restart to Windows and the copy of the logs to the D500. Started for the logged-in user.
+                               the restart to Windows, the copy of the logs to the D500 and (the owner, 2026-12-27) the screen's
+                               sharp sizes. Started for the logged-in user.
 etc/erhai/profile.json5        that fork's profile of this machine (docs/examples/surface-pro-12in-2nd.json5), given with -ProfilePath
 bin/surface-cell-menu          package/cell-menu/main.swift, signed ad hoc. Beside ErhaiStatus it is built without a menu (-D HELPER)
                                and only does what works in the background: every program's picture, a Wi-Fi network's login page,
@@ -35,7 +36,7 @@ shutil.rmtree(out, ignore_errors=True)
 for name in ('bin', 'etc/cell', 'Library/LaunchAgents'):
     (out / name).mkdir(parents=True)
 
-ERHAI = {'repository': 'https://github.com/olunx/ErhaiStatus.git', 'commit': 'acfb56d1b467208059a1e145c77a250e2413ccd5',
+ERHAI = {'repository': 'https://github.com/olunx/ErhaiStatus.git', 'commit': 'f450b0534daa30bad263ab819e7b6ce70fb6ab34',
          'profile': 'docs/examples/surface-pro-12in-2nd.json5'}
 ERHAI_PROGRAM = 'apps/ErhaiStatus.app/Contents/MacOS/ErhaiStatus'
 
