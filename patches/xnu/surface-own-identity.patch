@@ -5,9 +5,44 @@ directory and in no repository or log) into the device tree under names of this 
 kernel puts them where the system looks before the NVRAM object is made: the root's serial-number and mlb-serial-number, and an NVRAM image of the
 V3 form with MLB and ROM in place of the empty one. Without the switch the kernel does what it did. The hardware UUID is made from other values
 and does not change. The places and the image's needs are from mccding/Snapdragon8Elite-Hackintosh (BSD-2-Clause-Patent); no value is printed.
+Second part (after the device, build 9acee5b, boot 41: the kernel took the values, the serial number showed, and signing in ended in "verification
+failed, unknown reason"): with the identity in place the account services are not told of a virtual machine. The framework's kernel already has a
+list for that (boot argument vmm-hide, profiles/os/.../macos-vmm-present-proc-filter.patch); this port gives it the account, FairPlay, push and
+messaging services when the switch is on and no list is given, because the entry's command line has no room for the names. Everything else still
+reads a virtual machine.
 
+diff --git a/bsd/kern/hvg_sysctl.c b/bsd/kern/hvg_sysctl.c
+index 9b663f0..5074901 100644
+--- a/bsd/kern/hvg_sysctl.c
++++ b/bsd/kern/hvg_sysctl.c
+@@ -135,6 +135,7 @@ sysctl_get_bootsessionuuid(__unused struct sysctl_oid *oidp,
+ }
+ 
+ extern const char *proc_best_name(proc_t p);
++extern int surface_identity_asked;      /* iokit/Kernel/IOPlatformExpert.cpp: this machine's own identity is in place (switch "id") */
+ volatile uint32_t native_vmm_hide_hits = 0;
+ 
+ static bool
+@@ -185,6 +186,17 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
+ 			if (__atomic_compare_exchange_n(&vmm_hide_state, &expected, 1, false,
+ 			    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+ 				bool has_arg = PE_parse_boot_arg_str("vmm-hide", vmm_hide, sizeof(vmm_hide));
++				/*
++				 * Surface: with this machine's own identity in place and no list given, Apple's account, FairPlay, push and
++				 * messaging services are the list. Signing in with the identity alone ended in "verification failed" on the
++				 * device (build 9acee5b, boot 41): told of a virtual machine, they take the path of a guest, which needs its
++				 * host's word. The list is the part of the OPPO Pad Mini port's for these services (board/opd2515/package/
++				 * KeyStoreProbe.cpp, BSD-2-Clause-Patent). Everything else still reads a virtual machine, as before.
++				 */
++				if (!has_arg && surface_identity_asked) {
++					strlcpy(vmm_hide, "akd,adid,fairplayd,fairplaydeviceidentityd,apsd,identityservicesd,imagent", sizeof(vmm_hide));
++					has_arg = true;
++				}
+ 				vmm_hide[sizeof(vmm_hide) - 1] = '\0';
+ 				state = has_arg ? 3 : 2;
+ 				__atomic_store_n(&vmm_hide_state, state, __ATOMIC_RELEASE);
 diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
-index 76555f6..a291681 100644
+index 76555f6..a7ea5cf 100644
 --- a/iokit/Kernel/IOPlatformExpert.cpp
 +++ b/iokit/Kernel/IOPlatformExpert.cpp
 @@ -51,6 +51,7 @@
@@ -18,7 +53,7 @@ index 76555f6..a291681 100644
  #include <libkern/OSAtomic.h>
  
  #if defined(__arm64__)
-@@ -2173,9 +2174,130 @@ IOPlatformExpertDevice::free()
+@@ -2173,9 +2174,136 @@ IOPlatformExpertDevice::free()
  	}
  }
  
@@ -34,6 +69,11 @@ index 76555f6..a291681 100644
 + * (tooling/adt/nvv3.py and make-piano-adt.py, BSD-2-Clause-Patent), which also found that the image needs /chosen/nvram-raw.
 + * No value is printed.
 + */
++extern "C" {
++/* Set when the switch is given; bsd/kern/hvg_sysctl.c reads it (the account services are then not told of a virtual machine). */
++int surface_identity_asked = 0;
++}
++
 +static bool
 +surfaceIdentityNamed(const char *list)
 +{
@@ -108,6 +148,7 @@ index 76555f6..a291681 100644
 +	if (!wanted) {
 +		return;
 +	}
++	surface_identity_asked = 1;
 +	OSData *serial = OSDynamicCast(OSData, root->getProperty("surface-serial-number"));
 +	OSData *board = OSDynamicCast(OSData, root->getProperty("surface-mlb-serial-number"));
 +	OSData *rom = OSDynamicCast(OSData, root->getProperty("surface-rom"));

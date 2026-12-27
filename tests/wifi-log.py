@@ -145,7 +145,7 @@ kept = [l[len('Surface icons kept: '):] for l in lines if l.startswith('Surface 
 draws = [l for l in lines if l.startswith('Surface icons sample: ')]
 icons = [l[len('Surface icons: '):] for l in lines if l.startswith('Surface icons: ')]
 page = [l for l in lines if l.startswith('Surface settings sample: ')]
-assert slept.count('61') == 46 and sorted(s for s in slept if s not in ('20', '15', '61')) == ['30', '300', '40', '45', '60'] and slept.count('20') == 180 and slept.count('15') == 40 and 'Surface place' not in out          # Maps does not run: the place loop only waits
+assert slept.count('61') == 46 and sorted(s for s in slept if s not in ('20', '15', '61', '23')) == ['30', '300', '40', '45', '60'] and slept.count('23') == 40 and slept.count('20') == 180 and slept.count('15') == 40 and 'Surface place' not in out          # Maps does not run: the place loop only waits
 assert [l.split() for l in out.splitlines() if 'settings log' in l] == ['Surface settings log: 2 Wi-Fi[N] hotspot list 0xN is empty'.split()] and 'Surface login' not in out, out
 place = lambda: [l[len('Surface location: '):] for l in out.splitlines() if l.startswith('Surface location: ')]
 assert place() == ['started 1 times'], place()

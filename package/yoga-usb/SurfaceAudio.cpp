@@ -733,7 +733,7 @@ int start(unsigned level)
         // (its program, its tree, the shared words and the commands); only if one of them is the kernel's does the driver stop.
         // The upstream change that lets the kernel take such memory makes pmap_valid_page true for exactly the pages it has.
         static const struct { uint64_t base, bytes; } kTheirs[] = {{kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSmem, kSmemBytes}, {kCommands, kCommandsBytes}};
-        const bool asked = surfaceSwitch("snd") == 1u;
+        const bool asked = surfaceSwitch("snd", 1) == 1u;      // the default since it ran on the device (build 9acee5b, boot 39: sound with 14 GiB); surface-snd=0 is the old guard
         unsigned taken = 0;
         for (const auto &part : kTheirs)
             for (uint64_t at = part.base; asked && at < part.base + part.bytes; at += 4096) taken += pmap_valid_page(static_cast<ppnum_t>(at >> 12)) ? 1u : 0u;

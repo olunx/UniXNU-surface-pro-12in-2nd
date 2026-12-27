@@ -233,8 +233,8 @@ volatile uint32_t gWake;
 namespace { volatile uint32_t surface_wifi_rest, surface_wifi_rested; }         // the trial switch, and how many longer rests were taken
 // For SurfacePerf.cpp's idle look (functions, as every other call between the two parts of this port is).
 // The switch list for the adapted copy of UniXNU-sheng's WifiNet.cpp (scripts/surface-wifi-net.py), which has no header of this board.
-extern "C" unsigned surface_switch_get(const char *name);
-extern "C" unsigned surface_switch_get(const char *name) { return surfaceSwitch(name); }
+extern "C" unsigned surface_switch_get(const char *name, unsigned otherwise);
+extern "C" unsigned surface_switch_get(const char *name, unsigned otherwise) { return surfaceSwitch(name, otherwise); }
 extern "C" void surface_wifi_rest_set(unsigned on) { __atomic_store_n(&surface_wifi_rest, on ? 1u : 0u, __ATOMIC_RELEASE); }
 extern "C" unsigned surface_wifi_rest_count(void) { return __atomic_load_n(&surface_wifi_rested, __ATOMIC_RELAXED); }
 namespace {
