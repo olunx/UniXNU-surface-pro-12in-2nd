@@ -522,6 +522,7 @@ procedure = [
   "None for Stage 1.",
 ]
 findings = [
+  "package/yoga-usb/YogaUsbTransport.cpp: 2026-12-27, the camera's service for macOS is no longer published from the system disk's start but with the other drivers (see diagnostics, boot 31). Nothing else specific to this area.",
   "package/yoga-usb/surface_llcc.c: 2026-12-27, snprintf declared in the file, not taken from <libkern/libkern.h> (see diagnostics); what the look reads and prints is unchanged, tests/surface-llcc.c passes.",
   "2026-12-27: the owner had the list of open decisions and left this one at its default: the system cache's registers from Linux stay, and AGENTS.md now names them among the uses of Linux's tables.",
   "package/yoga-usb/YogaUsbTransport.cpp: changed on 2026-12-27 for the cameras as cameras of macOS (host checks only, off unless the start entry camera is chosen; see the input and packaging areas for what and why). Nothing else specific to this area.",
