@@ -92,6 +92,8 @@ void IOSleep(unsigned ms) {
 }
 
 void surfacePowerInstall() {}
+void surfaceIdleInstall() {}                                   // SurfaceIdle.cpp: not part of this test
+extern "C" void surfaceCameraPublish(void) {}                    // SurfaceCameraService.cpp: not part of this test
 // The internal disk (SurfaceInner.h) has no part in this test: a start from the USB disk.
 extern "C" int ufs_read(ufs *, uint8_t, uint32_t, uint16_t, uint32_t) { abort(); }
 extern "C" int ufs_write(ufs *, uint8_t, uint32_t, uint16_t, uint32_t) { abort(); }

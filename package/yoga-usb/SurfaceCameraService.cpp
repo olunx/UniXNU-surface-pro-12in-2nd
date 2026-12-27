@@ -137,7 +137,9 @@ public:
         const uint64_t *in = a->scalarInput;
         uint64_t *out = a->scalarOutput;
         if (selector == 0 && a->scalarInputCount == 0 && a->scalarOutputCount == 3) {
-            out[0] = 1, out[1] = surface_camera_known(), out[2] = CAM_MEMORY_BYTES;
+            out[0] = 1;
+            out[1] = surface_camera_known();
+            out[2] = CAM_MEMORY_BYTES;
             return kIOReturnSuccess;
         }
         if (selector == 1 && a->scalarInputCount == 1 && a->scalarOutputCount == 4) {

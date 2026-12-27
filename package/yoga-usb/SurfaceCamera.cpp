@@ -394,7 +394,9 @@ void streamBody(void *, wait_result_t)
             cam_sensor_off(&io, which, wiring);
             cam_link_stop(&io, wiring->link);
             cam_receive_stop(&io);
-            frames = run.frames, errors = run.link_errors, complaints = run.violations;
+            frames = run.frames;
+            errors = run.link_errors;
+            complaints = run.violations;
         }
         cam_down(&io, had);
     }
@@ -465,7 +467,10 @@ extern "C" int surface_camera_stream_start(unsigned which, uint32_t out[4])
     thread_deallocate(thread);
     for (unsigned i = 0; gStream.result == kPending && i < 200; ++i) streamSleep(100);
     const int r = gStream.result == kPending ? CAM_POWER : gStream.result;
-    out[0] = gStream.picture.width, out[1] = gStream.picture.height, out[2] = gStream.picture.stride, out[3] = gStream.picture.bytes;
+    out[0] = gStream.picture.width;
+    out[1] = gStream.picture.height;
+    out[2] = gStream.picture.stride;
+    out[3] = gStream.picture.bytes;
     IOLockUnlock(gStream.lock);
     if (r) surface_camera_stream_stop();
     return r;
@@ -479,7 +484,9 @@ extern "C" int surface_camera_stream_wait(uint64_t last, uint32_t ms, uint64_t o
     IOLockLock(gStream.lock);
     if (gStream.live && gStream.sequence == last && ms) streamSleep(ms > 1000 ? 1000 : ms);
     const int r = !gStream.live ? -1 : gStream.sequence == last ? 1 : 0;
-    out[0] = gStream.sequence, out[1] = gStream.offset, out[2] = gStream.at;
+    out[0] = gStream.sequence;
+    out[1] = gStream.offset;
+    out[2] = gStream.at;
     IOLockUnlock(gStream.lock);
     return r;
 }
