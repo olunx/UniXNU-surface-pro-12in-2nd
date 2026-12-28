@@ -32,6 +32,15 @@
 // wrong, the pattern can be given by hand (kern.surface_camera_pattern, read as a stream starts), and the kernel's log gets
 // what the last picture's colour was made from (the four places' means, the weights, the pattern). And the second way of
 // describing the cameras did not keep Photo Booth from ending by itself: it stays, by hand only.
+//
+// The same evening, before that build was made: Photo Booth still has no known cause here, and it runs with the cameras of
+// the OnePlus Pad 2 Pro port (yzddmr6/onepluspad-2pro-macos, userland/camera-extension, BSD-2-Clause-Patent, on the same
+// macOS). Its extension tells macOS four things this one told differently, and this one now tells them the same way: a
+// camera's legacy name is its identifier's own text (this file had names of its own, and none before that); a camera says
+// that it is not suspended; a stream says its longest frame duration as well as the one in use; and only the front camera
+// is described as built in, the rear one as another kind of camera (that port's note: the front one then stays the default,
+// the rear one can be chosen everywhere). Its maker's name is not taken over: that port calls itself Apple there, so that
+// macOS counts the cameras as Apple's own built-in ones; this one keeps its own name.
 #import <CoreMedia/CoreMedia.h>
 #import <CoreMediaIO/CoreMediaIO.h>
 #import <CoreVideo/CoreVideo.h>
@@ -244,7 +253,7 @@ surface_colour_pattern pattern()
 }
 
 - (NSSet<CMIOExtensionProperty> *)availableProperties {
-    return [NSSet setWithObjects:CMIOExtensionPropertyStreamActiveFormatIndex, CMIOExtensionPropertyStreamFrameDuration, nil];
+    return [NSSet setWithObjects:CMIOExtensionPropertyStreamActiveFormatIndex, CMIOExtensionPropertyStreamFrameDuration, CMIOExtensionPropertyStreamMaxFrameDuration, nil];
 }
 
 - (CMIOExtensionStreamProperties *)streamPropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
@@ -252,6 +261,9 @@ surface_colour_pattern pattern()
     if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) answer.activeFormatIndex = @0;
     if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) {
         answer.frameDuration = CFBridgingRelease(CMTimeCopyAsDictionary(CMTimeMake(1, 30), kCFAllocatorDefault));
+    }
+    if ([properties containsObject:CMIOExtensionPropertyStreamMaxFrameDuration]) {
+        answer.maxFrameDuration = CFBridgingRelease(CMTimeCopyAsDictionary(CMTimeMake(1, 30), kCFAllocatorDefault));
     }
     return answer;
 }
@@ -397,16 +409,17 @@ surface_colour_pattern pattern()
 @property (nonatomic, strong) SurfaceCameraStream *source;
 @property (nonatomic, copy) NSString *model;
 @property (nonatomic) BOOL first;
-- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID legacyID:(NSString *)legacyID streamID:(NSString *)streamID first:(BOOL)first;
+- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID streamID:(NSString *)streamID first:(BOOL)first;
 @end
 
 @implementation SurfaceCameraDevice
-- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID legacyID:(NSString *)legacyID streamID:(NSString *)streamID first:(BOOL)first {
+- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID streamID:(NSString *)streamID first:(BOOL)first {
     self = [super init];
     if (!self) return nil;
     _model = [model copy];
     _first = first;
-    _device = [[CMIOExtensionDevice alloc] initWithLocalizedName:name deviceID:[[NSUUID alloc] initWithUUIDString:deviceID] legacyDeviceID:legacyID source:self];
+    NSUUID *identifier = [[NSUUID alloc] initWithUUIDString:deviceID];
+    _device = [[CMIOExtensionDevice alloc] initWithLocalizedName:name deviceID:identifier legacyDeviceID:identifier.UUIDString source:self];
     _source = [[SurfaceCameraStream alloc] initWithCamera:which name:[name stringByAppendingString:@" Stream"] streamID:[[NSUUID alloc] initWithUUIDString:streamID]];
     NSError *error = nil;
     if (![_device addStream:_source.stream error:&error]) os_log_error(gLog, "camera %u: no stream: %{public}@", which, error);
@@ -414,13 +427,14 @@ surface_colour_pattern pattern()
 }
 
 - (NSSet<CMIOExtensionProperty> *)availableProperties {
-    return [NSSet setWithObjects:CMIOExtensionPropertyDeviceModel, CMIOExtensionPropertyDeviceTransportType, CMIOExtensionPropertyDeviceCanBeDefaultInputDevice, nil];
+    return [NSSet setWithObjects:CMIOExtensionPropertyDeviceModel, CMIOExtensionPropertyDeviceTransportType, CMIOExtensionPropertyDeviceIsSuspended, CMIOExtensionPropertyDeviceCanBeDefaultInputDevice, nil];
 }
 
 - (CMIOExtensionDeviceProperties *)devicePropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
     CMIOExtensionDeviceProperties *answer = [CMIOExtensionDeviceProperties devicePropertiesWithDictionary:@{}];
     if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) answer.model = _model;
-    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) answer.transportType = @(way() == 1 ? kIOAudioDeviceTransportTypeVirtual : kIOAudioDeviceTransportTypeBuiltIn);
+    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) answer.transportType = @(way() == 1 ? kIOAudioDeviceTransportTypeVirtual : _first ? kIOAudioDeviceTransportTypeBuiltIn : kIOAudioDeviceTransportTypeOther);
+    if ([properties containsObject:CMIOExtensionPropertyDeviceIsSuspended]) answer.suspended = @NO;
     if ([properties containsObject:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice]) {
         [answer setPropertyState:[CMIOExtensionPropertyState propertyStateWithValue:@(_first)] forProperty:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice];
     }
@@ -448,11 +462,11 @@ surface_colour_pattern pattern()
     const uint32_t cameras = gKernel.cameras();
     if (cameras & 1u) {
         [_devices addObject:[[SurfaceCameraDevice alloc] initWithCamera:0 name:@"Surface Front Camera" model:@"Surface Pro 12-inch OV02C10"
-                                                              deviceID:@"5F0C0001-12A2-4150-8C10-500000000001" legacyID:@"surface-pro-12in-front-ov02c10" streamID:@"5F0C0001-12A2-4150-8C10-500000000011" first:YES]];
+                                                              deviceID:@"5F0C0001-12A2-4150-8C10-500000000001" streamID:@"5F0C0001-12A2-4150-8C10-500000000011" first:YES]];
     }
     if (cameras & 2u) {
         [_devices addObject:[[SurfaceCameraDevice alloc] initWithCamera:1 name:@"Surface Rear Camera" model:@"Surface Pro 12-inch OV13B10"
-                                                              deviceID:@"5F0C0002-12A2-4150-8B10-500000000002" legacyID:@"surface-pro-12in-rear-ov13b10" streamID:@"5F0C0002-12A2-4150-8B10-500000000012" first:NO]];
+                                                              deviceID:@"5F0C0002-12A2-4150-8B10-500000000002" streamID:@"5F0C0002-12A2-4150-8B10-500000000012" first:NO]];
     }
     for (SurfaceCameraDevice *device in _devices) {
         NSError *error = nil;
