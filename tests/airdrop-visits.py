@@ -51,6 +51,11 @@ assert 'g_awdl_dp_mode = 4u;' in changed and changed.count('surface_awdl_near(')
 # The lock is let go before anything is logged, and the rule is asked with it held, as every use of the neighbours is.
 body = changed[changed.index('  if (dp_mode == 4u && coex.connected) {\n    lx_shared_spin_lock'):changed.index('  bool hwdp_coex_ok = ')]
 assert body.index('spin_lock') < body.index('surface_awdl_near(') < body.index('spin_unlock') < body.index('lx_log')
+# The build gives every global name of the component a prefix but the ones it keeps: what this port's own files use must be among those
+# (the first build with the switch stopped at the kernel's link, 2026-12-28).
+kept = set(re.findall(r"'_(\w+)'", script[script.index('keep = {'):script.index('objs = [o for _, o, _ in jobs]')]))
+used = {'surface_awdl_near_way'} | set(re.findall(r'^extern "C" [^;(]*?\b(nw_\w+)\(', (device / 'package/yoga-usb/SurfaceWifiStack.cpp').read_text(), re.M))
+assert used <= kept, used - kept
 compiler = shutil.which('clang') or shutil.which('cc')
 rule = '''#include <stdbool.h>
 #include <stdint.h>

@@ -274,7 +274,7 @@ keep.update({'_nw_wifi_control_transport_set', '_nw_wifi_control_attach', '_nw_w
 keep.update({'_nw_wifi_awdl_set_events', '_nw_wifi_awdl_configure', '_nw_wifi_awdl_tx',
              '_nw_wifi_awdl_status_get', '_nw_wifi_awdl_set_chanseq', '_nw_wifi_awdl_sleep_quiesce',
              '_nw_wifi_awdl_tx_action', '_nw_wifi_awdl_set_service_tlvs', '_nw_awdl_diag_rxcfg'})
-keep.update({'_nw_wifi_set_platform', '_nw_wifi_tx_follow', '_nw_wifi_try_setup'})
+keep.update({'_nw_wifi_set_platform', '_nw_wifi_tx_follow', '_nw_wifi_try_setup', '_surface_awdl_near_way'})
 objs = [o for _, o, _ in jobs]
 names = set()
 for o in raw_objects:

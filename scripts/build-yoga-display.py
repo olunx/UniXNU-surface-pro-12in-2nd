@@ -3,6 +3,7 @@
 """Reuse the pinned sheng display ABI recipe and build only the Yoga backend."""
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -561,6 +562,25 @@ body = once(body, '            // Validated blank swap (all layers disabled over
             '            const bool surfaceUnchanged=!surfaceMasks[0] && !surfaceMasks[1];   // Surface: nothing updated, nothing disabled\n'
             '            if(surfaceUnchanged){static uint32_t told;++told;if((told&(told-1))==0)IOLog("Yoga FB: a swap that changes nothing (%u); the picture stays\\n",told);}\n')
 body = once(body, 'if(surface_display_blank() && !native_legacy_fill_pixels(', 'if(!surfaceUnchanged && surface_display_blank() && !native_legacy_fill_pixels(')
+# What the driver asks of the reference board and of display hardware it drives itself: hooks declared weak_import, each used only after a
+# look whether it is there. The kernel's link cannot leave a weak import undefined (the first build of this driver stopped at 21 of them, on
+# 2026-12-28, at the very end), and a placeholder function would tell the driver that the hook is there. So each hook this build does not have
+# becomes a constant null pointer of its own type: the same look, answered with no. HAVE: those this port's GPU and disk drivers define.
+HAVE = {'native_adreno_both_rings_fences', 'native_adreno_fences', 'native_adreno_fences_detail', 'native_adreno_surface_fence', 'native_adreno_register_display_wake',
+        'native_adreno_arm_display_watch', 'native_adreno_disarm_display_watch', 'native_adreno_ring_done_lockfree', 'native_adreno_scanout_released',
+        'native_ufs_dpu_map', 'native_ufs_dpu_state'}
+absent = []
+def without(found):
+    result, name, arguments = found[1].strip(), found[2], found[3]
+    if name in HAVE: return found[0]
+    absent.append(name)
+    return f'static {result} (*const {name})({arguments})=nullptr;'
+if gop_new:
+    body = re.sub(r'^extern "C" ([\w \t]+?[ \t\*]+)(\w+)\(((?:[^()]|\([^()]*\))*)\)\s*__attribute__\(\(weak_import\)\);', without, body, flags=re.M)
+    body = re.sub(r'&(' + '|'.join(absent) + r')\b', r'\1', body)
+    left = set(re.findall(r'\b(\w+)\s*(?:\((?:[^()]|\([^()]*\))*\))?\s*__attribute__\(\(weak_import\)\);', body)) - HAVE
+    if left or len(absent) != 21 or len(set(absent)) != 21:
+        raise SystemExit(f'display: {len(absent)} optional hooks answered with no, 21 expected; still open: {sorted(left)}')
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
               f'sys.path.insert(0, {str(driver.parent)!r})\nfrom kernel_target import')

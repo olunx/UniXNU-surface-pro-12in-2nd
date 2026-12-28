@@ -55,13 +55,21 @@ class Tree:
 
 
 code = re.sub(r'\braise SystemExit\(', 'stop(', code)
-context = dict(once=once, stop=stop, Path=Path, tree=Tree(), device=device, print=lambda *a, **k: None)
+context = dict(once=once, stop=stop, re=re, Path=Path, tree=Tree(), device=device, print=lambda *a, **k: None)
 exec(compile(code, 'scripts/build-yoga-display.py', 'exec'), context)
 kind = 'c24022f-style' if context['gop_new'] else '2bb3503-style'
 if misses:
     for line, what in misses:
         print(f'  scripts/build-yoga-display.py line {line}: {what}')
     raise SystemExit(f'FAIL: {len(misses)} change(s) do not fit this revision of the display driver ({kind})')
+# The kernel's link cannot leave a weak import undefined (the first build of the newer revision stopped there, at its last step): what is left
+# open is what this port defines, and no use of a hook answered with no still takes its address, which a pointer always has.
+open_names = set(re.findall(r'(\w+)\s*(?:\((?:[^()]|\([^()]*\))*\))?\s*__attribute__\(\(weak_import\)\)', context['body']))
+if context['gop_new']:
+    assert open_names <= context['HAVE'], open_names - context['HAVE']
+    assert len(context['absent']) == 21
+    for name in context['absent']:
+        assert not re.search(rf'(?<!&)&\s*{name}\b', context['body']) and len(re.findall(rf'\(\*const {name}\)', context['body'])) == 1, name
 if len(sys.argv) > 2:
     Path(sys.argv[2]).write_text(context['body'])
 print(f'PASS: every display change fits this revision ({kind}; {len(context["body"].splitlines())} lines after the changes)')
