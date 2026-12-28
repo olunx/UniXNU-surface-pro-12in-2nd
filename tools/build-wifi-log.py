@@ -268,7 +268,7 @@ REASON = ("/usr/bin/log show --last 2m --style compact --predicate 'eventMessage
           " | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; "
           "who=\"$(echo \"$report\" | /usr/bin/sed -E -e 's#.*/##' -e 's/-[0-9-]+[.]ips$//' | /usr/bin/tr -d '\"')\"; "
           "/usr/bin/log show --last 3m --info --style compact --predicate \"process == \\\"$who\\\"\" 2>/dev/null | /usr/bin/grep -E '^[0-9]{4}-' | "
-          "/usr/bin/grep -v 'uncaught exception' | /usr/bin/grep -v -E '\] [0-9]+ +(HIToolbox|AppKit|dyld|Foundation|CoreFoundation|libobjc[.]A[.]dylib|libdispatch[.]dylib) +0x' | /usr/bin/tail -n 16 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
+          "/usr/bin/grep -v 'uncaught exception' | /usr/bin/grep -v -E '\\] [0-9]+ +(HIToolbox|AppKit|dyld|Foundation|CoreFoundation|libobjc[.]A[.]dylib|libdispatch[.]dylib) +0x' | /usr/bin/tail -n 16 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
           " | /usr/bin/sed 's/^/Surface crash: its own words: /' > /dev/console; ")
 # Build aa133c7 on the device (boot 44) showed two things. This part took the report of the start before for a new one, 48 s in, and
 # had the cameras described the second way from then on; and Photo Booth ended by itself twice more with them described so. So the

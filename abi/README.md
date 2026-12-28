@@ -7,3 +7,5 @@ Apple's: names, addresses, sizes and the authentication numbers of method pointe
   `scripts/*-26C5035r.json`, BSD-2-Clause-Patent; the framework's `ioaccelerator-base-abi-26C5035r.json`) and finds each address again by its
   name in the new collection. It ends when a name is missing, a class has another number of methods, a method is declared otherwise or
   an accessor's code differs. Run with the old collection on both sides it gives back the tables it started from, value for value.
+- `26C91/bluetooth-adapter.json`: the places UniXNU/QcaBluetooth names in macOS's Bluetooth daemon, for the daemon of 26C91; made by
+  `tools/carry-bluetooth-adapter.py` from the daemons of 26C5035r and 26C91, neither of which is in this repository. Numbers alone.
