@@ -214,6 +214,11 @@ def carry(component, old_path, new_path):
             here, there = old.image.base + (one & 0xffffffff), new.image.base + (two & 0xffffffff)
             if one >> 32 & 0xffff != two >> 32 & 0xffff or code.get(here) != there:
                 bad.append(f'the model\'s method {name} is another one: {one:#x} {two:#x}')
+        for slot in range(0, max(native.MODEL_CAPABILITIES.values()) + 8, 8):       # and the whole table up to there: a method's name is in its number
+            one, two = (struct.unpack_from('<Q', side.image.data, side.image.offset(table + slot))[0]
+                        for side, table in ((old, native.MODEL_VTABLE), (new, result[native.MODEL_VTABLE])))
+            if one >> 32 & 0xffff != two >> 32 & 0xffff:
+                bad.append(f'the model\'s table has another method at {slot:#x}')
     if bad:
         raise SystemExit('NOT CARRIED OVER:\n' + '\n'.join(bad))
     data = Path(new_path).read_bytes()

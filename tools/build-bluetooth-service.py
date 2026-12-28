@@ -11,6 +11,10 @@ library that copy loads, and a BlueTool that powers the controller through this 
 kernel). The component's tools/build-userland.py makes the three from the daemon of the pinned system image and refuses any other file by
 its SHA-256; it keeps the daemon's identifier and entitlements and signs ad hoc.
 
+The component knows the daemon of 26C5035r. For the release this port runs now a copy of the component gets that release's places
+(ADAPTER, made by tools/carry-bluetooth-adapter.py) and its checksum, so it refuses every other daemon just the same, and each of its own
+checks of the words it is about to change holds as before.
+
 This changes a copy of one of Apple's programs. The repository's rule is not to; the owner made this one exception on 2026-12-22
 (porting.toml, area network). The changed copy is made on the owner's Mac from the owner's system image and goes into the owner's bundle
 only: it is not in this repository and must not be passed on, like the bundle.
@@ -26,6 +30,7 @@ build) is said and leaves OUTPUT empty: the build goes on without the service, a
 import argparse
 import json
 import plistlib
+import re
 import runpy
 import shutil
 import subprocess
@@ -35,6 +40,7 @@ from pathlib import Path
 
 DEVICE = Path(__file__).resolve().parents[1]
 FRAMEWORK = DEVICE.parent / 'UniXNU'
+ADAPTER = DEVICE / 'abi/26C91/bluetooth-adapter.json'
 FILES = (('bin/bluetoothd', 'sbin/bluetoothd'), ('bin/BlueTool', 'sbin/BlueTool'), ('lib/QcaBTType0.dylib', 'lib/QcaBTType0.dylib'))
 
 
@@ -80,6 +86,28 @@ def daemon_of(image, work):
     return None
 
 
+def adapted(component, target):
+    """A copy of the component whose macOS adapter names the places of ADAPTER's daemon. Every place it names must be there."""
+    places = json.loads(ADAPTER.read_text())
+    shutil.copytree(component, target, ignore=shutil.ignore_patterns('.git', 'out', '__pycache__'))
+    path = target / 'tools/native_macos27.py'
+    lines, used = [], set()
+    for line in path.read_text().splitlines(keepends=True):
+        if not line.startswith('#'):                        # a comment of the component names one place it does not use
+            used |= set(re.findall(r'\b0x100[0-9a-f]{6}\b', line))
+            line = re.sub(r'\b0x100[0-9a-f]{6}\b', lambda place: places['addresses'][place[0]], line)
+        lines.append(line)
+    text = ''.join(lines)
+    if used != set(places['addresses']):
+        raise ValueError(f'{ADAPTER.name} and the component do not name the same places')
+    for name, value in (('ORIGINAL_SHA256', places['input_sha256']), ('ORIGINAL_UUID', places['input_uuid'])):
+        text, times = re.subn(rf"^{name} = '[^']*'$", f"{name} = '{value}'", text, flags=re.M)
+        if times != 1:
+            raise ValueError(f'the component\'s {name} is not where it was')
+    path.write_text(text)
+    return target
+
+
 def build(component, output, image):
     if not (component / 'tools/build-userland.py').is_file() or not (component / 'tools/native_macos27.py').is_file():
         return f'{component} is not a QcaBluetooth checkout with the macOS 27 adapter'
@@ -101,7 +129,7 @@ def build(component, output, image):
         if not daemon:
             return 'no system image could be attached read-only, or none has usr/sbin/bluetoothd'
         userland = work / 'userland'
-        result = subprocess.run([sys.executable, str(component / 'tools/build-userland.py'), str(userland), '--bluetoothd', str(daemon),
+        result = subprocess.run([sys.executable, str(adapted(component, work / 'component') / 'tools/build-userland.py'), str(userland), '--bluetoothd', str(daemon),
                                  '--os', 'macos27', '--pagesize', '4096'], capture_output=True, text=True)
         if result.returncode:
             return 'the component could not build it: ' + (result.stderr or result.stdout).strip().splitlines()[-1][:300]
