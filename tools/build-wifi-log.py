@@ -60,6 +60,14 @@ left out); and a phone's hotspot that the menu bar lists and System Settings doe
 It also removes the launchd agent of round 62 (GIGACAGE_ENABLED), which stays on the Data volume once written. No program of Apple's
 is changed, taken apart or run by hand.
 
+2026-12-28, on build e534c46's start (boot 43, AirDrop under test with awdl=1): the peer-to-peer service ran, and neither side of an
+AirDrop found the other. The service was started 19.3 s into the start, the Wi-Fi card answered at 23.2 s and this port's AirDrop
+interface was up at 24.4 s; 102 s in, the service still turned airportd away 'because there is no Wi-Fi'. It looks once, at its own
+start. So, with awdl=1 only: once awdl0 is there, what the service has said about Wi-Fi so far ('Surface AirDrop before:'), then 20 s
+later launchd is asked to start the service anew (kickstart, by its label; the program is not named, read or changed), and 25 s after
+that its state and what it says about Wi-Fi now ('Surface AirDrop:'). The service also kept the machine from sleeping for the 30 s the
+system allows it (both sleeps of that start); whether that goes with the same refusal shows in the power service's lines.
+
 Output: <out>/Library/LaunchDaemons/org.surface.wifi-log.plist, the layout of tools/build-surface-gpu-addon-ci.py --extra.
 """
 import plistlib
@@ -238,6 +246,17 @@ AWAKE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *perf:4*) /usr/bin/caff
 # A program that uses the camera and ends by itself (build 9acee5b, boot 40: Photo Booth aborted three seconds after each start, and the boot
 # log has no word of why): from its crash report the kind of end and the first names of the stack, once a report, three reports at most.
 # Names of functions only; no report is copied.
+# 2026-12-28 (build e534c46, boot 43: Photo Booth ended in an exception out of -[NSString hasSuffix:], and the report's stack has no
+# name of Photo Booth's own): the exception's own sentence from the system's log, which says what was wrong with the argument.
+REASON = ("/usr/bin/log show --last 2m --style compact --predicate 'eventMessage CONTAINS \"uncaught exception\"' 2>&1 | /usr/bin/grep 'uncaught exception' | "
+          "/usr/bin/tail -n 1 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
+          " | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; ")
+# The same day: when it is Photo Booth and the cameras are described to macOS as built into the machine (the first way), they are
+# described the second way from now, as any added camera is (kern.surface_camera_way, package/camera reads it as it starts), and this
+# port's own extension is ended, so that it starts anew with the next program that asks. Once: the second way is not changed again.
+SECOND_WAY = ("case \"$report\" in *Photo*Booth*) if [ \"$(/usr/sbin/sysctl -n kern.surface_camera_way 2>/dev/null)\" = 0 ]; then "
+              "/usr/sbin/sysctl kern.surface_camera_way=1 > /dev/null 2>&1; /usr/bin/pkill -x SurfaceCamera; "
+              "echo 'Surface camera: Photo Booth ended by itself with the cameras described as built in: they are described the second way from now, and the extension starts anew' > /dev/console; fi ;; esac; ")
 CRASH = ("list=/private/tmp/surface-crash.txt; round=0; while [ $round -lt 40 ]; do round=$((round + 1)); /bin/sleep 23; "
          "/bin/ls -t /Users/*/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | /usr/bin/grep -E -i 'Photo.Booth|QuickTime|FaceTime|SurfaceCamera|cmio' | /usr/bin/head -n 2 | "
          "while IFS= read -r report; do "
@@ -245,7 +264,22 @@ CRASH = ("list=/private/tmp/surface-crash.txt; round=0; while [ $round -lt 40 ];
          "{ echo \"$report\" | /usr/bin/sed -E -e 's#.*/##' -e 's/-[0-9-]+[.]ips$//'; "
          "/usr/bin/grep -o -E '\"(exception|termination|asi)\" *: *\\{[^}]*\\}' \"$report\" 2>/dev/null | /usr/bin/head -n 3; "
          "/usr/bin/grep -o -E '\"symbol\" *: *\"[^\"]*\"' \"$report\" 2>/dev/null | /usr/bin/head -n 14 | /usr/bin/sed -E 's/\"symbol\" *: *//' | /usr/bin/tr '\\n' ' '; echo; } | "
-         "/usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; done; done")
+         "/usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; " + REASON + SECOND_WAY + "done; done")
+# AirDrop (awdl=1): the peer-to-peer service looks for Wi-Fi once, as it starts, and it starts before this port's radio is up (boot 43).
+# launchd starts it anew when the interface is there; the service's own words before and after go to the log.
+P2P_WORDS = 'Wi-Fi|WiFi |AWDL|awdl|[Dd]river|[Ii]nterface|[Rr]eject|[Uu]nable|[Ff]ail|[Ee]rror| not | no '       # the program's own name has wifi in it
+P2P_SAID = ("/usr/bin/log show --last %s --info --debug --style compact --predicate 'process == \"wifip2pd\"' 2>&1 | "
+            "/usr/bin/grep -E '" + P2P_WORDS + "' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/head -n %d")
+AIRDROP = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *awdl=1*) '
+           'waits=0; while [ $waits -lt 60 ] && ! /sbin/ifconfig awdl0 > /dev/null 2>&1; do waits=$((waits + 1)); /bin/sleep 2; done; '
+           'if /sbin/ifconfig awdl0 > /dev/null 2>&1; then '
+           '{ ' + P2P_SAID % ('2m', 12) + '; } | ' + MASK + " | /usr/bin/sed 's/^/Surface AirDrop before: /' > /dev/console; "
+           '/bin/sleep 20; /bin/launchctl kickstart -k system/com.apple.wifip2pd > /dev/null 2>&1; said=$?; '
+           'echo "Surface AirDrop: awdl0 is there after $waits waits of 2 s; 20 s later the peer-to-peer service is started anew, launchctl says $said" > /dev/console; '
+           '/bin/sleep 25; '
+           "{ /bin/launchctl print system/com.apple.wifip2pd 2>&1 | /usr/bin/grep -E 'state =|pid =|runs =' | /usr/bin/head -n 4; "
+           + P2P_SAID % ('30s', 30) + '; } | ' + MASK + " | /usr/bin/sed 's/^/Surface AirDrop: /' > /dev/console; "
+           'else echo "Surface AirDrop: no awdl0 after two minutes: the peer-to-peer service is left as it started" > /dev/console; fi ;; esac')
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist /Library/LaunchDaemons/org.surface.cell.apply.plist; '
     + AWAKE +
@@ -253,7 +287,7 @@ SCRIPT = (
     # The panel's two colour profiles (tools/build-colour-profiles.py): whether the files are where macOS looks. In its list they go by the
     # names inside them, "sRGB" and "Enhanced", not by the files' names (the owner looked for the files' names and found none, build abe7fc0).
     'echo "Surface colour profiles: $(/bin/ls /Library/ColorSync/Profiles 2>&1 | /usr/bin/grep -c -i surface) of this panel\'s in /Library/ColorSync/Profiles" > /dev/console; '
-    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & '
+    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & ( ' + AIRDROP + ' ) & '
     '/bin/sleep 45; ' + P2P + KEPT + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + DRAWS + ICONS + '; ' + KEPT + '/bin/sleep 300; ' + ICONS + '; ' + KEPT + 'wait')
 
 

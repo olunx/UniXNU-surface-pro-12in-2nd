@@ -29,12 +29,20 @@ int kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *) { r
 void *IOMallocData(size_t n) { return calloc(1, n); } void IOFreeData(void *p, size_t) { free(p); }
 std::map<uint64_t, uint32_t> regs; std::vector<std::pair<uint64_t, uint32_t>> written; bool nack;
 constexpr uint64_t key = 0x0c4c0000 + 0x20 * 77, sets = 0x18920d00, box = 0x0c300000;
+std::map<uint32_t, std::map<uint32_t, uint8_t>> blocks;      // a channel's block: register -> byte
 uint32_t rd(uint64_t at) { return regs.count(at) ? regs[at] : 0; }
 void wr(uint64_t at, uint32_t v)
 {
     written.push_back({at, v});
     regs[at] = v;
     if (at == key) { assert(v == (1u << 27 | 0x10u << 4)); regs[key + 8] = nack ? 3 : 1; }
+    // Other blocks of the power chips, for the wide look: a channel answers when the test gave it bytes, and only ever a read.
+    if (at != key && at >= 0x0c4c0000 && at < 0x0c4c0000 + 0x40000 && (at - 0x0c4c0000) % 0x20 == 0) {
+        assert(v >> 27 == 1 && !(v & 0xfu));
+        const uint32_t channel = uint32_t(at - 0x0c4c0000) / 0x20;
+        regs[at + 8] = blocks.count(channel) ? 1 : 0;
+        if (blocks.count(channel)) regs[at + 0x18] = blocks[channel][(v >> 4) & 0xff];
+    }
     if (at == sets + 672 + 0x24 && v >> 24 & 1) regs[sets + 4] |= 2;                                   // the request is done
     if (at == sets + 8) regs[sets + 4] &= ~v;
     if (at == 0x03e0400c) {                                                                             // the other side of the mailbox
@@ -55,7 +63,8 @@ extern "C" { void surface_audio_sleep(int s) { told += s ? 'A' : 'a'; } void sur
 uint32_t surface_battery_reading(uint32_t out[4]) { if (out) memcpy(out, reading, sizeof reading); return readings; } }
 // The sleep's record (switch nap): on in this test, with one core that has idled; the disk's ports and temperatures are made up.
 static unsigned recordRows;
-extern "C" { unsigned surface_switch_get(const char *name, unsigned otherwise) { return strcmp(name, "nap") == 0 ? 1u : otherwise; }
+static unsigned keysOn;                                     // the switch keys: the wide look for the volume buttons
+extern "C" { unsigned surface_switch_get(const char *name, unsigned otherwise) { return strcmp(name, "nap") == 0 ? 1u : strcmp(name, "keys") == 0 ? keysOn : otherwise; }
 unsigned surface_usb_disk_ports(uint32_t out[3]) { out[0] = 5; out[1] = 0x1203; out[2] = 0x2a0; return 1; }
 unsigned surface_idle_row(unsigned index, char *row, unsigned size) { if (index) return 0; snprintf(row, size, "core 0: made up"); ++recordRows; return 1; }
 int surface_temperature(int gpu) { return gpu ? 412 : 455; } }
@@ -209,5 +218,36 @@ int main()
 
     regs[box] = 0x4d41494c; regs[box + 4] = 1; regs[box + 52] = 0x100; regs[box + 56] = 0x200; claims.clear();
     assert(surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && claims.size() == 2);
-    puts("PASS: sleep: cover, touch, power key, the controller's line and a person at the keys, light (out when announced), time; the drivers told, the battery before and after; supplies and mailbox");
+
+    // 2026-12-28, the wide look for the volume buttons (switch keys): every block of the arbiter's table, its status byte, read only.
+    // Without the switch nothing of it: the table was read above with the switch off.
+    assert(!gBlocks && !gBlockCount);
+    keysOn = 1;
+    regs[0x0c403000 + 4 * 100] = 0x18d; regs[0x0c403000 + 4 * 101] = 0x28f; regs[0x0c403000 + 4 * 102] = 0x061; regs[0x0c403000 + 4 * 103] = 0x3a0;
+    regs[0x0c403000 + 4 * 104] = 0x28f; regs[0x0c42a000 + 4 * 104] = 2;                                 // the same block again, another owner's channel
+    blocks[100] = {{0x10, 1}, {4, 0x10}, {5, 0x23}}; blocks[101] = {{0x10, 1}, {4, 0x10}, {5, 0x23}}; blocks[102] = {{0x10, 0}, {4, 0x30}, {5, 1}};
+    lines[0] = 0;
+    assert(findKey() && gKeyChannel == 0x20 * 77 && gLineCount == 0);
+    // Blocks: 0/13 (twice in the table: one), 1/13, 1/8d, 2/8f (twice: one, read through this side's channel), 0/61, 3/a0.
+    assert(gBlockCount == 6 && strstr(lines, "watching 0 lines"));
+    for (uint32_t i = 0; i < gBlockCount; ++i) if (gBlocks[i].chip == 2) assert(gBlocks[i].channel == 0x20 * 101);
+    const size_t before = written.size();
+    uint64_t t = 500000;
+    auto turns = [&](unsigned n, std::function<void(unsigned)> each = [](unsigned) {}) { for (unsigned i = 0; i < n; ++i) { each(i); t += 25; watchBlocks(t); } };
+    // Twenty seconds of learning: block 0/61 changes at every turn and is left out; what gives no answer is asked once.
+    turns(800, [](unsigned i) { blocks[102][0x10] = uint8_t(i & 1); if (i == 300) blocks[100][0x10] = 0; if (i == 420) blocks[100][0x10] = 1; });
+    assert(strstr(lines, "the wide look for the volume buttons begins: 6 blocks") && !strstr(lines, ", block ") && gBlockAlone == 1 && gBlockMute == 2);   // 1/13 and 3/a0; 0/13 is the power key's own block and answers
+    // After it a button held for three seconds is two lines of its block, with the block's kind; the block left out says nothing.
+    turns(40); blocks[101][0x10] = 0; turns(120); blocks[101][0x10] = 1; turns(40, [](unsigned i) { blocks[102][0x10] = uint8_t(i & 1); });
+    assert(strstr(lines, "Surface sleep: power chip 2, block 8f (kind 10, 23): status 1 -> 0\n") && strstr(lines, "Surface sleep: power chip 2, block 8f (kind 10, 23): status 0 -> 1\n"));
+    assert(gBlockSaid == 2 && !strstr(lines, "block 61") && !strstr(lines, "block 8d"));
+    // Six lines a block, then no more of it; over after fifteen minutes, and then nothing is read.
+    turns(400, [](unsigned i) { if (i % 40 == 0) blocks[100][0x10] ^= 1; });
+    assert(gBlockSaid == 8 && strstr(lines, "block 8d (kind 10, 23): status 0 -> 1; not said again") && !gBlocksOver);
+    t += 15 * 60000; turns(1);
+    assert(gBlocksOver && strstr(lines, "the wide look for the volume buttons is over: 8 changes said; of 6 blocks 2 gave no answer and 1 change by themselves"));
+    const size_t reads = written.size(); turns(50); assert(written.size() == reads);
+    // Nothing but reads went to the chips: every word written was a read command to a channel of the arbiter's read side.
+    for (size_t i = before; i < written.size(); ++i) assert(written[i].first >= 0x0c4c0000 && written[i].first < 0x0c500000 && written[i].second >> 27 == 1);
+    puts("PASS: sleep: cover, touch, power key, the controller's line and a person at the keys, light (out when announced), time; the drivers told, the battery before and after; supplies and mailbox; the wide look for the volume buttons");
 }

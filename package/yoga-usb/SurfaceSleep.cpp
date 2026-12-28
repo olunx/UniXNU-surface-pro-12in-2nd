@@ -186,6 +186,23 @@ struct Line { uint32_t channel; uint8_t chip, line, last, seen; };
 Line gLines[96];
 uint32_t gLineCount, gLineNext, gLineSaid;
 
+// The third look (2026-12-28, switch keys). Build e534c46 on the device (boot 43): the same button moved the same line again (line 6
+// of the second chip, low for 5.8 s) and the other button moved none of the lines watched; they were 96, which is all the list above
+// holds, so lines the arbiter's table has after those were never looked at. And the second button need not be a line at all. So
+// with the switch every block of every power chip in the arbiter's table is watched, not the lines alone: its real-time status
+// byte (0x10, the same place in every kind of block), read only, 24 blocks every 25 ms, which is each block about once a second.
+// Many blocks change by themselves (clocks, measurements, the charger). For the first twenty seconds nothing is said and a block
+// that changes five times or more is left out for good; after that a change is said, with the block's kind (its registers 4 and
+// 5), six times a block at most and 200 in all. A button held for three seconds is two lines of its block. The look ends by itself
+// after fifteen minutes: it costs a few per cent of one core. Nothing is written to any chip. With the switch the 96 lines are
+// not watched a second time.
+struct Block { uint32_t channel; uint8_t chip, block, last, seen, changes, said; };   // seen: 1 read, 2 gave no answer, 3 changes by itself
+Block *gBlocks;
+uint32_t gBlockCount, gBlockNext, gBlockSaid, gBlockAlone, gBlockMute;
+uint64_t gBlocksFrom;
+bool gBlocksOver;
+constexpr uint32_t kBlocksATurn = 24, kBlocksLearnMs = 20000, kBlocksLookMs = 15 * 60000, kBlockOwn = 6, kBlocksAll = 200;
+
 // One byte of a power chip's block through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
 int readByte(uint32_t at, uint32_t address)
 {
@@ -229,6 +246,42 @@ void watchLine()
     l.seen = 1;
 }
 
+// One turn of the third look; `now` in ms.
+void watchBlocks(uint64_t now)
+{
+    if (!gBlockCount || gBlocksOver) return;
+    if (!gBlocksFrom) {
+        gBlocksFrom = now ? now : 1;
+        IOLog("Surface sleep: the wide look for the volume buttons begins: %u blocks of the power chips, read only; what changes by itself in the next %u s is left out, a button held after that is seen\n",
+              gBlockCount, kBlocksLearnMs / 1000);
+    }
+    const bool learning = now - gBlocksFrom < kBlocksLearnMs;
+    for (uint32_t n = 0; n < kBlocksATurn && n < gBlockCount; ++n) {
+        Block &b = gBlocks[gBlockNext++ % gBlockCount];
+        if (b.seen >= 2) continue;
+        const int status = readByte(b.channel, 0x10);
+        if (status < 0) { b.seen = 2; ++gBlockMute; continue; }   // an unanswered read waits a millisecond: not asked again
+        if (b.seen == 1 && static_cast<uint8_t>(status) != b.last) {
+            if (learning) {
+                if (++b.changes >= 5) { b.seen = 3; ++gBlockAlone; continue; }
+            } else if (b.said < kBlockOwn && gBlockSaid < kBlocksAll) {
+                ++b.said;
+                ++gBlockSaid;
+                const int kind = readByte(b.channel, 0x04), sort = readByte(b.channel, 0x05);
+                IOLog("Surface sleep: power chip %u, block %x (kind %x, %x): status %x -> %x%s\n", b.chip, b.block, kind, sort, b.last, status,
+                      b.said == kBlockOwn ? "; not said again" : "");
+            }
+        }
+        b.last = static_cast<uint8_t>(status);
+        b.seen = 1;
+    }
+    if (now - gBlocksFrom > kBlocksLookMs || gBlockSaid >= kBlocksAll) {
+        gBlocksOver = true;
+        IOLog("Surface sleep: the wide look for the volume buttons is over: %u changes said; of %u blocks %u gave no answer and %u change by themselves\n",
+              gBlockSaid, gBlockCount, gBlockMute, gBlockAlone);
+    }
+}
+
 // The arbiter's table says which of its channels goes to which block of which chip; the one that belongs to this side comes first.
 bool findKey()
 {
@@ -237,8 +290,19 @@ bool findKey()
     const uint32_t version = core.read(0), count = core.read(4) & 0x1fff;
     int found = -1;
     bool own = false;                                       // the key's own channel is found: the rest of the table is read for the lines only
+    // The third look: room for every channel of the table (not in the kernel's own data: its room is small).
+    const bool wide = surface_switch_get("keys", 0u) != 0u && count && count <= 0x2000;
+    if (wide && !gBlocks) gBlocks = static_cast<Block *>(IOMallocData(sizeof(Block) * count));
     for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
         const uint32_t entry = map.read(4 * n);
+        if (wide && gBlocks && entry) {
+            const uint8_t chip = static_cast<uint8_t>((entry >> 8) & 0x1f), block = static_cast<uint8_t>(entry & 0xff);
+            Block *had = nullptr;
+            for (uint32_t i = 0; i < gBlockCount && !had; ++i) if (gBlocks[i].chip == chip && gBlocks[i].block == block) had = &gBlocks[i];
+            // A block the table names twice is read through the channel that belongs to this side.
+            if (had) { if (!(owner.read(4 * n) & 7)) had->channel = 0x20u * n; }
+            else gBlocks[gBlockCount++] = Block{0x20u * n, chip, block, 0, 0, 0, 0};
+        }
         // The lines of the first chip (blocks 0xb8 to 0xbf) and of the second (0x88 to 0x97), by Linux's pmk8850.dtsi and pmh0101.dtsi.
         const uint32_t chip = (entry >> 8) & 0x1f, block = entry & 0xff;
         if (entry && ((chip == 0 && block >= 0xb8 && block <= 0xbf) || (chip >= 1 && chip <= 9 && block >= 0x88 && block <= 0x97))) {
@@ -255,7 +319,8 @@ bool findKey()
     if (version >> 28 == 8 && found > 0) gKeyChannel = 0x20u * static_cast<uint32_t>(found);
     const int now = powerKey();
     IOLog("Surface sleep: power chip arbiter %x, %u channels, the key's is %d, key now %d\n", version, count, found, now);
-    if (version >> 28 != 8 || now < 0) gLineCount = 0;
+    if (version >> 28 != 8 || now < 0) gLineCount = gBlockCount = 0;
+    if (gBlockCount) gLineCount = 0;                         // the third look reads the lines' blocks with all the others
     IOLog("Surface sleep: watching %u lines of the power chips for the volume buttons (read only)\n", gLineCount);
     if (now < 0) gKeyChannel = 0;
     return gKeyChannel != 0;
@@ -504,6 +569,7 @@ void body(void *, wait_result_t)
         if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; continue; }
         const int key = powerKey();
         watchLines();
+        watchBlocks(now);
         if (key >= 0 && (gKeyByte & 0x7fu) != gKeyOthers) {       // the look: twelve changes are said, pressing a volume button should be one
             if (gKeyOthers != ~0u && gKeyLooks < 12) {
                 ++gKeyLooks;

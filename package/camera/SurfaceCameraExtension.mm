@@ -13,6 +13,15 @@
 // again), made colour by the port's own conversion (package/yoga-usb/surface_colour.c, the same code the kernel's test uses)
 // and handed to CoreMediaIO as BGRA. Nothing of a picture is written anywhere or logged; the log has counts alone. The sensor
 // is on, and its light with it, only while a program has the stream started.
+//
+// 2026-12-28, after its first run on the machine (build e534c46, boot 43): QuickTime Player showed and recorded the front camera,
+// in jerks, and Photo Booth ended by itself as it listed the cameras (an exception out of -[NSString hasSuffix:], whose
+// argument was nothing). Two things follow here. Every camera now has a legacy device name, as the OPPO Pad Mini port's have
+// (its OPDCameraExtension.mm gives one; this file gave none), and the cameras can be described to macOS in a second way, as any
+// added camera is and not as built into the machine (kern.surface_camera_way=1, read once as this program starts; the
+// start-up job sets it when Photo Booth has ended by itself with the first way, tools/build-wifi-log.py). And this program
+// counts where a picture's time goes (the copy, the colour, the handing on, the longest time between two) and gives the
+// kernel the numbers before it stops a stream; the kernel's log has them at the stream's end.
 #import <CoreMedia/CoreMedia.h>
 #import <CoreMediaIO/CoreMediaIO.h>
 #import <CoreVideo/CoreVideo.h>
@@ -25,6 +34,7 @@
 #include <cstring>
 #include <mach/mach.h>
 #include <mutex>
+#include <sys/sysctl.h>
 #include <thread>
 #include <vector>
 
@@ -102,8 +112,8 @@ public:
         if (connection_ != IO_OBJECT_NULL) IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr);
     }
 
-    // 0: a picture, copied to `to`; 1: none yet; -1: the stream has ended.
-    int next(uint64_t *last, uint32_t pictureBytes, uint8_t *to)
+    // 0: a picture, copied to `to` (the copy took *copyNs); 1: none yet; -1: the stream has ended.
+    int next(uint64_t *last, uint32_t pictureBytes, uint8_t *to, uint64_t *copyNs)
     {
         const uint64_t in[2] = { *last, 200 };
         uint64_t out[3] = {};
@@ -113,13 +123,34 @@ public:
         if (r != KERN_SUCCESS) return -1;
         *last = out[0];
         if (out[1] > bytes_ || pictureBytes > bytes_ - out[1]) return 1;
+        const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         memcpy(to, memory_ + out[1], pictureBytes);
+        *copyNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from;
         return 0;
+    }
+
+    // This program's own count of its work on the stream, for the kernel's log (the service's call 4): numbers alone.
+    void tell(const uint64_t said[8])
+    {
+        if (connection_ != IO_OBJECT_NULL) IOConnectCallScalarMethod(connection_, 4, said, 8, nullptr, nullptr);
     }
 };
 
 Kernel gKernel;
 std::atomic<bool> gTaken{false};                            // one stream at a time: the kernel has one receiver
+
+// How the cameras are described to macOS: 0 as built into the machine, 1 as any added camera is (kern.surface_camera_way, read
+// once; a kernel without the value means 0).
+int way()
+{
+    static int value = -1;
+    if (value < 0) {
+        int read = 0;
+        size_t size = sizeof(read);
+        value = sysctlbyname("kern.surface_camera_way", &read, &size, nullptr, 0) == 0 && read == 1 ? 1 : 0;
+    }
+    return value;
+}
 }  // namespace
 
 @interface SurfaceCameraStream : NSObject <CMIOExtensionStreamSource>
@@ -134,6 +165,7 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
     std::thread _worker;
     std::atomic<bool> _running, _over;                      // started; and its thread has ended by itself
     std::mutex _control;
+    uint64_t _said[8];                                      // the worker's count of its work, read when it has ended
 }
 
 - (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name streamID:(NSUUID *)streamID {
@@ -203,18 +235,24 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
     const uint32_t left = ((shape.width - kWidth) / 2) & ~1u, top = ((shape.height - kHeight) / 2) & ~1u;
     surface_colour colour;
     surface_colour_begin(&colour, kNoLight);
-    uint64_t last = 0, sent = 0;
+    uint64_t last = 0, sent = 0, lost = 0, copyNs = 0, copies = 0, colours = 0, longestColour = 0, sends = 0, longestSend = 0, before = 0, longestGap = 0;
     const surface_colour_raw *rawShape = &shape;
     const surface_colour *weights = &colour;
     while (_running.load()) {
-        const int got = gKernel.next(&last, pictureBytes, raw.data());
+        const int got = gKernel.next(&last, pictureBytes, raw.data(), &copyNs);
         if (got < 0) break;
         if (got > 0) continue;
+        copies += copyNs;
+        const uint64_t colourFrom = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        bool handed = false;
         uint32_t mean[4] = {};
         surface_colour_sites(&shape, 8, mean);
         surface_colour_balance(&colour, shape.pattern, mean);
         CVPixelBufferRef buffer = nullptr;
-        if (!_pool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &buffer) != kCVReturnSuccess || !buffer) continue;
+        if (!_pool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &buffer) != kCVReturnSuccess || !buffer) {
+            ++lost;
+            continue;
+        }
         if (CVPixelBufferLockBaseAddress(buffer, 0) == kCVReturnSuccess) {
             uint8_t *out = static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(buffer));
             const uint32_t outStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRow(buffer));
@@ -225,6 +263,9 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
                 surface_colour_bgra(weights, rawShape, left, top + from, kWidth, to - from, out + static_cast<size_t>(from) * outStride, outStride);
             });
             CVPixelBufferUnlockBaseAddress(buffer, 0);
+            const uint64_t sendFrom = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            colours += sendFrom - colourFrom;
+            if (sendFrom - colourFrom > longestColour) longestColour = sendFrom - colourFrom;
             CMVideoFormatDescriptionRef description = nullptr;
             if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, buffer, &description) == noErr && description) {
                 CMSampleTimingInfo timing = {};
@@ -238,14 +279,24 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
                         hostTimeInNanoseconds:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)];
                     CFRelease(sample);
                     ++sent;
+                    handed = true;
+                    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                    sends += now - sendFrom;
+                    if (now - sendFrom > longestSend) longestSend = now - sendFrom;
+                    if (before && now - before > longestGap) longestGap = now - before;
+                    before = now;
                 }
                 CFRelease(description);
             }
         }
+        if (!handed) ++lost;
         CVPixelBufferRelease(buffer);
     }
     memset(raw.data(), 0, raw.size());                      // the copy of the last picture does not stay in memory
     os_log(gLog, "camera %u: stream over after %llu pictures", _which, sent);
+    // Microseconds; the kernel divides the sums by the pictures handed on.
+    const uint64_t said[8] = { sent, lost, copies / 1000, colours / 1000, longestColour / 1000, sends / 1000, longestSend / 1000, longestGap / 1000 };
+    memcpy(_said, said, sizeof(_said));
     _over = true;
 }
 
@@ -253,6 +304,7 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
 - (void)haltLocked {
     if (!_running.exchange(false)) return;
     if (_worker.joinable()) _worker.join();
+    gKernel.tell(_said);                                    // before the stop: the kernel logs it with the stream's end
     gKernel.stop();
     gTaken = false;
 }
@@ -282,6 +334,7 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
     os_log(gLog, "camera %u: stream of %ux%u raw, shown as %ux%u", _which, shape.width, shape.height, kWidth, kHeight);
     _over = false;
     _running = true;
+    memset(_said, 0, sizeof(_said));
     SurfaceCameraStream *me = self;
     _worker = std::thread([me, shape, pictureBytes]() {
         @autoreleasepool {
@@ -302,16 +355,16 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
 @property (nonatomic, strong) SurfaceCameraStream *source;
 @property (nonatomic, copy) NSString *model;
 @property (nonatomic) BOOL first;
-- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID streamID:(NSString *)streamID first:(BOOL)first;
+- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID legacyID:(NSString *)legacyID streamID:(NSString *)streamID first:(BOOL)first;
 @end
 
 @implementation SurfaceCameraDevice
-- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID streamID:(NSString *)streamID first:(BOOL)first {
+- (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name model:(NSString *)model deviceID:(NSString *)deviceID legacyID:(NSString *)legacyID streamID:(NSString *)streamID first:(BOOL)first {
     self = [super init];
     if (!self) return nil;
     _model = [model copy];
     _first = first;
-    _device = [[CMIOExtensionDevice alloc] initWithLocalizedName:name deviceID:[[NSUUID alloc] initWithUUIDString:deviceID] legacyDeviceID:nil source:self];
+    _device = [[CMIOExtensionDevice alloc] initWithLocalizedName:name deviceID:[[NSUUID alloc] initWithUUIDString:deviceID] legacyDeviceID:legacyID source:self];
     _source = [[SurfaceCameraStream alloc] initWithCamera:which name:[name stringByAppendingString:@" Stream"] streamID:[[NSUUID alloc] initWithUUIDString:streamID]];
     NSError *error = nil;
     if (![_device addStream:_source.stream error:&error]) os_log_error(gLog, "camera %u: no stream: %{public}@", which, error);
@@ -325,7 +378,7 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
 - (CMIOExtensionDeviceProperties *)devicePropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
     CMIOExtensionDeviceProperties *answer = [CMIOExtensionDeviceProperties devicePropertiesWithDictionary:@{}];
     if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) answer.model = _model;
-    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) answer.transportType = @(kIOAudioDeviceTransportTypeBuiltIn);
+    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) answer.transportType = @(way() == 1 ? kIOAudioDeviceTransportTypeVirtual : kIOAudioDeviceTransportTypeBuiltIn);
     if ([properties containsObject:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice]) {
         [answer setPropertyState:[CMIOExtensionPropertyState propertyStateWithValue:@(_first)] forProperty:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice];
     }
@@ -353,17 +406,17 @@ std::atomic<bool> gTaken{false};                            // one stream at a t
     const uint32_t cameras = gKernel.cameras();
     if (cameras & 1u) {
         [_devices addObject:[[SurfaceCameraDevice alloc] initWithCamera:0 name:@"Surface Front Camera" model:@"Surface Pro 12-inch OV02C10"
-                                                              deviceID:@"5F0C0001-12A2-4150-8C10-500000000001" streamID:@"5F0C0001-12A2-4150-8C10-500000000011" first:YES]];
+                                                              deviceID:@"5F0C0001-12A2-4150-8C10-500000000001" legacyID:@"surface-pro-12in-front-ov02c10" streamID:@"5F0C0001-12A2-4150-8C10-500000000011" first:YES]];
     }
     if (cameras & 2u) {
         [_devices addObject:[[SurfaceCameraDevice alloc] initWithCamera:1 name:@"Surface Rear Camera" model:@"Surface Pro 12-inch OV13B10"
-                                                              deviceID:@"5F0C0002-12A2-4150-8B10-500000000002" streamID:@"5F0C0002-12A2-4150-8B10-500000000012" first:NO]];
+                                                              deviceID:@"5F0C0002-12A2-4150-8B10-500000000002" legacyID:@"surface-pro-12in-rear-ov13b10" streamID:@"5F0C0002-12A2-4150-8B10-500000000012" first:NO]];
     }
     for (SurfaceCameraDevice *device in _devices) {
         NSError *error = nil;
         if (![_provider addDevice:device.device error:&error]) os_log_error(gLog, "a camera was not added: %{public}@", error);
     }
-    os_log(gLog, "cameras from the kernel: %x", cameras);
+    os_log(gLog, "cameras from the kernel: %x; described the %{public}s way", cameras, way() == 1 ? "second" : "first");
     return self;
 }
 

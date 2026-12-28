@@ -444,7 +444,7 @@ body = once(body, '            installBootDimensions(toldWidth,toldHeight);\n',
                 unsigned named=0;
                 const bool one=PE_parse_boot_argn("surface-looks",&named,sizeof(named)) || !surfaceScaling();
                 gSurfaceModeNow=0;
-                gSurfaceModeCount=one?1:surfaceScale::sizes(gSurfacePanel[0],gSurfacePanel[1],toldWidth,toldHeight,gSurfaceModes,6,surface_switch_get("turn",0u)!=0u);
+                gSurfaceModeCount=one?1:surfaceScale::sizes(gSurfacePanel[0],gSurfacePanel[1],toldWidth,toldHeight,gSurfaceModes,6,surface_switch_get("turn",1u)!=0u);
                 if(one){gSurfaceModes[0][0]=toldWidth;gSurfaceModes[0][1]=toldHeight;}
                 if(gSurfaceModeCount>1)IOLog("Yoga FB: %u sizes for macOS to choose between; it starts with %ux%u\\n",gSurfaceModeCount,toldWidth,toldHeight);
             }
