@@ -46,7 +46,9 @@ surface_display_draws SYSCTL_HANDLER_ARGS
 /*
  * 2026-12-27, switch turn: which way up an upright size is shown (SurfaceScale.h turned). 0: the picture's top at the panel's left
  * edge; 1: at its right edge. The display driver reads it at every frame and the touch screen at every touch, so a change shows
- * with the next picture. Any user may set it (the menu bar tool's switch). Without the switch turn the value does not exist.
+ * with the next picture. Any user may set it (the menu bar tool's switch). The upright size is offered by default since the owner
+ * used it on the machine (build e534c46, 2026-12-28: the picture upright, touches in place); with surface-turn=0 the size is not
+ * offered and this value does not exist.
  */
 volatile uint32_t surface_turn_way;
 volatile uint32_t surface_display_turned;                  /* 1 while macOS draws an upright size; set by the display driver */
@@ -57,7 +59,7 @@ surface_turn SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2)
 	int value = (int)surface_turn_way;
-	if (surface_switch_get("turn", 0) == 0) {
+	if (surface_switch_get("turn", 1) == 0) {
 		return ENXIO;
 	}
 	const int error = sysctl_handle_int(oidp, &value, 0, req);

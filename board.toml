@@ -157,11 +157,13 @@ kernel_args = [
   # after the three everyday ones, and boot-menu.toml's entry "day" puts the everyday list in its place. What an installer would
   # put on the internal disk is the entry "day", not this line.
   #   camera  the cameras as cameras of macOS        5gx  5G called 5G, not LTE        id  this machine's own serial number
-  #   gc      the GPU's share of the chip's system cache (gc:2: the cache controller's side only)
   #   nap     a record of what is running as the machine goes to sleep and comes back (reads only)
-  #   turn    one upright display size on offer (780 x 1170 points); chosen, the picture is turned by a quarter as it is copied
+  #   keys    the wide look for the volume buttons: every block of the power chips, read only, for fifteen minutes (SurfaceSleep.cpp)
   # awdl=1 below is AirDrop: the framework's kernel and UniXNU-sheng's files read it by that name.
-  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,gc,nap,turn",
+  # 2026-12-28, after build e534c46 on the device (boot 43): gc (the GPU's share of the chip's system cache) and turn (the upright
+  # display size) ran and are the drivers' defaults now, so they are named here no longer; surface-gc=0 and surface-turn=0 leave
+  # them out without a rebuild.
+  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,nap,keys",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

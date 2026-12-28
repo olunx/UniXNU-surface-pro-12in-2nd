@@ -316,6 +316,10 @@ struct Stream {
     uint64_t sequence, at;
     uint32_t offset;
     cam_picture picture;
+    // 2026-12-28 (boot 43: QuickTime Player showed and recorded the front camera, in jerks): what the one client took of the pictures
+    // and how many passed it by, and its own count of its work, which it gives before it stops (numbers alone).
+    uint64_t taken, missed, said[8];
+    uint32_t told;
 } gStream;
 constexpr int kPending = 0x7fffffff;
 
@@ -404,6 +408,22 @@ void streamBody(void *, wait_result_t)
     IOLog("Surface camera: stream of the %s sensor ended: start %d (at %x), %u pictures in %llu ms, link errors %u, writer's complaints %u, refused %u (first at %x)\n",
           which == CAM_FRONT ? "front" : "rear", r, io.failed_at, frames, milliseconds() - began, errors, complaints, gFaults, gFaultAt);
     IOLockLock(gStream.lock);
+    const uint64_t taken = gStream.taken, missed = gStream.missed;
+    const uint32_t told = gStream.told;
+    uint64_t said[8];
+    for (unsigned i = 0; i < 8; ++i) said[i] = gStream.said[i];
+    IOLockUnlock(gStream.lock);
+    // Where the time of a picture goes on its way to a program: the extension took `taken` and `missed` passed it by while it was
+    // busy; by its own count it handed on said[0] and could not hand on said[1]; a picture's copy out of the pictures' memory,
+    // its making into colour and its handing on took so long on average (and at the longest); and the longest time between two
+    // pictures handed on, which is what a person sees as a jerk.
+    IOLog("Surface camera: the extension took %llu pictures and %llu passed it by\n", taken, missed);
+    if (told) {
+        const uint64_t n = said[0] ? said[0] : 1;
+        IOLog("Surface camera: by its own count: %llu handed on, %llu not; a picture's copy %llu us, colour %llu us (longest %llu), handing on %llu us (longest %llu); longest between two %llu us\n",
+              said[0], said[1], said[2] / n, said[3] / n, said[4], said[5] / n, said[6], said[7]);
+    }
+    IOLockLock(gStream.lock);
     if (gStream.result == kPending) gStream.result = r ? r : CAM_POWER;
     gStream.live = gStream.running = gStream.wanted = 0;
     IOLockWakeup(gStream.lock, &gStream.sequence, false);
@@ -456,6 +476,8 @@ extern "C" int surface_camera_stream_start(unsigned which, uint32_t out[4])
     gStream.result = kPending;
     gStream.sequence = gStream.at = 0;
     gStream.offset = gStream.live = 0;
+    gStream.taken = gStream.missed = 0;
+    gStream.told = 0;
     gStream.wanted = gStream.running = 1;
     thread_t thread = nullptr;
     if (kernel_thread_start(streamBody, nullptr, &thread) != KERN_SUCCESS) {
@@ -484,11 +506,26 @@ extern "C" int surface_camera_stream_wait(uint64_t last, uint32_t ms, uint64_t o
     IOLockLock(gStream.lock);
     if (gStream.live && gStream.sequence == last && ms) streamSleep(ms > 1000 ? 1000 : ms);
     const int r = !gStream.live ? -1 : gStream.sequence == last ? 1 : 0;
+    if (!r) {
+        ++gStream.taken;
+        if (last && gStream.sequence > last + 1) gStream.missed += gStream.sequence - last - 1;
+    }
     out[0] = gStream.sequence;
     out[1] = gStream.offset;
     out[2] = gStream.at;
     IOLockUnlock(gStream.lock);
     return r;
+}
+
+// The client's own count of its work on the stream that is running, before it stops it: eight numbers (SurfaceCameraService.cpp,
+// call 4). Kept until the stream's end, where it is logged; a second telling replaces the first.
+extern "C" void surface_camera_stream_told(const uint64_t said[8])
+{
+    if (!gStream.lock) return;
+    IOLockLock(gStream.lock);
+    for (unsigned i = 0; i < 8; ++i) gStream.said[i] = said[i];
+    gStream.told = 1;
+    IOLockUnlock(gStream.lock);
 }
 
 // kern.surface_camera=N (surface_optim_ctl.c). 0: started; 1: one is running already, or no thread.

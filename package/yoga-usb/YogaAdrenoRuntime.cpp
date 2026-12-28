@@ -2080,9 +2080,11 @@ bool surfaceLiveBringup() {
     arena.debugPa = gSurfaceGmuDebug.pa;
     arena.icacheVa = gIcache.va;
     arena.icacheBytes = gIcache.bytes;
-    // 2026-12-27, switch gc (not run on the machine yet): the GPU's two slices of the chip's system cache, as Linux gives them
-    // (SurfaceLlcc.cpp), before the GPU starts; gc:2 stops after the cache controller's side and tells the GPU nothing.
-    const unsigned cacheAsked = surface_switch_get("gc", 0u);
+    // 2026-12-27, switch gc: the GPU's two slices of the chip's system cache, as Linux gives them (SurfaceLlcc.cpp), before the GPU
+    // starts; gc:2 stops after the cache controller's side and tells the GPU nothing. The default since it ran on the machine
+    // (build e534c46, boot 43 of 2026-12-28: "both of the GPU's slices are in use", 812 s of use with no hang and no restart of the
+    // GPU, and the owner saw no fault in the picture); surface-gc=0 leaves the cache as the firmware left it.
+    const unsigned cacheAsked = surface_switch_get("gc", 1u);
     const unsigned cacheSlice1 = cacheAsked ? surface_llcc_gpu_start() : 0u;
     gSurfaceCacheSlice1 = cacheAsked == 1u ? cacheSlice1 : 0u;
     uint32_t gmuLen = 0, sqeLen = 0, aqeLen = 0;

@@ -19,6 +19,9 @@
 //   1  start {camera}        -> width, height, bytes a row, bytes a picture (ten-bit raw, four pixels in five bytes)
 //   2  stop
 //   3  wait {last, ms}       -> number, offset in the mapping, time in ns; kIOReturnTimeout when none came
+//   4  count {eight numbers} the client's own count of its work on the running stream, for the log at the stream's end (2026-12-28):
+//                            pictures handed on, not handed on, and microseconds: copies, colour, longest colour, handing on,
+//                            longest handing on, longest between two handed on
 // Memory type 0: the pictures' memory, read-only.
 #include "SurfaceSwitch.h"
 #include "surface_camera.h"
@@ -39,6 +42,7 @@ void surface_camera_stream_ready(void);
 int surface_camera_stream_start(unsigned which, uint32_t out[4]);
 void surface_camera_stream_stop(void);
 int surface_camera_stream_wait(uint64_t last, uint32_t ms, uint64_t out[3]);
+void surface_camera_stream_told(const uint64_t said[8]);
 unsigned surface_camera_known(void);
 void surface_camera_service_probe(void);
 }
@@ -161,6 +165,11 @@ public:
             if (!streaming_) return kIOReturnNotOpen;
             const int r = surface_camera_stream_wait(in[0], in[1] > 1000 ? 1000u : static_cast<uint32_t>(in[1]), out);
             return r == 0 ? kIOReturnSuccess : r == 1 ? kIOReturnTimeout : kIOReturnOffline;
+        }
+        if (selector == 4 && a->scalarInputCount == 8 && a->scalarOutputCount == 0) {
+            if (!streaming_) return kIOReturnNotOpen;
+            surface_camera_stream_told(in);
+            return kIOReturnSuccess;
         }
         return kIOReturnBadArgument;
     }

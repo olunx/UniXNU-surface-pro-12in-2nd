@@ -66,11 +66,14 @@ PORTAL = '''2026-12-25 10:02:00.100 Df captiveagent[1067:1a] en0: probing http:/
 SETTINGS = '''2026-12-25 10:03:00.100 Df Wi-Fi[900:1a] hotspot list 0x7ff0 is empty
 2026-12-25 10:03:01.100 Df Wi-Fi[900:1b] hotspot list 0x7ff1 is empty
 '''
+P2PD = """2026-12-28 10:04:13.100 E  wifip2pd[280:1935] [com.apple.wifip2pd:xpc] Rejecting XPC connection from XPCSession[BID: com.apple.airport.airportd] because there is no Wi-Fi, peer 12:34:56:78:9a:bc
+2026-12-28 10:04:13.200 Df wifip2pd[280:1936] routine tick
+"""
 REPORT = '{"app_name":"usermanagerd","timestamp":"2026-12-23 13:10:55.00 +0800"}\n{\n  "exception" : {"type":"EXC_CRASH","signal":"SIGABRT"},\n' \
          '  "termination" : {"code":6,"indicator":"Abort trap: 6"},\n  "asi" : {"libsystem_c.dylib":["abort() called"]},\n  "threads" : []\n}\n'
 
 
-def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None):
+def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / 'log.txt').write_text(LOG)
@@ -105,6 +108,17 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
                  'caffeinate': 'echo "$*" >> "%s"' % (work / 'awake'),
                  'sleep': 'echo "$1" >> "%s"' % (work / 'slept'), 'pmset': 'cat "%s"' % (work / 'power.txt'), 'pkill': 'echo "$2" >> "%s"; [ "$2" = "Siri AI" ]' % (work / 'killed'),
                  'defaults': 'echo "$*" >> "%s"' % (work / 'set'), 'pgrep': 'exit 1', 'ioreg': 'echo \'    "IOPlatformSerialNumber" = "ABC1234XYZ"\'; echo \'    "IOPlatformUUID" = "00000000-0000-0000-0000-000000000000"\'', 'nvram': 'exit 1'}
+        # AirDrop's part (awdl=1): the interface is there or not, and the peer-to-peer service's own lines are a file of their own.
+        (work / 'p2p.txt').write_text(P2PD)
+        tools['ifconfig'] = '[ %d = 1 ]' % awdl
+        # A program that uses the camera ended by itself: its report in the user's reports, the exception's sentence in the log, and the way the cameras are described.
+        (work / 'mine').mkdir()
+        if booth:
+            (work / 'mine/Photo Booth-2026-12-28-100917.ips').write_text(REPORT.replace('usermanagerd', 'Photo Booth'))
+        (work / 'reason.txt').write_text("2026-12-28 10:09:17.100 E  Photo Booth[1340:5e2] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '*** -[__NSCFString hasSuffix:]: nil argument', name=Somebody\n")
+        tools['log'] = tools['log'].replace('config*) ;;', 'config*) ;; *"uncaught exception"*) cat "%s";;' % (work / 'reason.txt'), 1)
+        tools['sysctl'] = tools['sysctl'].replace('case "$*" in ', 'case "$*" in *camera_way=1*) echo 1 > "%s";; *camera_way*) cat "%s" 2>/dev/null || echo 0;; ' % (work / 'way', work / 'way'), 1)
+        tools['log'] = tools['log'].replace('config*) ;;', 'config*) ;; *\'--predicate process == "wifip2pd"\'*) cat "%s";;' % (work / 'p2p.txt'), 1)
         for name, body in tools.items():
             (work / name).write_text('#!/bin/sh\n' + body + '\n')
             (work / name).chmod(stat.S_IRWXU)
@@ -113,6 +127,7 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         here = script.replace('/usr/sbin/', str(work) + '/').replace('/usr/bin/', str(work) + '/').replace('/bin/sleep', str(work / 'sleep'))
         for name in ('ps', 'launchctl', 'ls'):
             here = here.replace('/bin/' + name + ' ', str(work / name) + ' ')
+        here = here.replace('/sbin/ifconfig', str(work / 'ifconfig')).replace('/Users/*/Library/Logs/DiagnosticReports', str(work / 'mine'))
         here = here.replace('/bin/rm', str(work / 'rm')).replace('/dev/console', str(work / 'console')).replace('/private/tmp/', str(work) + '/').replace('/private/var/folders', str(work / 'folders')).replace('/private/var/db', str(work / 'db')).replace('/Library/Caches', str(work / 'Caches'))
         here = here.replace('/Library/Logs/DiagnosticReports', str(work / 'reports')).replace('/Library/Audio/Plug-Ins/HAL', str(work / 'HAL'))
         here = here.replace('/Library/LaunchAgents/', str(work) + '/').replace('> ' + str(work / 'console'), '>> ' + str(work / 'console'))
@@ -121,7 +136,7 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         console = (work / 'console').read_text() if (work / 'console').exists() else ''
         words = lambda name: (work / name).read_text().splitlines() if (work / name).exists() else []
         assert (store / 'one.isdata').exists()               # nothing is thrown away
-        did = {'killed': words('killed'), 'place': [l for l in words('told') if 'locationd' in l and not l.startswith('print')], 'set': [l for l in words('set') if 'locationd' in l], 'awake': words('awake')}
+        did = {'killed': words('killed'), 'place': [l for l in words('told') if 'locationd' in l and not l.startswith('print')], 'set': [l for l in words('set') if 'locationd' in l], 'awake': words('awake'), 'anew': [l for l in words('told') if 'kickstart' in l], 'way': words('way')}
         slept = (work / 'slept').read_text().split() if (work / 'slept').exists() else []
         return console.replace(str(work), '<work>'), slept, did
 
@@ -160,7 +175,7 @@ assert len(page) == 2 * len(sample) and 'mach_msg2_trap' in page[3]          # t
 assert len(icons) == 2 and icons[0] == icons[1], icons
 assert icons[0].split()[0] == '2' and 'iconservicesagent[N] Failed to draw icon 0xN <id>' in icons[0], icons
 assert len(kept) == 15 and kept[3].split(':')[1].strip() == '2' and kept[4].split() == ['2', '.isdata'] and '/folders/<id>/C/com.apple.iconservices' in ''.join(kept[:3]) and '/ab/cd' not in out, kept
-assert len(draws) == 6 and did == {'killed': [], 'place': ['enable system/com.apple.locationd'], 'set': [], 'awake': []}, did
+assert len(draws) == 6 and did == {'killed': [], 'place': ['enable system/com.apple.locationd'], 'set': [], 'awake': [], 'anew': [], 'way': []}, did
 assert out.index('Surface wifi p2p: ') < out.index('Surface respawn: ') < out.index('Surface wifi why: ') < out.index('Surface wifi log: ') < out.index('Surface wifi sample: ')
 # Which run, the stand-in among them; the newest report's name, and how that program ended, with the library's own message.
 assert len(p2p) == 7 and 'airportd' in p2p[0] and 'unixnu-absentd' in p2p[1] and not any('other' in l for l in p2p), p2p
@@ -209,4 +224,22 @@ out, slept, did = run(script, 'surface-on=wifi:4', portal='connection 1: an addr
 login = [l for l in out.splitlines() if l.startswith('Surface login')]
 assert login[:2] == ['Surface login page: connection 1: an address', 'Surface login page: connection 1, question 1: a login page answers (302)'] and len(login) == 4, login      # told once
 assert 'probing http://<page>' in login[2] and 'result captive' in login[3] and not any(w in out for w in ('CafeGuest', 'example.net', '12:34', '10.1.2.3')), login
+# 2026-12-28, AirDrop: with awdl=1 and the interface there, the peer-to-peer service's words about Wi-Fi so far, then launchd is asked
+# once to start it anew, by its label, and its state and words after that; without awdl=1 none of it (the runs above: 'anew' is empty).
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True)
+air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
+assert did['anew'] == ['kickstart -k system/com.apple.wifip2pd'] and slept.count('25') == 1 and slept.count('2') == 0, (did, slept)
+assert air[0] == 'Surface AirDrop before: wifip2pd[N] [com.apple.wifip2pd:xpc] Rejecting XPC connection from XPCSession[BID: com.apple.airport.airportd] because there is no Wi-Fi, peer <mac>', air
+assert air[1] == 'Surface AirDrop: awdl0 is there after 0 waits of 2 s; 20 s later the peer-to-peer service is started anew, launchctl says 0', air
+assert 'state = ' in air[2] and air[-1].endswith('because there is no Wi-Fi, peer <mac>') and len(air) <= 7 and not any('routine' in l or '12:34' in l for l in air), air
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9 awdl=1')
+air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
+assert did['anew'] == [] and slept.count('2') == 60 and air == ['Surface AirDrop: no awdl0 after two minutes: the peer-to-peer service is left as it started'], (did, air)
+assert 'kickstart' in script and script.count('kickstart') == 1
+# 2026-12-28, Photo Booth ended by itself: how, the exception's own sentence, and the cameras are described the second way from then on
+# (once: with the second way in use nothing more is changed); this port's own extension is ended, nothing else.
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera', booth=True)
+crash = [l[len('Surface crash: '):] for l in out.splitlines() if l.startswith('Surface crash: ')]
+assert crash[0] == 'Photo Booth' and '"exception"' in crash[1] and crash[-1] == "Photo Booth[N] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '*** -[__NSCFString hasSuffix:]: nil argument', name=<name>", crash
+assert out.count('Surface camera: Photo Booth ended by itself') == 1 and did['killed'] == ['SurfaceCamera'] and did['way'] == ['1'], (did, out)
 print('PASS: Wi-Fi service log job: who runs, how crashes ended, the peer-to-peer service\'s state, the later lines, the sample\'s call graph; the audio service\'s lines when the sound device is asked for; the Wi-Fi page\'s sample; the power service\'s lines after a wake; the store of app pictures and its services; the location service; names and addresses out; nothing without Wi-Fi')
