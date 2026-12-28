@@ -43,8 +43,8 @@ int main(void)
     assert(p.domain[1].levels == 16 && p.domain[1].top_mhz == 4150 && p.domain[1].sustained_mhz == 3650 && !strcmp(p.domain[1].name, "PDP1"));
     assert(p.domain[0].fast.level == 0x1a980118 && p.domain[0].fast.bell_set == 0xf);
     /* The table itself is kept: what is asked for and its MHz, in the order given (two messages of seven and one of two). */
-    for (uint32_t n = 0; n < SCMI_LEVELS; ++n) assert(p.domain[0].level_index[n] == n && p.domain[0].level_mhz[n] == 400 + 250 * n);
-    assert(p.domain[1].level_index[15] == 15 && p.domain[1].level_mhz[15] == 4150);
+    for (uint32_t n = 0; n < 16; ++n) assert(p.domain[0].level_index[n] == n && p.domain[0].level_mhz[n] == 400 + 250 * n);
+    assert(p.domain[1].level_index[15] == 15 && p.domain[1].level_mhz[15] == 4150 && p.domain[1].level_value[15] == 15 && !p.domain[1].left);
     uint32_t l = 0;
     assert(!scmi_perf_set(&c, 1, 13) && !scmi_perf_get(&c, 1, &l) && l == 13 && level[0] == 0);
     assert(scmi_perf_set(&c, 1, 99) == -2 && scmi_perf_set(&c, 7, 1) == -2);
