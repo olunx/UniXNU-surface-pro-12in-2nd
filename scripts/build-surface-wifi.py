@@ -105,10 +105,46 @@ def open_join(text):
 # needed 37 to 39 ms on average to arrive (its own line 'awdl: ua', roc=61/39): the visit was over as it began. So the time to arrive
 # is measured and added; and while no device is known a visit is made every half second and lasts its 56 ms, instead of 36 ms once a
 # second as soon as the network carries anything at all. A busy network (its own two higher steps) is left alone as before.
+# A device near by. Boots 45 to 47 say what AirDrop hears here: with no network joined, or with the network on one of its own channels, everything (276 and
+# 109 frames in a minute or two); with the network on another channel (5260 MHz), three frames in six minutes of short visits, each of
+# them from the owner's iPhone, and it was forgotten again within five seconds. The component has a second way, which its authors wrote
+# for the same chip and left off (dp_mode 4): AirDrop's own interface in the radio's firmware, up on AirDrop's channel while the network
+# stays joined on its own, the firmware sharing the time out. They bring it up once files go over; that is too late here, since the
+# iPhone has to see this machine first. So: when a device as near as the component asks of one it takes the time from (-65 dBm) is heard
+# in a visit, the interface comes up and stays for ten seconds after the last frame of a near device, for a minute at the most when nothing is
+# sent (the network is slower meanwhile, and in a hotel there is always somebody's telephone), then rests for 45 s. A transfer keeps it up by the component's
+# own rule. kern.surface_airdrop_near=0 switches it off (surface_optim_ctl.c), 2 keeps it up as long as AirDrop is on.
+AIRDROP_NEAR = """uint32_t surface_awdl_near_way = 1u;
+#define SURFACE_AWDL_NEAR_HOLD_MS 10000ULL
+#define SURFACE_AWDL_NEAR_MOST_MS 60000ULL
+#define SURFACE_AWDL_NEAR_REST_MS 45000ULL
+/* AirDrop's own three: 6, 44 and 149. */
+static bool surface_awdl_own_channel(uint32_t mhz) {
+  return mhz == 2437u || mhz == 5220u || mhz == 5745u;
+}
+/* Whether AirDrop's channel is kept beside the network's (*hold_until_ms, moved on): 1 as it begins, -1 as it ends, 0 otherwise. */
+static int surface_awdl_near(uint64_t now_ms, bool near_by, bool enabled, uint64_t *hold_until_ms) {
+  static uint64_t since_ms, rest_until_ms;
+  const uint32_t way = __atomic_load_n(&surface_awdl_near_way, __ATOMIC_RELAXED);
+  const bool want = enabled && (way >= 2u || (way == 1u && near_by && now_ms >= rest_until_ms));
+  if (want && (way >= 2u || !since_ms || now_ms - since_ms < SURFACE_AWDL_NEAR_MOST_MS)) {
+    const int begins = since_ms == 0u;
+    if (begins) since_ms = now_ms ? now_ms : 1u;
+    if (*hold_until_ms < now_ms + SURFACE_AWDL_NEAR_HOLD_MS) *hold_until_ms = now_ms + SURFACE_AWDL_NEAR_HOLD_MS;
+    return begins;
+  }
+  if (!since_ms || now_ms < *hold_until_ms) return 0;
+  since_ms = 0u;
+  rest_until_ms = now_ms + SURFACE_AWDL_NEAR_REST_MS;
+  return -1;
+}
+"""
+
+
 def airdrop_visits(text):
     for old, new in (
         ('static uint32_t g_awdl_dp_mode = 1u;\n',
-         'static uint32_t g_awdl_dp_mode = 1u;\nstatic uint32_t g_awdl_arrive_ms = 40u; /* asked for until there, off the network\'s channel: a running mean */\n'),
+         'static uint32_t g_awdl_dp_mode = 4u;\nstatic uint32_t g_awdl_arrive_ms = 40u; /* asked for until there, off the network\'s channel: a running mean */\n'),
         ('    if (lat > rt->ua.roc_lat_max_ms) rt->ua.roc_lat_max_ms = lat;\n',
          '    if (lat > rt->ua.roc_lat_max_ms) rt->ua.roc_lat_max_ms = lat;\n'
          '    if (freq_mhz != rt->last_home_freq_mhz) g_awdl_arrive_ms = (g_awdl_arrive_ms * 3u + (lat > 80u ? 80u : lat) + 3u) / 4u;\n'),
@@ -118,7 +154,28 @@ def airdrop_visits(text):
          '          if (idle_discovery && !coex.high_throughput && !coex.bulk_throughput) {\n'
          '            if (req_dwell < NW_AWDL_IDLE_DISCOVERY_DWELL) req_dwell = NW_AWDL_IDLE_DISCOVERY_DWELL;\n'),
         ('          if (req_dwell < NW_ROC_MIN_DWELL_MS) req_dwell = NW_ROC_MIN_DWELL_MS;\n',
-         '          if (offchan_sta) req_dwell += g_awdl_arrive_ms;\n          if (req_dwell < NW_ROC_MIN_DWELL_MS) req_dwell = NW_ROC_MIN_DWELL_MS;\n')):
+         '          if (offchan_sta) req_dwell += g_awdl_arrive_ms;\n          if (req_dwell < NW_ROC_MIN_DWELL_MS) req_dwell = NW_ROC_MIN_DWELL_MS;\n'),
+        # A device near by: both channels at once for as long as it is there (AIRDROP_NEAR above).
+        ('void nw_awdl_set_dp_mode(uint32_t mode) {\n', AIRDROP_NEAR + 'void nw_awdl_set_dp_mode(uint32_t mode) {\n'),
+        ('      rt->hwdp_coex_hold_until_ms = now_ms + 8000ULL;\n    }\n    hwdp_coex_active = (now_ms < rt->hwdp_coex_hold_until_ms);\n',
+         '      rt->hwdp_coex_hold_until_ms = now_ms + 8000ULL;\n    }\n'
+         '    int near_dbm = -128;\n'
+         '    for (size_t i = 0u; i < NW_AWDL_MAX_PEERS; i++)\n'
+         '      if (rt->proto.peers[i].in_use && rt->proto.peers[i].rssi_dbm > near_dbm) near_dbm = rt->proto.peers[i].rssi_dbm;\n'
+         '    near_told = surface_awdl_near(now_ms, near_dbm >= NW_AWDL_SYNC_MIN_RSSI_DBM, proto_enabled && coex.radio_enabled && !coex.sleeping, &rt->hwdp_coex_hold_until_ms);\n'
+         '    near_level = near_dbm;\n'
+         '    hwdp_coex_active = (now_ms < rt->hwdp_coex_hold_until_ms);\n'),
+        # With the network on one of AirDrop's own channels the visits hear everything, and the authors say the firmware keeps AirDrop's frames back when
+        # both interfaces share a channel: their first way there, as until now.
+        ('  bool hwdp_coex_active = false;\n',
+         '  bool hwdp_coex_active = false;\n  int near_told = 0, near_level = 0;\n'
+         '  if (dp_mode == 4u && coex.connected && surface_awdl_own_channel(coex.home_freq_mhz)) dp_mode = 1u;\n'),
+        ('  bool hwdp_coex_ok = (dp_mode == 4u) && proto_enabled &&\n',
+         '  if (near_told != 0) lx_log(6, near_told > 0 ? "awdl: a device near by (%d dBm): its channel beside the network\'s" : "awdl: the device near by is gone or had its time (%d dBm): the network\'s channel alone", near_level);\n'
+         '  bool hwdp_coex_ok = (dp_mode == 4u) && proto_enabled &&\n'),
+        ('      int want_rx_mode = (dp_mode >= 3u || coex.connected) ? 0 : 2;\n',
+         '      /* Until files go over, the frames devices find each other by (sent to all) are needed too: mode 2, at the cost of the network\'s speed. */\n'
+         '      int want_rx_mode = (dp_mode >= 3u || coex.connected) && !(coex.connected && rt->proto.xfer_lock_until_ms <= now_ms) ? 0 : 2;\n')):
         if text.count(old) != 1:
             raise SystemExit("the Wi-Fi component changed: look at AirDrop's visits to other channels again")
         text = text.replace(old, new)

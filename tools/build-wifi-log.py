@@ -285,6 +285,16 @@ CRASH = ("list=/private/tmp/surface-crash.txt; /bin/rm -f $list; began=$(/usr/sb
          "/usr/bin/grep -o -E '\"(exception|termination|asi)\" *: *\\{[^}]*\\}' \"$report\" 2>/dev/null | /usr/bin/head -n 3; "
          "/usr/bin/grep -o -E '\"symbol\" *: *\"[^\"]*\"' \"$report\" 2>/dev/null | /usr/bin/head -n 14 | /usr/bin/sed -E 's/\"symbol\" *: *//' | /usr/bin/tr '\\n' ' '; echo; } | "
          "/usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; " + WAY + REASON + LISTED + "done; done")
+# A program that shows the cameras and gives an error leaves no report (QuickTime Player, boot 47: a recording stopped as it began, and what it said
+# was in the system's log store alone). While one of the two runs, its errors, the video encoder's and the cameras' program's are fetched, and
+# what this port's Metal plug-in says of kernels compiled while a program runs (patches/adreno-metal/0003): every 46 s, six times at most.
+FILMS = ("round=0; said=0; while [ $round -lt 60 ] && [ $said -lt 6 ]; do round=$((round + 1)); /bin/sleep 46; "
+         "if /usr/bin/pgrep -x 'QuickTime Player' > /dev/null 2>&1 || /usr/bin/pgrep -x 'Photo Booth' > /dev/null 2>&1; then said=$((said + 1)); "
+         "/usr/bin/log show --last 46s --info --style compact --predicate "
+         "'(process == \"QuickTime Player\" OR process == \"Photo Booth\" OR process == \"VTEncoderXPCService\" OR process == \"SurfaceCamera\") AND "
+         "(messageType == 16 OR messageType == 17 OR eventMessage CONTAINS \"compiler-extra-args\" OR eventMessage CONTAINS \"function reflection\") AND NOT subsystem == \"com.apple.iconservices\"' 2>/dev/null | "
+         "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | /usr/bin/head -n 14 | " + MASK +
+         " | /usr/bin/sed 's/^/Surface films: /' > /dev/console; fi; done")
 # AirDrop (awdl=1): the peer-to-peer service looks for Wi-Fi once, as it starts, and it starts before this port's radio is up (boot 43).
 # Boot 44 (build aa133c7) has it exactly. The service's own words carry a time of the wireless framework's clock, which on this
 # machine is the kernel log's plus 22.85 s (a line of airportd's with both times gives that): it tried to take the interface at
@@ -317,7 +327,7 @@ SCRIPT = (
     # The panel's two colour profiles (tools/build-colour-profiles.py): whether the files are where macOS looks. In its list they go by the
     # names inside them, "sRGB" and "Enhanced", not by the files' names (the owner looked for the files' names and found none, build abe7fc0).
     'echo "Surface colour profiles: $(/bin/ls /Library/ColorSync/Profiles 2>&1 | /usr/bin/grep -c -i surface) of this panel\'s in /Library/ColorSync/Profiles" > /dev/console; '
-    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & ( ' + AIRDROP + ' ) & '
+    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & ( ' + FILMS + ' ) & ( ' + AIRDROP + ' ) & '
     '/bin/sleep 45; ' + P2P + KEPT + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + DRAWS + ICONS + '; ' + KEPT + '/bin/sleep 300; ' + ICONS + '; ' + KEPT + 'wait')
 
 

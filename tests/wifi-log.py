@@ -79,7 +79,7 @@ STACK = ('  "lastExceptionBacktrace" : [{"imageOffset":1015220,"symbol":"__excep
          '  "threads" : [],\n  "usedImages" : [\n  {\n    "source" : "P",\n    "name" : "Photo Booth",\n    "path" : "\\/System\\/x"\n  },\n  {\n    "name" : "AVFCapture"\n  }\n]\n')
 
 
-def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False, old=False):
+def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False, old=False, films=False):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / 'log.txt').write_text(LOG)
@@ -139,6 +139,12 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         tools['stat'] = 'echo %d' % (1798449000 if old else 1798450300)
         tools['system_profiler'] = 'echo "      Model ID: one"; echo "      Model ID: two"'
         tools['log'] = tools['log'].replace('config*) ;;', 'config*) ;; *\'--predicate process == "wifip2pd"\'*) cat "%s";;' % (work / 'p2p.txt'), 1)
+        # A program that shows the cameras runs, and has given an error without ending.
+        if films:
+            tools['pgrep'] = '[ "$2" = "QuickTime Player" ]'
+        (work / 'films.txt').write_text("Timestamp               Ty Process[PID:TID]\n" + "2026-12-28 13:35:10.100 E  QuickTime Player[440:5e2] [com.apple.avfoundation:] recording of en0 12:34:56:78:9a:bc failed -11800\n" * 3 +
+                                        "2026-12-28 13:35:11.100 Df Photo Booth[1340:5e2] native-metal: compiler-extra-args-v1 forwarded\n")
+        tools['log'] = tools['log'].replace('config*) ;;', 'config*) ;; *VTEncoderXPCService*) cat "%s";;' % (work / 'films.txt'), 1)
         for name, body in tools.items():
             (work / name).write_text('#!/bin/sh\n' + body + '\n')
             (work / name).chmod(stat.S_IRWXU)
@@ -180,7 +186,7 @@ kept = [l[len('Surface icons kept: '):] for l in lines if l.startswith('Surface 
 draws = [l for l in lines if l.startswith('Surface icons sample: ')]
 icons = [l[len('Surface icons: '):] for l in lines if l.startswith('Surface icons: ')]
 page = [l for l in lines if l.startswith('Surface settings sample: ')]
-assert slept.count('61') == 46 and sorted(s for s in slept if s not in ('20', '15', '61', '23')) == ['30', '300', '40', '45', '60'] and slept.count('23') == 40 and slept.count('20') == 180 and slept.count('15') == 40 and 'Surface place' not in out          # Maps does not run: the place loop only waits
+assert slept.count('61') == 46 and sorted(s for s in slept if s not in ('20', '15', '61', '23', '46')) == ['30', '300', '40', '45', '60'] and slept.count('23') == 40 and slept.count('46') == 60 and slept.count('20') == 180 and slept.count('15') == 40 and 'Surface place' not in out          # Maps does not run: the place loop only waits
 assert [l.split() for l in out.splitlines() if 'settings log' in l] == ['Surface settings log: 2 Wi-Fi[N] hotspot list 0xN is empty'.split()] and 'Surface login' not in out, out
 place = lambda: [l[len('Surface location: '):] for l in out.splitlines() if l.startswith('Surface location: ')]
 assert place() == ['started 1 times'], place()
@@ -274,4 +280,10 @@ assert 'way: 5+1015220 __exceptionPreprocess;5+1406260 -[__NSCFString hasSuffix:
 assert crash[-1] == 'cameras macOS lists now: 2' and 'SurfaceCamera' not in did['killed'] and did['way'] == [] and 'Surface camera:' not in out, (did, crash)
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera', booth=True, old=True)
 assert 'Surface crash:' not in out and 'surface_camera_way' not in script, out
+# 2026-12-28, build e40043d: QuickTime Player gave an error and left no report. While it runs its errors are fetched, six times at most, each sentence once with its count.
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera', films=True)
+films = [l for l in out.splitlines() if l.startswith('Surface films: ')]
+assert len(films) == 12 and films[0].split() == 'Surface films: 3 QuickTime Player[N] [com.apple.avfoundation:] recording of en0 <mac> failed -11800'.split() and films[1].endswith('1 Photo Booth[N] native-metal: compiler-extra-args-v1 forwarded'), films
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera')
+assert 'Surface films:' not in out
 print('PASS: Wi-Fi service log job: who runs, how crashes ended, the peer-to-peer service\'s state, the later lines, the sample\'s call graph; the audio service\'s lines when the sound device is asked for; the Wi-Fi page\'s sample; the power service\'s lines after a wake; the store of app pictures and its services; the location service; names and addresses out; nothing without Wi-Fi')

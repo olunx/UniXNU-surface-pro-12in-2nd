@@ -25,7 +25,7 @@
 #   input          surface-trackpad=0 (plain mouse), surface-padclick=0, surface-cover=0, surface-touch=0, surface-usb-input left out
 #   radios         surface-on=wifi:3|4, bt:2, 5g:2 (look) | 4 (also when roaming), cellbuiltin:0
 #   storage        surface-usb3=1|2, surface-on=ufs (internal disk, read-only test), surface-data-off=1 (data in memory only)
-#   looks          surface-peek=1|2|4 (added up: the built-in screen, the video unit, the sensors), surface-perf=0 (no speed governor)
+#   looks          surface-peek=1|2|4 (added up: the built-in screen, the video unit, the sensors; under test until boot 47), surface-perf=0 (no speed governor)
 #   memory, log    surface-ulog=1, platform-sleep-wake-after=300
 # The entry of the drivers under test leaves sleep out, so that a sleep cannot come between its tests; since round 79 the 5G entry sleeps.
 # Round 82's switches (none in the menu): surface-audio-linger=<s> (0: the sound path down at once after every sound, as before),
@@ -72,4 +72,5 @@ title = "2  Every day, and the way back: 5G, Wi-Fi, sound, sleep (uses your data
 remove = ["surface-on", "awdl"]
 # 2026-12-28, after build aa133c7 on the device: 5gx and id are every day's too (5G called 5G; this machine's own serial number, so
 # that the Apple account signed in to under test meets the same machine here).
-add = ["surface-on=wifi:4,5g:3,audio:9,5gx,id"]
+# After build e40043d on the device (boots 46 and 47): the volume button that is known and the processor's speed by the load are every day's too.
+add = ["surface-on=wifi:4,5g:3,audio:9,5gx,id,vol,perf:6"]

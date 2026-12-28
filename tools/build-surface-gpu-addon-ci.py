@@ -146,7 +146,14 @@ def main():
         run(sys.executable, tree / 'scripts' / name, *arguments, **kwargs)
 
     # 0. This repository's patch to the plugin frontend (the render server's telemetry rows, problem rows first).
+    # and what Core Image needs of a compile of source text (0003; Photo Booth ended by itself without it).
     frontend = tree / 'drivers/AdrenoMetal'
+    # A checkout an earlier build patched goes back to its pinned revision first: a patch edited since would fit neither way, and a file one of
+    # them adds would be in its way.
+    top = subprocess.run(['git', '-C', str(frontend), 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    if top and Path(top).resolve() == frontend.resolve():
+        run('git', '-C', frontend, 'checkout', '--quiet', '--', '.')
+        run('git', '-C', frontend, 'clean', '--quiet', '-fd')
     for patch in sorted((DEVICE / 'patches/adreno-metal').glob('*.patch')):
         if subprocess.run(['git', '-C', str(frontend), 'apply', '--check', str(patch)], capture_output=True).returncode == 0:
             run('git', '-C', frontend, 'apply', patch)
@@ -154,6 +161,8 @@ def main():
             raise SystemExit(f'{patch.name} does not apply to drivers/AdrenoMetal')
     if 'metal-rows=1' not in (frontend / 'NativeAdrenoMetalPlugin.mm').read_text():
         raise SystemExit('The render-server rows patch is missing from drivers/AdrenoMetal')
+    if 'compiler-extra-args-v1' not in (frontend / 'NativeBridgeMetalFrontend.mm').read_text() or not (frontend / 'AirSignature.h').is_file():
+        raise SystemExit('The Core Image patch is missing from drivers/AdrenoMetal')
 
     # 1. The pinned translator, and the bridge manifest (patched source, fixtures) the framework writes first.
     translator = json.loads((tree / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']

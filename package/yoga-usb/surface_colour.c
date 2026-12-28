@@ -283,7 +283,7 @@ row_rgb(const struct surface_colour *colour, const uint32_t gain[3], const struc
 
 int
 surface_colour_420(const struct surface_colour *colour, const struct surface_colour_raw *raw, uint32_t left, uint32_t top, uint32_t width,
-    uint32_t height, int thirds, uint32_t from, uint32_t to, uint8_t *light, uint32_t light_stride, uint8_t *tint, uint32_t tint_stride)
+    uint32_t height, int thirds, int mirror, uint32_t from, uint32_t to, uint8_t *light, uint32_t light_stride, uint8_t *tint, uint32_t tint_stride)
 {
     const uint32_t across = thirds ? width / 2u * 3u : width, down = thirds ? height / 2u * 3u : height;
     if ((left | top | width | height | from | to) & 1u || from > to || to > height || raw->width < 4 || raw->height < 4 || across > WIDEST ||
@@ -322,16 +322,17 @@ surface_colour_420(const struct surface_colour *colour, const struct surface_col
         }
         uint8_t *first = light + (uint64_t)y * light_stride, *second = first + light_stride, *colours = tint + (uint64_t)(y / 2u) * tint_stride;
         for (uint32_t x = 0; x < width; x += 2u) {
+            const uint32_t at = mirror ? width - 2u - x : x;    /* where the pair goes: both planes work in pairs */
             int32_t sum[3] = { 0, 0, 0 };
             for (unsigned k = 0; k < 4; ++k) {
                 const uint8_t *p = (k & 2u ? b : a) + (x + (k & 1u)) * 3u;
-                (k & 2u ? second : first)[x + (k & 1u)] = (uint8_t)((11966u * p[0] + 40254u * p[1] + 4064u * p[2] + (16u << 16) + 32768u) >> 16);
+                (k & 2u ? second : first)[at + ((k & 1u) ^ (mirror ? 1u : 0u))] = (uint8_t)((11966u * p[0] + 40254u * p[1] + 4064u * p[2] + (16u << 16) + 32768u) >> 16);
                 for (unsigned c = 0; c < 3; ++c) {
                     sum[c] += p[c];
                 }
             }
-            colours[x] = (uint8_t)((-6596 * sum[0] - 22189 * sum[1] + 28785 * sum[2] + (128 << 18) + (1 << 17)) >> 18);
-            colours[x + 1u] = (uint8_t)((28785 * sum[0] - 26145 * sum[1] - 2640 * sum[2] + (128 << 18) + (1 << 17)) >> 18);
+            colours[at] = (uint8_t)((-6596 * sum[0] - 22189 * sum[1] + 28785 * sum[2] + (128 << 18) + (1 << 17)) >> 18);
+            colours[at + 1u] = (uint8_t)((28785 * sum[0] - 26145 * sum[1] - 2640 * sum[2] + (128 << 18) + (1 << 17)) >> 18);
         }
     }
     return 0;

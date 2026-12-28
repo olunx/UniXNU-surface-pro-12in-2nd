@@ -12,11 +12,11 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2026-12-28: usable every day, still on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi, Bluetooth, 5G, sound and sleep work. What is missing most is heat and battery life (the processor does not yet slow down with the load), and the cameras and AirDrop are still being worked on.
+**2026-12-28: usable every day, still on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi, Bluetooth, 5G, sound and sleep work. Recording with the cameras, Photo Booth and AirDrop are still being worked on, and battery life can still get better.
 
 | | |
 | --- | --- |
-| Last build run on the machine | `8367275` (branch `dev`, 2026-12-28); `main` is `9acee5b` |
+| Last build run on the machine | `e40043d` (branch `dev`, 2026-12-28); `main` is `9acee5b` |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -43,13 +43,13 @@ Read these three parts first; the rest is reference:
 | Bluetooth | 🟡 | A Bluetooth mouse works; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
-| Cameras | 🟡 | QuickTime shows the front camera and its films are fine; the live picture stutters and is greyish (exposure and colours changed, to be run); Photo Booth ends by itself |
+| Cameras | 🟡 | QuickTime's live picture is smooth with the right colours; a recording ends in an error (changed, to be run); Photo Booth ends by itself (the cause is found and is not the cameras; changed, to be run) |
 | Volume buttons | 🟡 | Volume up works; the volume down button is not found yet |
 | Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
-| Auto brightness, auto rotation | ⬜ | The sensors are not connected yet; a look at them is under test |
-| Hardware video decoding | ⬜ | The processor decodes; a look at the video unit is under test |
-| 90 Hz | ⬜ | The picture is the firmware's, at 60 Hz; a look at what the panel offers is under test |
+| Auto brightness, auto rotation | ⬜ | The sensors are not connected yet |
+| Hardware video decoding | ⬜ | The processor decodes; the video unit can be read, its driver is not written |
+| 90 Hz | ⬜ | The picture is the firmware's, at 60 Hz; the panel can do 90, which takes a display driver of this port's own |
 
 ### System features
 
@@ -58,7 +58,7 @@ Read these three parts first; the rest is reference:
 | Login, Safari, clock | ✅ | Logs in by itself; web pages work |
 | Apple account | ✅ | Signing in works (iCloud and so on) |
 | Location | ✅ | Apple Maps finds the machine |
-| AirDrop | 🟡 | With Wi‑Fi on channel 149 the two sides find each other and a transfer starts; on other channels nothing is heard, the fix is to be run |
+| AirDrop | 🟡 | With Wi‑Fi on channel 149 the two sides find each other and a transfer starts; on other channels an iPhone hardly ever sees this machine, a new way is to be run |
 | Restart to Windows | ✅ | Key 3 in the boot menu, or one command; for one start only |
 | Apple Music's own player | ❌ | Would need a forged Apple device attestation, which this project does not do; music.apple.com in a browser works |
 
@@ -70,7 +70,7 @@ Read these three parts first; the rest is reference:
 | GPU frequency | 🟡 | Follows the load between 410 and 760 MHz |
 | The chip's system cache for the GPU | ✅ | In use |
 | Processor at rest | ✅ | Idle cores go to a retention state: about 1 W less with the screen on and nothing to do |
-| Processor speed following the load | 🟡 | Runs on the device, smooth and not hot; its ceiling was above the firmware's clock, changed, to be run once more before it goes into the everyday entry |
+| Processor speed following the load | ✅ | Down to its lowest step at rest, up to the firmware's 3.9 GHz under load; smooth and not hot |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
 | Sleep power | 🟡 | About 4 W with the cover closed; deeper sleep needs the system on the internal disk |
@@ -190,7 +190,7 @@ A number key starts its entry at once; without a key the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Everything under test, in one start: AirDrop, the cameras, the volume buttons, the processor's speed following the load, a USB 3 device plugged in while running, the record of a sleep, and three looks (sensors, screen, video unit) in the first four minutes. Otherwise as the everyday entry (**uses the SIM's data plan**) |
+| none | Everything under test, in one start: AirDrop, the cameras, a USB 3 device plugged in while running, and the record of a sleep. Otherwise as the everyday entry (**uses the SIM's data plan**) |
 | 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**) |
 | 3 | Windows, for this one start |
 
@@ -275,7 +275,7 @@ Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGE
 - [UniXNU](https://github.com/UniXNU/UniXNU): the loader, the boot chain and the framework this port stands on.
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x): forked at `2ad5ffd`. The X1E baseline (boot chain, patches, package sources, CI) is that project's work; files keep their `yoga` names where they started there.
 - UniXNU-sheng (the Xiaomi Pad 6S Pro port): the reference for Wi‑Fi, Bluetooth and sleep.
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): one kernel change came from it (the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again; this repository carried it as a patch until the framework brought the same change, `kqueue-wl-discover-only.patch`); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part. The method of `patches/xnu/surface-compressor-fit.patch` (room for more than 8 GiB of memory, branch `dev`) and its header are from it too, APSL-2.0.
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): one kernel change came from it (the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again; this repository carried it as a patch until the framework brought the same change, `kqueue-wl-discover-only.patch`); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part. The method of `patches/xnu/surface-compressor-fit.patch` (room for more than 8 GiB of memory, branch `dev`) and its header are from it too, APSL-2.0. `patches/adreno-metal/0003-core-image-kernels.patch` (Core Image's kernels compiled while a program runs) came by way of it from [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro), MIT.
 - [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release) (earlier under nansi00) and its [UniXNU](https://github.com/GuangYiDing/UniXNU): read for USB host mode, the external display and cameras; two kernel fixes on branch `dev` follow theirs (named in the patches; two more did until the framework brought the same changes).
 - Mainline Linux (`glymur.dtsi`, `kalambo.dtsi`, the Surface Aggregator, Adreno, MHI and ath12k drivers) and Omarchy's device tree for this machine: the hardware descriptions.
 - Mesa (Turnip): the GPU's user-space driver.

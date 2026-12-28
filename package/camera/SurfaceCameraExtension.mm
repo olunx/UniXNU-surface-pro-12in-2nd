@@ -76,6 +76,16 @@ extern "C" {
 // is what makes the jerks is likely and not shown.
 //   The colours: surface_colour.c. The exposure follows the light, by the kernel's call 6.
 //   kern.surface_camera_way=2: no cameras at all, for one question: does Photo Booth stay open then?
+//
+// 2026-12-28, after build e40043d on the machine (boot 47): the live picture is smooth and its colours are right; a recording stopped as it began
+// and QuickTime Player gave an error, and 153 of 485 pictures were not handed on, five seconds' worth, the time the recording was
+// tried for. No more than eight pictures could be under way: programs that show a picture give it back at once, but the
+// processor's video encoder keeps several to compare, and now that the pictures are of the kind it takes as they are, it keeps these very ones. It
+// waited for the ninth, and none came until it gave one back. Now 48 may be under way (the OnePlus Pad 2 Pro port has 24).
+//   The owner found the picture the wrong way round. It is as the sensor sees it, as others see one, and QuickTime Player shows it so on a Mac
+//   too, where people ask for the same; Photo Booth and video calls turn their own preview round themselves. So nothing is turned here
+//   (writing would read backwards in every recording); kern.surface_camera_mirror=1 turns the front camera's picture for who wants it.
+//   Photo Booth ends with no cameras listed too: it is not the cameras (patches/adreno-metal/0003-core-image-kernels.patch).
 static os_log_t gLog;
 
 namespace {
@@ -83,11 +93,13 @@ constexpr uint32_t kRawWidth = 1920, kRawHeight = 1080;     // cut from the midd
 struct Shape { uint32_t width, height; int thirds; };
 constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}};      // what is offered of it: three pixels made two, or as it is
 constexpr size_t kShapeCount = sizeof(kShapes) / sizeof(kShapes[0]);
-constexpr int kBuffers = 8;                                 // at most so many pictures under way to programs
+constexpr int kBuffers = 8;                                 // pictures' memory made at the start
+constexpr int kMostBuffers = 48;                            // at most so many pictures under way to programs: 66 MB of 1280x720
 constexpr uint16_t kNoLight = 64;                           // of 1023: this machine's dark pictures (the kernel's colour line shows it)
 constexpr size_t kSlices = 4;
 constexpr size_t kCopies = 6;                               // threads copying a picture: one for each core
 
+int mirror();                                               // below: 1 with kern.surface_camera_mirror
 surface_colour_pattern pattern();                           // below: the port's own reading, or one given by hand
 
 // The kernel's service (SurfaceCameraService.cpp): calls with numbers alone, and the pictures' memory.
@@ -213,6 +225,14 @@ int way()
     return value;
 }
 
+// Left and right change places (kern.surface_camera_mirror; read with every picture).
+int mirror()
+{
+    int read = 0;
+    size_t size = sizeof(read);
+    return sysctlbyname("kern.surface_camera_mirror", &read, &size, nullptr, 0) == 0 && read == 1;
+}
+
 // Which colour the sensor's first pixel sees: the port's own reading (green red / blue green, with the window Linux sets), or one
 // given by hand for finding out by eye (kern.surface_camera_pattern 1 to 4). Read as a stream starts.
 surface_colour_pattern pattern()
@@ -330,7 +350,7 @@ surface_colour_pattern pattern()
     const Shape shape = kShapes[chosen];
     const uint32_t left = ((rawShape->width - kRawWidth) / 2) & ~1u, top = ((rawShape->height - kRawHeight) / 2) & ~1u;
     CVPixelBufferRef buffer = nullptr;
-    NSDictionary *most = @{ (id)kCVPixelBufferPoolAllocationThresholdKey : @(kBuffers) };        // a program that holds on to pictures loses new ones, no memory
+    NSDictionary *most = @{ (id)kCVPixelBufferPoolAllocationThresholdKey : @(kMostBuffers) };        // a program that holds on to pictures loses new ones, no memory
     if (!_pools[chosen] || CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, _pools[chosen], (__bridge CFDictionaryRef)most, &buffer) != kCVReturnSuccess || !buffer) return NO;
     BOOL handed = NO;
     CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
@@ -339,11 +359,12 @@ surface_colour_pattern pattern()
     if (CVPixelBufferLockBaseAddress(buffer, 0) == kCVReturnSuccess) {
         uint8_t *light = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 0)), *tint = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 1));
         const uint32_t lightStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)), tintStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(buffer, 1));
+        const int turned = _which == 0 && mirror();         // the front camera's alone
         // Bands of rows at once; each begins on an even row, as the conversion asks.
         dispatch_apply(kSlices, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t slice) {
             const uint32_t from = static_cast<uint32_t>(slice * shape.height / kSlices) & ~1u;
             const uint32_t to = slice + 1 == kSlices ? shape.height : static_cast<uint32_t>((slice + 1) * shape.height / kSlices) & ~1u;
-            surface_colour_420(weights, rawShape, left, top, shape.width, shape.height, shape.thirds, from, to, light, lightStride, tint, tintStride);
+            surface_colour_420(weights, rawShape, left, top, shape.width, shape.height, shape.thirds, turned, from, to, light, lightStride, tint, tintStride);
         });
         CVPixelBufferUnlockBaseAddress(buffer, 0);
         *madeAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
