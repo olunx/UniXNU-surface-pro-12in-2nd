@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Generate package/yoga-usb/SurfaceHzTables.h from Linux: what has to be written for the built-in screen to run at 90 Hz in place of 60.
+
+    gen-surface-hz-tables.py <linux source tree> <out.h>
+
+Two kinds of numbers. Register numbers, each found by the name Linux gives it. And how the panel's link packs the pixels (its transfer
+units), which Linux works out with an algorithm of its own (dp_ctrl.c): that part of the file is compiled here as it is, on the building
+machine, and asked for the panel's two timings (its own list, read on the device in boot 46); only the resulting six words are written
+out. The script stops when a file no longer has the shape it expects. The output records the SHA-256 of every file read and carries
+their licence (GPL-2.0-only): the owner's decision of 2026-12-28 (AGENTS.md), which names the built-in screen's controller.
+"""
+import hashlib
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+tree, out = Path(sys.argv[1]), Path(sys.argv[2])
+FILES = {'dp': 'drivers/gpu/drm/msm/dp/dp_reg.h', 'ctrl': 'drivers/gpu/drm/msm/dp/dp_ctrl.c', 'rcg': 'drivers/clk/qcom/clk-rcg2.c',
+         'pll': 'drivers/clk/qcom/clk-alpha-pll.c', 'fixed': 'include/drm/drm_fixed.h'}
+text = {k: (tree / v).read_text() for k, v in FILES.items()}
+PANEL = {60: 213460, 90: 320190}                            # kHz of pixels; 2196 of 2356 pixels a line in both
+LINK = {'lclk': 270, 'hactive': 2196, 'hporch': 160, 'nlanes': 4, 'bpp': 24}
+
+
+def one(pattern, where, flags=re.S):
+    found = re.findall(pattern, text[where], flags)
+    if len(found) != 1:
+        sys.exit(f'{FILES[where]}: {len(found)} matches for {pattern}')
+    return found[0]
+
+
+def define(where, name):
+    value = one(r'^#define\s+' + name + r'\s+(\(?0x[0-9a-fA-F]+\)?|\d+|BIT\(\d+\))', where, re.M)
+    return 1 << int(value[4:-1]) if value.startswith('BIT') else int(value.strip('()'), 0)
+
+
+def function(name):                                         # a whole function, as it stands
+    return one(r'\n(static [^\n;]*\b' + name + r'\([^;{]*\)\n\{.*?\n\}\n)', 'ctrl')
+
+
+def transfer_units():
+    inputs = one(r'\n(struct msm_dp_tu_calc_input \{.*?\n\};)', 'ctrl')
+    table = one(r'\n(struct msm_dp_vc_tu_mapping_table \{.*?\n\};)', 'ctrl')
+    state = one(r'\n(struct tu_algo_data \{.*?\n\};)', 'ctrl')
+    if 'valid_boundary |= (tu_calc_table.delay_start_link << 16);' not in text['ctrl'] or 'valid_boundary2 |= (tu_calc_table.lower_boundary_count << 20);' not in text['ctrl']:
+        sys.exit('dp_ctrl.c packs the transfer units another way')
+    fixed = '\n'.join(line for line in text['fixed'].splitlines() if not line.startswith('#include'))
+    source = '''#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+#include <limits.h>
+typedef int64_t s64; typedef uint64_t u64, __u64; typedef uint32_t u32; typedef int32_t s32; typedef uint16_t u16; typedef uint8_t u8; typedef unsigned uint;
+#define div64_s64(a, b) ((s64)(a) / (s64)(b))
+#define div64_u64(a, b) ((u64)(a) / (u64)(b))
+#define div_s64(a, b) ((s64)(a) / (s64)(b))
+#define do_div(n, b) ({ u32 r_ = (n) % (b); (n) /= (b); r_; })
+#define lower_32_bits(n) ((u32)((n) & 0xffffffff))
+#define upper_32_bits(n) ((u32)((u64)(n) >> 32))
+#define abs64(x) llabs(x)
+#define BIT_ULL(n) (1ULL << (n))
+#define WARN_ON(x) (x)
+#define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+#define kzalloc(size, how) calloc(1, size)
+#define kzalloc_obj(what, ...) calloc(1, sizeof(what))
+#define kfree free
+#define GFP_KERNEL 0
+#define DRM_DEBUG_DP(...) do {} while (0)
+#define drm_dbg_dp(...) do {} while (0)
+#define pr_info(...) do {} while (0)
+static inline u64 div64_u64_rem(u64 a, u64 b, u64 *rest) { *rest = a % b; return a / b; }
+static inline unsigned fls64(u64 v) { return v ? 64 - __builtin_clzll(v) : 0; }
+struct msm_dp_ctrl_private { void *drm_dev; };
+''' + '\n'.join([fixed, inputs, table, state, '']) + ''.join(function(n) for n in ('_tu_param_compare', 'msm_dp_panel_update_tu_timings', '_tu_valid_boundary_calc', '_dp_ctrl_calc_tu')) + '''
+int main(int argc, char **argv)
+{
+    struct msm_dp_ctrl_private ctrl = {0};
+    struct msm_dp_tu_calc_input in = {.lclk = %(lclk)d, .hactive = %(hactive)d, .hporch = %(hporch)d, .nlanes = %(nlanes)d, .bpp = %(bpp)d, .pixel_enc = 444, .compress_ratio = 100};
+    for (int i = 1; i < argc; i++) {
+        struct msm_dp_vc_tu_mapping_table t;
+        memset(&t, 0, sizeof t);
+        in.pclk_khz = strtoull(argv[i], 0, 10);
+        _dp_ctrl_calc_tu(&ctrl, &in, &t);
+        printf("%%u %%u %%u\\n", t.valid_boundary_link | (unsigned)t.delay_start_link << 16, t.tu_size_minus1,
+               (unsigned)t.boundary_moderation_en | (unsigned)t.valid_lower_boundary_link << 1 | (unsigned)t.upper_boundary_count << 16 | (unsigned)t.lower_boundary_count << 20);
+    }
+    return 0;
+}
+''' % LINK
+    with tempfile.TemporaryDirectory() as work:
+        (Path(work) / 'tu.c').write_text(source)
+        subprocess.run(['cc', '-std=gnu11', '-O1', '-w', '-Werror=implicit-function-declaration', '-o', f'{work}/tu', f'{work}/tu.c'], check=True)
+        lines = subprocess.run([f'{work}/tu', *(str(k) for k in PANEL.values())], check=True, capture_output=True, text=True).stdout.split('\n')
+    return {hz: tuple(int(v) for v in line.split()) for hz, line in zip(PANEL, lines)}
+
+
+units = transfer_units()
+for hz, (boundary, size, second) in units.items():          # sanity: what goes in a unit is what the timing needs
+    need = (size + 1) * PANEL[hz] * LINK['bpp'] / 8 / (LINK['lclk'] * 1000 * LINK['nlanes'])
+    if not (size in range(31, 64) and need <= (boundary & 0xff) <= size + 1 and (boundary & 0xff) - need < 1.01):
+        sys.exit(f'{hz} Hz: {boundary:#x} {size:#x} {second:#x} does not fit the timing ({need:.2f} of {size + 1})')
+taycan = one(r'\[CLK_ALPHA_PLL_TYPE_TAYCAN_ELU\] = \{(.*?)\n\t\}', 'pll')
+offset = lambda name: int(re.search(r'\[' + name + r'\] = (0x[0-9a-f]+)', taycan).group(1), 16)
+
+rows = [('kDpStatus2', define('dp', 'REG_DP_INTR_STATUS2'), 'REG_DP_INTR_STATUS2'),
+        ('kDpVideoReady', define('dp', 'DP_INTR_READY_FOR_VIDEO'), 'DP_INTR_READY_FOR_VIDEO; its acknowledgement is one bit up, its mask two'),
+        ('kDpIdleSent', define('dp', 'DP_INTR_IDLE_PATTERN_SENT'), 'DP_INTR_IDLE_PATTERN_SENT'),
+        ('kDpState', 0x1000 + define('dp', 'REG_DP_STATE_CTRL'), 'REG_DP_STATE_CTRL, in the controller\'s link block, as the ones below'),
+        ('kDpSendVideo', define('dp', 'DP_STATE_CTRL_SEND_VIDEO'), 'DP_STATE_CTRL_SEND_VIDEO'),
+        ('kDpPushIdle', define('dp', 'DP_STATE_CTRL_PUSH_IDLE'), 'DP_STATE_CTRL_PUSH_IDLE'),
+        ('kDpBoundary', 0x1000 + define('dp', 'REG_DP_VALID_BOUNDARY'), 'REG_DP_VALID_BOUNDARY'),
+        ('kDpBoundary2', 0x1000 + define('dp', 'REG_DP_VALID_BOUNDARY_2'), 'REG_DP_VALID_BOUNDARY_2'),
+        ('kDpReady', 0x1000 + define('dp', 'REG_DP_MAINLINK_READY'), 'REG_DP_MAINLINK_READY'),
+        ('kDpUnit', 0x1000 + define('dp', 'REG_DP_TU'), 'REG_DP_TU'),
+        ('kSourceUpdate', define('rcg', 'CMD_UPDATE'), 'CMD_UPDATE, in a clock source\'s first word'),
+        ('kSourceM', define('rcg', 'M_REG'), 'M_REG'), ('kSourceN', define('rcg', 'N_REG'), 'N_REG'), ('kSourceD', define('rcg', 'D_REG'), 'D_REG'),
+        ('kPllL', offset('PLL_OFF_L_VAL'), 'PLL_OFF_L_VAL of the display block\'s own oscillator (Taycan), which is at the start of its clock block'),
+        ('kPllAlpha', offset('PLL_OFF_ALPHA_VAL'), 'PLL_OFF_ALPHA_VAL, in 1/65536')]
+sums = '\n'.join(f'//   {FILES[k]} sha256 {hashlib.sha256(text[k].encode()).hexdigest()}' for k in FILES)
+body = '\n'.join(f'constexpr uint32_t {n} = {v:#x};'.ljust(56) + f'// {w}' for n, v, w in rows)
+lines = '\n'.join(f'constexpr Units kUnits{hz} = {{{b:#x}, {s:#x}, {t:#x}}};'.ljust(56) + f'// {PANEL[hz]} kHz' for hz, (b, s, t) in units.items())
+out.write_text(f'''// SPDX-License-Identifier: GPL-2.0-only
+// Generated by tools/gen-surface-hz-tables.py. Do not edit.
+// Sources, all of Linux:
+{sums}
+#pragma once
+#include <stdint.h>
+
+namespace surfaceHz {{
+{body}
+// How the panel's link (four lanes of 2.7 Gbit/s, 24 bits a pixel) packs the pixels: the words for kDpBoundary, kDpUnit and kDpBoundary2,
+// worked out by Linux's own algorithm for the panel's two timings.
+struct Units {{ uint32_t boundary, unit, boundary2; }};
+{lines}
+}}  // namespace surfaceHz
+''')
+print(f'{out}: {len(rows)} registers, transfer units {units}')

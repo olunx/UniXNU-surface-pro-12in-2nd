@@ -304,6 +304,26 @@ NATIVE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) round=0; wh
           "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' -e 's/0x[0-9a-f]{6,}/0xN/g' | "
           "/usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | /usr/bin/head -n 60 | " + MASK +
           " | /usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface native Metal: /' > /dev/console; done ;; esac")
+# The same start: which kind of drawing goes wrong (tools/build-gpu-check.py puts the program there). First as any program draws, then
+# under the window server's name, then again with one part of the plug-in switched off at a time: what a switch puts right is where the
+# fault is. Only the checks that fail are written after the first round.
+#   apart     surfaces shared with the CPU are not mapped coherent         flush   the full flushes between passes, no shortcuts
+#   compiler  no stored shaders, no constants from the preamble, longest waits between instructions
+#   copies    no copies by the 2D engine or the command processor; each command buffer waited for
+CHECK_ROUNDS = (
+    ('usual', '', '/private/var/ngpu/bin/surface-gpu-check', ''),
+    ('server', '', '/private/var/ngpu/gpu-check/bin/WindowServer', '-q'),
+    ('apart', 'NM_V2_COHERENT_CLIENT_IOSURFACE=0', '/private/var/ngpu/bin/surface-gpu-check', '-q'),
+    ('flush', 'NATIVE_METAL_DISABLE_FAST_SYNC=1 NATIVE_METAL_DISABLE_HAZARD_SP_FAST_SYNC=1 NATIVE_METAL_DISABLE_WFI_DEDUP=1', '/private/var/ngpu/bin/surface-gpu-check', '-q'),
+    ('compiler', 'NATIVE_METAL_DISABLE_DISK_CACHE=1 NM_AIR_DISABLE_PREAMBLE_CONSTS=1 NM_AIR_DISABLE_ALIAS_RT=1 NM_AIR_FORCE_SAFE_DELAY=1 NATIVE_METAL_DISABLE_IMM_PREAMBLE=1',
+     '/private/var/ngpu/bin/surface-gpu-check', '-q'),
+    ('copies', 'NATIVE_METAL_DISABLE_CP_MEMCPY=1 NATIVE_METAL_DISABLE_A2D_COPY_BUF=1 NATIVE_METAL_SYNC_SUBMIT=1', '/private/var/ngpu/bin/surface-gpu-check', '-q'),
+)
+CHECKS = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) if [ -x /private/var/ngpu/bin/surface-gpu-check ]; then /bin/sleep 45; '
+          + ''.join("{ /usr/bin/env %s /usr/bin/perl -e 'alarm 40; exec @ARGV' %s %s 2>&1; said=$?; [ $said -gt 128 ] && echo \"ended by signal $((said - 128))\"; } | "
+                    "/usr/bin/cut -c1-420 | /usr/bin/sed 's/^/Surface GPU check %s: /' > /dev/console; /bin/sleep 1; " % (words, program, how, name)
+                    for name, words, program, how in CHECK_ROUNDS)
+          + 'else echo "Surface GPU check: the program is not in this bundle" > /dev/console; fi ;; esac')
 # AirDrop (awdl=1): the peer-to-peer service looks for Wi-Fi once, as it starts, and it starts before this port's radio is up (boot 43).
 # Boot 44 (build aa133c7) has it exactly. The service's own words carry a time of the wireless framework's clock, which on this
 # machine is the kernel log's plus 22.85 s (a line of airportd's with both times gives that): it tried to take the interface at
@@ -336,7 +356,7 @@ SCRIPT = (
     # The panel's two colour profiles (tools/build-colour-profiles.py): whether the files are where macOS looks. In its list they go by the
     # names inside them, "sRGB" and "Enhanced", not by the files' names (the owner looked for the files' names and found none, build abe7fc0).
     'echo "Surface colour profiles: $(/bin/ls /Library/ColorSync/Profiles 2>&1 | /usr/bin/grep -c -i surface) of this panel\'s in /Library/ColorSync/Profiles" > /dev/console; '
-    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & ( ' + FILMS + ' ) & ( ' + AIRDROP + ' ) & ( ' + NATIVE + ' ) & '
+    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & ( ' + FILMS + ' ) & ( ' + AIRDROP + ' ) & ( ' + NATIVE + ' ) & ( ' + CHECKS + ' ) & '
     '/bin/sleep 45; ' + P2P + KEPT + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + DRAWS + ICONS + '; ' + KEPT + '/bin/sleep 300; ' + ICONS + '; ' + KEPT + 'wait')
 
 

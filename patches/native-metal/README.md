@@ -53,6 +53,18 @@ patches here:
   vendor name Apple's OpenGL-on-Metal wants (round 40's Safari finding was fixed
   in the other plugin only), the tile geometry, LRZ.
 
+## Finding the garbled picture's cause
+
+`package/gpu-check/main.m` (2026-12-28, not run on the device yet) draws 36 things whose every pixel is known, reads them back and
+says which come out wrong, where, and in what pattern. `tools/build-gpu-check.py` runs it on the building Mac first, where all have to
+pass. With menu entry 3 it runs by itself 45 s into the start, six times: as any program, under the window server's name (the plug-in
+goes by the name for some choices), and with one part of the plug-in switched off at a time (`CHECK_ROUNDS` in
+`tools/build-wifi-log.py`). The log lines begin with `Surface GPU check`.
+
+Ruled out by reading so far: the display driver does see this plug-in's submissions (28 frames were held for them in boot 49) and
+flushes the surface before it copies; the window server's commits are submitted before they return; colour targets are all linear on
+this chip in this build, so no tiling or compression layout is involved.
+
 ## If the first build stops
 
 | Where | What to do |

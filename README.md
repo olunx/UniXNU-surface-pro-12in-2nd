@@ -50,7 +50,7 @@ Read these three parts first; the rest is reference:
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
 | Auto brightness, auto rotation | ⬜ | The sensors are not connected yet |
 | Hardware video decoding | ⬜ | The processor decodes; the video unit can be read, its driver is not written |
-| 90 Hz | ⬜ | The picture is the firmware's, at 60 Hz; the panel can do 90, which takes a display driver of this port's own |
+| 90 Hz | 🧪 | The firmware's picture runs at 60 Hz. The panel's 90 Hz differs in the pixel clock alone, so it needs no display driver of this port's own; a 20-second try by hand (`sudo sysctl kern.surface_hz=90`) is written, not run |
 
 ### System features
 
@@ -144,7 +144,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Running it and getting logs.** Steps 3 to 6 of the next part. The log of every start stays on the disk (the last 64), and `--dump-log` exports them all.
 
-**What is next.** Processor speed following the load, the volume buttons, the sensors (auto brightness and rotation), 90 Hz and native Metal, hardware video decoding; after those the upgrade to macOS 27.3.1, the red lock, and the internal disk. The order and where each stands: [detailed status](docs/status.md#what-is-next).
+**What is next.** Native Metal, 90 Hz and hardware video decoding (the owner, 2026-12-28); after those volume down, the fast lanes of USB 3, the sensors (auto brightness and rotation), the red lock, and the internal disk. The order and where each stands: [detailed status](docs/status.md#what-is-next).
 
 ## If you want to run it on your own machine
 

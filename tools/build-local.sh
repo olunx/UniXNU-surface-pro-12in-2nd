@@ -345,6 +345,9 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-cell-menu.py "$RUNNER_TEMP/cell-
 say "Build the cameras' extension for macOS (used only with the start entry for the cameras)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-camera.py "$RUNNER_TEMP/camera"
 
+say "Build the check of the GPU's drawing and try it on this Mac (it runs on the Surface with menu entry 3 only)"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-gpu-check.py "$RUNNER_TEMP/gpu-check"
+
 say "Write the display's list of sharp sizes for System Settings"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-display-sizes.py "$RUNNER_TEMP/display-sizes"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-colour-profiles.py "${SURFACE_DRIVERS:-$HOME/Downloads/surface/surface-drivers}" "$RUNNER_TEMP/colour-profiles"
@@ -372,6 +375,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --extra "$RUNNER_TEMP/bluetooth-service" \
     --extra "$RUNNER_TEMP/display-sizes" \
     --extra "$RUNNER_TEMP/colour-profiles" \
+    --extra "$RUNNER_TEMP/gpu-check" \
     --extra "$RUNNER_TEMP/wifi-log" \
     --extra "$RUNNER_TEMP/absent-service" \
     --extra "$RUNNER_TEMP/sound-device" \
