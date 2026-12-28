@@ -24,6 +24,27 @@ int main()
     assert(levelBack(0, 1, 20) == 20 && levelBack(1, 1, 20) == 20 && levelBack(25, 1, 20) == 20);
     assert(levelBack(13, 0, 0) == 0 && levelBack(13, 5, 5) == 0 && levelBack(13, 9, 3) == 0);
 
+    // No limits named (this machine, boot 45: level 13 of 16, limits 0..0): the table says where to and back.
+    {
+        uint32_t index[16], mhz[16];
+        for (uint32_t n = 0; n < 16; ++n) { index[n] = n; mhz[n] = 600 + 213 * n; }
+        Step s = stepFromTable(index, mhz, 16, 13);
+        assert(s.low == 0 && s.lowMhz == 600 && s.back == 13 && s.backMhz == 600 + 213 * 13);
+        // The level found is not one of the table's, or is the lowest already, or the table is empty: nothing is asked for.
+        s = stepFromTable(index, mhz, 16, 17);
+        assert(!s.low && !s.back);
+        s = stepFromTable(index, mhz, 16, 0);
+        assert(!s.back);
+        s = stepFromTable(index, mhz, 0, 13);
+        assert(!s.back);
+        // A table that is not in order, with levels that are not their own position, and an entry without a frequency.
+        const uint32_t i2[4] = {40, 10, 30, 20}, m2[4] = {3800, 0, 900, 2400};
+        s = stepFromTable(i2, m2, 4, 40);
+        assert(s.low == 30 && s.lowMhz == 900 && s.back == 40 && s.backMhz == 3800);
+        s = stepFromTable(i2, m2, 4, 10);                   // the level found has no frequency: not known to stand above the lowest
+        assert(!s.back);
+    }
+
     // The clock as this machine's firmware leaves it is 3900 MHz. Followed: clearly down, and back.
     assert(followed(3900, 800, 3900) && followed(3900, 3000, 3700));
     assert(!followed(3900, 3900, 3900));                    // nothing happened

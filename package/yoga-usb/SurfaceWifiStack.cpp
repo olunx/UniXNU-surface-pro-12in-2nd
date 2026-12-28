@@ -7,6 +7,7 @@
 // menu works. The card is polled every millisecond; its interrupts are not used yet.
 #include "SurfaceFirmware.h"
 #include "SurfaceSwitch.h"
+#include "SurfaceWifiLink.h"
 #include "SurfaceWifiStack.h"
 #include "nw_abi.h"
 #include "nw_control_endpoint.h"
@@ -22,6 +23,7 @@
 #include <sys/errno.h>
 #include <sys/kern_control.h>
 #include <sys/kpi_mbuf.h>
+#include <sys/proc.h>
 #include <sys/systm.h>
 
 extern "C" void _disable_preemption(void);
@@ -233,7 +235,7 @@ int interruptPlace(uint32_t *low, uint32_t *high, uint32_t *data)
 }
 
 // ---- the control socket ----
-struct Client { uint64_t session; uint32_t unit; };
+struct Client { uint64_t session; uint32_t unit; int pid; };
 kern_ctl_ref gControl;
 IOLock *gControlLock;
 Client *gClient;
@@ -271,6 +273,7 @@ errno_t controlConnect(kern_ctl_ref, sockaddr_ctl *address, void **information)
     const int status = nw_wifi_control_attach(&c->session);
     if (status) { IOFree(c, sizeof(*c)); return error(status); }
     c->unit = address->sc_unit;
+    c->pid = proc_selfpid();                                // the helper itself: connect() runs on its thread
     IOLockLock(gControlLock);
     gClient = c;
     IOLockUnlock(gControlLock);
@@ -328,7 +331,7 @@ int controlStart()
     strlcpy(r.ctl_name, NW_CONTROL_NAME, sizeof(r.ctl_name));
     r.ctl_flags = CTL_FLAG_PRIVILEGED | CTL_FLAG_REG_EXTENDED;                              // root only
     r.ctl_sendsize = 256 * 1024;
-    r.ctl_recvsize = 512 * 1024;
+    r.ctl_recvsize = 2 * 1024 * 1024;                       // what waits for the helper to read: four times boot 45's (see linkLook)
     r.ctl_connect = controlConnect;
     r.ctl_disconnect = controlDisconnect;
     r.ctl_send = controlTake;
@@ -342,6 +345,28 @@ int controlStart()
     return error(status);
 }
 // macOS makes a private address for every network of the one a boot loader leaves in the device tree, and gives a join up without it.
+// Once a second. The core lets go of the helper when the helper does not take what the core tells it (128 messages or 512 KiB
+// waiting); it closes the radio then, and nothing tells the helper, whose socket stays open: Wi-Fi and AirDrop were gone until the
+// next start (build 8367275, boot 45, 160 s; SurfaceWifiLink.h). The helper is ended here instead: launchd starts it again, it
+// connects anew, and macOS joins its network again. What the core counted is said at that moment, for the cause.
+void linkLook()
+{
+    static surfaceWifiLink::Watch watch;
+    if (!gControlLock) return;
+    IOLockLock(gControlLock);
+    const uint64_t session = gClient ? gClient->session : 0;
+    const int pid = gClient ? gClient->pid : 0;
+    IOLockUnlock(gControlLock);
+    nw_control_stats c = {};
+    nw_wifi_control_stats_get(&c);
+    const int signal = surfaceWifiLink::next(watch, session, c.active_session, nowMs());
+    if (signal == surfaceWifiLink::kNothing || pid <= 1) return;
+    IOLog("Surface Wi-Fi stack: the core let go of the password helper (process %d): its queue was full %llu times (the helper's %llu), "
+          "%u messages and %lu bytes wait, %llu told, %llu sends put off, %llu closes; the helper is %s so that it starts again\n", pid, c.tx_full, c.rx_full,
+          c.tx_items, static_cast<unsigned long>(c.tx_bytes), c.events, c.send_retries, c.disconnections,
+          signal == surfaceWifiLink::kAsk ? "asked to end" : "ended by force");
+    proc_signal(pid, signal);
+}
 void publishAddress(const uint8_t mac[6])
 {
     if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
@@ -470,9 +495,13 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
     if (started) return started;
     uint32_t stage = 0;
     bool joined = false;
-    uint64_t next = 0, slice = nowNs();
+    uint64_t next = 0, look = 0, slice = nowNs();
     for (;; ++gRounds) {
         const int busy = nw_wifi_step();
+        if (nowMs() >= look) {
+            look = nowMs() + 1000;
+            linkLook();
+        }
         if (nw_wifi_stats.stage != stage) {
             stage = nw_wifi_stats.stage;
             nw_wifi_status now = {};
@@ -533,8 +562,9 @@ extern "C" int surface_wifi_stack(const surface_wifi_board *board)
             nw_wifi_control_stats_get(&c);
             nw_wifi_status now = {};
             nw_wifi_status_get(&now);
-            IOLog("Surface Wi-Fi stack: control opened=%llu closed=%llu last=%u/%u; station state=%u result=%d MHz=%u signal=%d\n", c.connections, c.disconnections, c.last_operation,
-                  c.last_status, now.state, now.result, now.freq_mhz, now.signal_dbm);
+            IOLog("Surface Wi-Fi stack: control opened=%llu closed=%llu last=%u/%u told=%llu waiting=%u full=%llu/%llu put off=%llu; station state=%u result=%d MHz=%u signal=%d\n",
+                  c.connections, c.disconnections, c.last_operation, c.last_status, c.events, c.tx_items, c.tx_full, c.rx_full, c.send_retries, now.state, now.result,
+                  now.freq_mhz, now.signal_dbm);
             // Round 85. Joined, and not one data frame acknowledged (boots 59 and 67: every one given back as "sent, then removed",
             // while the frames of joining were answered and frames come in). What the card itself counts: the rate it sends at, and,
             // half a minute and a minute and a half into a connection, the firmware's transmit counts (1: tried, failed and why;

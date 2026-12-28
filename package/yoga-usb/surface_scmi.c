@@ -62,6 +62,7 @@ int scmi_perf_query(struct scmi_channel *c, struct scmi_perf *out)
             for (uint32_t n = 0; n < returned; ++n) {
                 const uint32_t *l = w + 1 + n * each, mhz = (each == 5 ? l[3] : l[0]) / 1000u, index = each == 5 ? l[4] : l[0];
                 if (mhz > o->top_mhz) o->top_mhz = mhz;
+                if (o->levels + n < SCMI_LEVELS) { o->level_index[o->levels + n] = index; o->level_mhz[o->levels + n] = mhz; }
                 if (index == o->sustained_level) o->sustained_mhz = mhz;
             }
             o->levels += returned;

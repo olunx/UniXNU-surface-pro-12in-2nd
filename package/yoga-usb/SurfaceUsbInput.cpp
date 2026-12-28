@@ -320,8 +320,17 @@ int prepare()
     if (!bus || (bus & 4095) || contiguous < kArenaBytes || !gOutputLock) return -4;
     if (!registerClass()) return -5;
     usb_hid_prepare(&gUsb, gRegisters->getVirtualAddress(), static_cast<uint8_t *>(gArena->getBytesNoCopy()), bus, kArenaBytes);
+    // 2026-12-28, switch ss (written without a device run): a SuperSpeed disk or stick plugged into this port while the machine runs
+    // gets the port's fast lanes (usb_hid.c tells how; usb_hid_lanes below is this machine's side of it). Without the switch
+    // everything on this port is on the USB 2 pins, as before.
+    gUsb.fast_wanted = surfaceSwitch("ss") == 1u;
     return 0;
 }
+
+// The fast lanes of this port for usb_hid.c, which calls with the controller halted. Which way round the plug is, nothing tells this
+// port (the port controller's reports do not arrive here), so the way the lane PHY was left is tried first and then the other; a
+// cable without the fast wires fails both ways, and the lanes go down again.
+unsigned gLanesWay;
 
 // SuperSpeed tried out on this port (surface-usb3 bit 1), where a failure costs nothing: the system disk and its log are on the other
 // one. Mice and keyboards stay on USB 2 whatever comes of it; the lanes stay up only if a link did.
@@ -560,6 +569,21 @@ extern "C" void usb_hid_log(const char *what, uint32_t a, uint32_t b, uint32_t c
     IOLog("Surface input: %s: %x %x %x %x\n", what, a, b, c, d);
 }
 
+extern "C" int usb_hid_lanes(int on, uint32_t other_way)
+{
+    if (!on) {
+        surface_usb3_stop(gIndex);
+        IOLog("Surface USB3: port %u: the lanes are down\n", gIndex);
+        return 0;
+    }
+    if (!other_way) gLanesWay = surface_usb3_orientation(gIndex);
+    const unsigned reversed = gLanesWay ^ (other_way & 1u);
+    const int step = surface_usb3_start(gIndex, reversed);
+    IOLog("Surface USB3: port %u, orientation %u, for what was plugged in: %s (%d)\n", gIndex, reversed, step ? "PHY not ready" : "PHY ready", step);
+    if (step) surface_usb3_describe(gIndex, "not ready");
+    return step;
+}
+
 extern "C" void surface_usb_input_report(void)
 {
     surface_usb_disk_report();
@@ -567,6 +591,9 @@ extern "C" void surface_usb_input_report(void)
     IOLog("Surface input: state=%d devices=%u reports=%llu errors=%llu starts=%u port=%u transfers_failed=%llu\n", gState, gAttached,
           static_cast<unsigned long long>(gUsb.reports), static_cast<unsigned long long>(gUsb.errors), gUsb.starts, gUsb.root_port,
           static_cast<unsigned long long>(gUsb.controller.stats.transfer_failures));
+    if (gUsb.fast_wanted || gUsb.fast_links || gUsb.fast_misses)
+        IOLog("Surface input: fast lanes: wanted=%u up=%u links=%u without one=%u lost soon=%u\n", gUsb.fast_wanted, gUsb.lanes, gUsb.fast_links, gUsb.fast_misses,
+              gUsb.fast_lost);
 }
 
 extern "C" void surface_usb_input_probe(void)

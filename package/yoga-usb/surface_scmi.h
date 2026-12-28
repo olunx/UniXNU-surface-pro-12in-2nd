@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 #define SCMI_DOMAINS 4u
+#define SCMI_LEVELS 16u                                     /* of a domain's levels, as many are kept (their number is counted in full) */
 
 struct scmi_channel {
     void *ctx;
@@ -20,7 +21,12 @@ struct scmi_channel {
 };
 
 struct scmi_fast { uint64_t level, bell; uint32_t attributes, bell_set; };
-struct scmi_domain { uint32_t flags, sustained_khz, sustained_level, levels, top_mhz, sustained_mhz, limit_low, limit_high, level; char name[17]; struct scmi_fast fast; };
+struct scmi_domain {
+    uint32_t flags, sustained_khz, sustained_level, levels, top_mhz, sustained_mhz, limit_low, limit_high, level;
+    uint32_t level_index[SCMI_LEVELS], level_mhz[SCMI_LEVELS];   /* what is asked for (the index from version 4, else the level), and its MHz */
+    char name[17];
+    struct scmi_fast fast;
+};
 struct scmi_perf { uint32_t version, count; struct scmi_domain domain[SCMI_DOMAINS]; };
 
 /* 0 = answered with success; negative: the SCMI status, or -100 busy, -101 no answer, -102 another message's answer. */
