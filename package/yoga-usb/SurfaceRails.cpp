@@ -41,6 +41,7 @@ struct Page {
     void write(uint32_t offset, uint32_t v) const { at[offset / 4] = v; __asm__ volatile("dsb sy" ::: "memory"); }
 };
 Page gController, gMailbox, gDoorbell;
+struct { uint32_t address, times; } gLevels[8];             // the shared supplies asked for since the start, and how often
 QcomQmp gQmp;
 
 bool resourceOf(const char *name, QcomRpmhResource *resource)
@@ -108,7 +109,29 @@ extern "C" int surface_level_on(const char *name, unsigned level)
     if (!level || !gController.open(kController, 0x10000)) return -1;
     if (!resourceOf(name, &r)) return -2;
     if (qcom_rpmh_level_index(&r, level, &index) || !index) return -6;
+    for (auto &l : gLevels) {
+        if (l.address && l.address != r.address) continue;
+        l.address = r.address;
+        ++l.times;
+        break;
+    }
     return ask(&r.address, &index, 1);
+}
+
+extern "C" int surface_level_off(const char *name)
+{
+    QcomRpmhResource r = {};
+    if (!gController.open(kController, 0x10000)) return -1;
+    if (!resourceOf(name, &r)) return -2;
+    for (auto &l : gLevels) {
+        if (l.address != r.address) continue;
+        if (l.times != 1) return 1;
+        const uint32_t none = 0;
+        const int done = ask(&r.address, &none, 1);
+        if (!done) l.times = 0;
+        return done;
+    }
+    return 1;                                               // never asked for here: nothing of ours to take back
 }
 
 extern "C" int surface_aoss_send(const char *text)

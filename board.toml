@@ -166,10 +166,14 @@ kernel_args = [
   # 2026-12-28, after build aa133c7 on the device (boot 44): 5gx (5G called 5G) and id (this machine's own serial number, with which
   # the owner signed in to an Apple account) ran; the entry "day" has them now as well (boot-menu.toml), and they stay in this list
   # because the entry takes this list out and puts in its own.
-  #   perf:5  the speed controller looked for at this chip's own places (Linux kalambo.dtsi; SurfacePerf.cpp): reads first, a message
-  #           only to a section that is a free message channel
+  #   perf:6  the processor's speed follows the load (SurfacePerf.cpp, SurfaceGovernor.h): the controller that answered in boot 45 at this
+  #           chip's own places is asked for its table, takes one step down and back, and if the clock went with it the governor starts
+  #           in the same boot; sudo sysctl kern.surface_cpu_governor=0 switches it off (the owner, 2026-12-28)
+  #   peek:7  three looks for drivers still to be written, one after the other, over 230 s into the start (one switch, there is no room
+  #           for three names): 4 the sensors behind the audio processor (SurfaceSensors.h, 45 to 110 s), 1 the built-in screen's timing
+  #           and what its panel offers beyond 60 Hz (SurfaceLook.cpp, 105 s), 2 the video unit's version (the same file, 200 s, last)
   #   ss      a SuperSpeed disk or stick plugged into the port without the system disk gets that port's fast lanes (usb_hid.c)
-  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,nap,keys,perf:5,ss",
+  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol,perf:6,ss,peek:7",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

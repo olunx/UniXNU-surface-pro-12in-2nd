@@ -11,6 +11,9 @@ int surface_rail_on(const char *name, unsigned millivolt);
 int surface_rail_off(const char *name);
 // A shared supply of the chip ("mxc.lvl") at least at this level (Linux's numbers: 64 low, 256 nominal), or its highest below that.
 int surface_level_on(const char *name, unsigned level);
+// This processor's request for it withdrawn, if surface_level_on was called for it once only since the start: the request is one for all
+// drivers here, and a second call is another driver's (the cameras ask for "mxc.lvl" and keep it). 0 withdrawn, 1 kept, or the step that failed.
+int surface_level_off(const char *name);
 // One text message ("{class: gpu, res: acd, val: 1}") to its mailbox. 0, or the step that failed. Threads only.
 int surface_aoss_send(const char *text);
 #ifdef __cplusplus

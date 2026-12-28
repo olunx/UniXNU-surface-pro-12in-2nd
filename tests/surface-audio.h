@@ -8,7 +8,8 @@
 #include <stdlib.h>
 typedef uint32_t IOOptionBits;
 typedef uint64_t IOByteCount;
-typedef int wait_result_t;
+typedef int wait_result_t, boolean_t;
+typedef uint32_t ppnum_t;
 typedef struct thread *thread_t;
 typedef void (*thread_continue_t)(void *, wait_result_t);
 enum { kIOMapAnywhere = 1, kIOMapInhibitCache = 0x100, kIOMapWriteCombineCache = 0x400, kIOMapReadOnly = 0x1000, kIODirectionInOut = 3, kIOMemoryPhysicallyContiguous = 0x10,

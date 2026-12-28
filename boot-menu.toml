@@ -25,6 +25,7 @@
 #   input          surface-trackpad=0 (plain mouse), surface-padclick=0, surface-cover=0, surface-touch=0, surface-usb-input left out
 #   radios         surface-on=wifi:3|4, bt:2, 5g:2 (look) | 4 (also when roaming), cellbuiltin:0
 #   storage        surface-usb3=1|2, surface-on=ufs (internal disk, read-only test), surface-data-off=1 (data in memory only)
+#   looks          surface-peek=1|2|4 (added up: the built-in screen, the video unit, the sensors), surface-perf=0 (no speed governor)
 #   memory, log    surface-ulog=1, platform-sleep-wake-after=300
 # The entry of the drivers under test leaves sleep out, so that a sleep cannot come between its tests; since round 79 the 5G entry sleeps.
 # Round 82's switches (none in the menu): surface-audio-linger=<s> (0: the sound path down at once after every sound, as before),

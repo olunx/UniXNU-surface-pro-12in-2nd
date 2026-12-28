@@ -81,3 +81,89 @@ void surface_dp_identity(const uint8_t block[128], struct surface_dp_identity *o
     }
     *out = e;
 }
+
+static int whole(const uint8_t *block)
+{
+    uint8_t sum = 0;
+    unsigned n;
+    for (n = 0; n < 128; ++n) sum = (uint8_t)(sum + block[n]);
+    return !sum;
+}
+static void rate(struct surface_dp_picture *p)
+{
+    const uint32_t h_total = (uint32_t)p->width + p->h_blank, v_total = (uint32_t)p->height + p->v_blank;
+    p->refresh_mhz = h_total && v_total ? (uint32_t)((uint64_t)p->pixel_khz * 1000000u / ((uint64_t)h_total * v_total)) : 0;
+}
+/* DisplayID, 20 bytes a timing: the pixel clock less one (type I in 10 kHz, type VII in kHz), a flags byte, then eight 16-bit words, each
+ * less one; bit 15 of the two front porches is the sync's polarity. */
+static void displayid(const uint8_t *d, uint32_t unit, struct surface_dp_picture *p)
+{
+    uint32_t w[8];
+    unsigned n;
+    for (n = 0; n < 8; ++n) w[n] = (uint32_t)(d[4 + 2 * n] | d[5 + 2 * n] << 8);
+    p->pixel_khz = ((uint32_t)d[0] | (uint32_t)d[1] << 8 | (uint32_t)d[2] << 16) * unit + unit;
+    p->width = (uint16_t)(w[0] + 1);
+    p->h_blank = (uint16_t)(w[1] + 1);
+    p->h_front = (uint16_t)((w[2] & 0x7fff) + 1);
+    p->h_sync = (uint16_t)(w[3] + 1);
+    p->height = (uint16_t)(w[4] + 1);
+    p->v_blank = (uint16_t)(w[5] + 1);
+    p->v_front = (uint16_t)((w[6] & 0x7fff) + 1);
+    p->v_sync = (uint16_t)(w[7] + 1);
+    p->h_positive = (uint8_t)(w[2] >> 15);
+    p->v_positive = (uint8_t)(w[6] >> 15);
+    p->interlaced = d[3] >> 4 & 1;
+    rate(p);
+}
+unsigned surface_dp_pictures(const uint8_t block[128], int extension, struct surface_dp_picture *out, unsigned room)
+{
+    static const struct surface_dp_picture none = {0};
+    unsigned count = 0, at, end = 0;
+    if (!whole(block)) return 0;
+    if (!extension) {
+        if (block[0] || block[1] != 0xff) return 0;
+        at = 54;
+        end = 126;
+    } else if (block[0] == 0x02) {                          /* CTA: the byte at 2 says where the timings begin (0: there are none) */
+        at = block[2] >= 4 ? block[2] : 127;
+        end = 127;
+    } else at = 127;
+    for (; at + 18 <= end && count < room; at += 18) {
+        if (!block[at] && !block[at + 1]) {
+            if (extension) break;                           /* the rest is filling */
+            continue;                                       /* a text or a range, no timing */
+        }
+        out[count] = none;
+        picture(block + at, &out[count]);
+        if (out[count].width && out[count].height) ++count;
+    }
+    if (extension && block[0] == 0x70) {
+        unsigned stop = 5u + block[2];
+        if (stop > 126) stop = 126;
+        for (at = 5; at + 3 <= stop; at += 3u + block[at + 2]) {
+            const uint8_t tag = block[at];
+            const unsigned bytes = block[at + 2];
+            unsigned n;
+            if (!tag && !bytes) break;
+            if ((tag != 0x03 && tag != 0x22) || at + 3 + bytes > stop) continue;
+            for (n = 0; n + 20 <= bytes && count < room; n += 20) {
+                out[count] = none;
+                displayid(block + at + 3 + n, tag == 0x03 ? 10 : 1, &out[count++]);
+            }
+        }
+    }
+    return count;
+}
+int surface_dp_rates(const uint8_t block[128], uint32_t *lowest, uint32_t *highest)
+{
+    unsigned at;
+    if (!whole(block)) return 0;
+    for (at = 54; at + 18 <= 126; at += 18) {
+        const uint8_t *d = block + at;
+        if (d[0] || d[1] || d[3] != 0xfd) continue;
+        *lowest = d[5] + (d[4] & 1 ? 255u : 0u);            /* the offsets of EDID 1.4 for rates above 255 */
+        *highest = d[6] + (d[4] & 2 ? 255u : 0u);
+        return 1;
+    }
+    return 0;
+}

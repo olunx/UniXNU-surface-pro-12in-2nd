@@ -44,8 +44,10 @@ void IOFree(void *p, size_t) { free(p); }
 void IOFreeData(void *p, size_t) { free(p); }
 static unsigned loudest;                                    // surface-audio-max, 0: not given
 static unsigned lingerSeconds;                              // surface-audio-linger; 0 here unless a case sets it: down at once
+static unsigned peek, sensorAsked;                          // surface-peek (4: the sensors' look); requests that came to the model's sensor service
 bool PE_parse_boot_argn(const char *n, void *v, int)
 {
+    if (!strcmp(n, "surface-peek")) { *static_cast<unsigned *>(v) = peek; return true; }
     if (!strcmp(n, "surface-audio-max") && loudest) { *static_cast<unsigned *>(v) = loudest; return true; }
     if (!strcmp(n, "surface-audio-linger")) { *static_cast<unsigned *>(v) = lingerSeconds; return true; }
     if (strcmp(n, "surface-audio")) return false;
@@ -53,6 +55,8 @@ bool PE_parse_boot_argn(const char *n, void *v, int)
     return true;
 }
 bool PE_parse_boot_arg_str(const char *, char *, int) { return false; }
+static uint32_t kernelsPage;                                // a page of the kernel's among the processor's own memory
+extern "C" boolean_t pmap_valid_page(ppnum_t p) { return p == kernelsPage; }
 static bool clockCreeps;                                    // every reading a little later than the one before, as on the machine
 uint64_t mach_absolute_time(void) { if (clockCreeps) now += 400000; return now; }
 void clock_timebase_info(mach_timebase_info_data_t *b) { *b = {1, 1}; }                 // this model's tick is a nanosecond
@@ -256,6 +260,10 @@ static void processor()
         qcom_glink_init(&dsp.link, tx, rx, nullptr, nullptr);
         qcom_qrtr_init(&dsp.names, 5, [](void *, const uint8_t *d, uint32_t k) { routerQueue.push_back({d, d + k}); return 0; }, nullptr);
         qcom_qrtr_add_service(&dsp.names, 0x42, 1, 9, answers, nullptr);
+        sensorAsked = 0;                                    // the sensor service: takes a request, says so, and names no sensor
+        if (peek) qcom_qrtr_add_service(&dsp.names, 400, 1, 33, [](void *, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, const uint8_t *d, uint32_t k) {
+            assert(port == 33 && from == surfaceSensors::kPort && k > 20 && !d[0] && d[3] == 0x20); ++sensorAsked;
+            const uint8_t taken[] = {2, d[1], d[2], 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0}; (void)qcom_qrtr_send_data(q, port, node, from, taken, sizeof taken); }, nullptr);
         static const QcomGlinkClient r = {[](void *, QcomGlinkChannel *, int up) { if (up) qcom_qrtr_start(&dsp.names); }, [](void *, QcomGlinkChannel *, const uint8_t *d, uint32_t k) { qcom_qrtr_receive(&dsp.names, d, k); }};
         dsp.router = qcom_glink_channel(&dsp.link, "IPCRTR", 1200, 8, dsp.a, &r, nullptr, 1);
         dsp.linked = true;
@@ -676,7 +684,10 @@ int main()
     refuseAt = 28;                                          // the first request of the first start is refused: taken down, tried again, plays
     assert(run(8) == 1 && said("sound: device opened: answer 2001005, status 2") && said("sound: start 1 failed (graph 0") && said("sound: start 2: playing after") && gSound->failures == 1);
     assert(gSound->starts == 3 && gSound->done > 200);
-    refuseAt = 0;
+    // The sensors' look on the same thread and link: every kind asked for by name, and the tone is what it is without it.
+    refuseAt = 0; peek = 4;
+    assert(run(6) == 1 && dsp.graph == whole && said("service 400 (instance 1) announced at 5:33") && said("0 of 12 kinds found, 0 answers") && sensorAsked == 12 && said("over: 12 requests, 0 refused"));
+    peek = 0; assert(run(6) == 1 && dsp.graph == whole && !said("Surface look"));
     noService = true;                                       // the service cannot be published: nothing is served, the driver goes on as before
     assert(run(8) == 1 && said("sound: device for macOS NOT published (service state -2)") && played.empty() && said("streams off: 0"));
     noService = false;
@@ -689,7 +700,7 @@ int main()
     assert(run(3) == 1 && !said("speaker bus"));                                             // not below level 4
     lite = true;        assert(run(2) == -43 && calls.empty()); lite = false;
     refuse = true;      assert(run(2) == -54); refuse = false;
-    max_mem = 14ull << 30; assert(run(2) == -40 && calls.empty()); max_mem = 6ull << 30;
+    max_mem = 14ull << 30; kernelsPage = 0x89e01; assert(run(2) == -40 && calls.empty()); kernelsPage = 0; assert(run(2) == 1 && said("pages of it that are the kernel's: 0")); max_mem = 6ull << 30;
     crash = true;       assert(run(2) == -80 && calls.back() == "bus off" && calls[calls.size() - 2] == "stop 36"); crash = false;   // stopped, and the bus voter taken back
     silent = true;      assert(run(2) == -80); silent = false;
     std::swap(file[0], file[1]); assert(run(2) == -45 && calls.empty()); std::swap(file[0], file[1]);      // made for other memory

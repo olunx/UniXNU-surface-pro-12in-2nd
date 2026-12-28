@@ -1,80 +1,54 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The processor's speed following what is asked of it (branch optim, 2026-12-24; surface-perf=3 in SurfacePerf.cpp).
+// The processor's speed following what is asked of it (surface-perf=6 in SurfacePerf.cpp). The part without hardware.
 //
-// Until now the cores ran all the time where the firmware left them (3900 MHz measured, round 38), busy or not. On this chip
-// generation the speed is asked of the power firmware as a level number, and for the big cores only the cluster's own fast channel
-// is followed (Snapintosh, compat/cpu-dvfs.h and docs/A16-CPU-CLOCKS-20261018.md, MIT: found on an X2 Elite laptop; the message
-// route that SurfacePerf.cpp tried first was not even free here). This file is the part without hardware:
+// Until now the cores ran all the time where the firmware left them (3900 MHz measured), busy or not. The speed is asked of the power
+// controller as a level, and the controller names its levels and their MHz itself (build 8367275, boot 45: one domain for all six
+// cores, 16 levels, top 3801 MHz).
 //
-// learn(): which level is how fast. This machine's table is not known (the X2 Plus has other cores than the laptop measured there),
-// and it cannot be asked for (the message route). So each level from 1 upwards is asked for once and the clock measured, until the
-// speed the firmware had left is reached: that level is the ceiling, and nothing above it is ever asked for. If the clock does not
-// follow the first levels, nothing more is written and there is no governor.
+// fromController(): the controller's table in order of speed, numbered from 1 here; the ceiling is the fastest level that is no
+// faster than the clock the firmware had left, and nothing above it is ever asked for.
 //
-// step(): every tenth of a second, from how busy each core was. After Snapintosh's policy: the busiest core counts (one busy core
-// keeps the shared cluster fast), averaged with the window before; seven tenths busy, or a window without an idle moment, asks for
-// the ceiling, less for the lowest level
-// that is a quarter faster than what is in use; up at once, down only after half a second of wanting at least two levels less, and
-// then to one above the most that was wanted; a key, a touch or the pad keeps it at a middle level for a moment so that the first
-// frame after a pause is not slow; too hot: the floor.
+// step(): every tenth of a second, from how busy each core was. After Snapintosh's policy (compat/cpu-dvfs.h, MIT): the busiest core
+// counts (one busy core keeps the shared cluster fast), averaged with the window before; seven tenths busy, or a window without an
+// idle moment, asks for the ceiling, less for the lowest level that is a quarter faster than what is in use; up at once, down only
+// after half a second of wanting at least two levels less, and then to one above the most that was wanted; a key, a touch or the pad
+// keeps it at a middle level for a moment so that the first frame after a pause is not slow. Hot: at most the middle level; too hot:
+// the floor.
+//
+// ask(): one level asked for. By the fast channel (one write, no answer), with the controller asked now and then what level it has;
+// if that is another one twice, by messages from then on, as the OnePlus Pad 3 Pro port does (zhangxucheng018/UniXNU-iceland,
+// IcelandCpuFreqProbe.cpp, BSD-2-Clause-Patent).
 // tests/surface-governor.cpp
 #pragma once
 #include <stdint.h>
 
 namespace surfaceGovernor {
-constexpr unsigned kLevels = 32, kCores = 8;
+constexpr unsigned kLevels = 33, kCores = 8;
 constexpr uint32_t kFloorMhz = 1000, kBusyTop = 700, kBusyFull = 900, kDownWindows = 5;
 
 struct Table {
-    uint32_t mhz[kLevels];                                  // measured; 0: not asked for
-    uint32_t floor, ceiling, middle;                        // level numbers; middle: the first with six tenths of the ceiling's speed
-};
-struct Io {
-    void *ctx;
-    void (*set)(void *ctx, uint32_t level);
-    uint32_t (*mhz)(void *ctx);                             // the clock now, measured
-    void (*wait_ms)(void *ctx, uint32_t ms);
+    uint32_t mhz[kLevels];                                  // by this file's number, 1 the slowest; 0: there is none
+    uint32_t name[kLevels];                                 // what the controller calls it
+    uint32_t count, floor, ceiling, middle;                 // numbers; middle: the first with six tenths of the ceiling's speed
 };
 
-// 0: the table is filled and the ceiling asked for again. -1: the clock does not follow (three levels asked, no slower): nothing
-// more was written. -2: it followed and then made no sense (faster with a lower level); the fastest level seen that is no faster
-// than `boot` was asked for, and there is no governor.
-inline int learn(const Io &io, uint32_t boot, Table &t)
+// 0: the table is filled. -1: fewer than three levels with a frequency up to the clock the firmware had left (`boot`, in MHz).
+inline int fromController(const uint32_t *name, const uint32_t *mhz, uint32_t count, uint32_t boot, Table &t)
 {
     t = {};
-    uint32_t last = 0, flat = 0;
-    bool followed = false;                                  // some level was clearly slower than where the firmware had it
-    for (uint32_t level = 1; level < kLevels; ++level) {
-        io.set(io.ctx, level);
-        io.wait_ms(io.ctx, 30);
-        const uint32_t now = io.mhz(io.ctx);
-        t.mhz[level] = now;
-        followed = followed || now * 10 <= boot * 9;
-        if (!followed) {
-            if (level < 3) continue;
-            t = {};
-            return -1;
-        }
-        if (level > 1 && now * 100 < last * 95) {           // slower than the level below
-            uint32_t best = 1;
-            for (uint32_t k = 1; k <= level; ++k) if (t.mhz[k] <= boot + boot / 50 && t.mhz[k] > t.mhz[best]) best = k;
-            io.set(io.ctx, best);
-            return -2;
-        }
-        flat = level > 1 && now * 100 < last * 102 ? flat + 1 : 0;
-        if (now * 100 >= boot * 98 || flat >= 2) {          // where the firmware had it, or the firmware gives no more
-            t.ceiling = flat >= 2 ? level - 2 : level;
-            break;
-        }
-        last = now;
+    for (uint32_t n = 0; n < count && t.count + 1 < kLevels; ++n) {
+        if (!mhz[n]) continue;
+        uint32_t at = ++t.count;
+        for (; at > 1 && t.mhz[at - 1] > mhz[n]; --at) { t.mhz[at] = t.mhz[at - 1]; t.name[at] = t.name[at - 1]; }
+        t.mhz[at] = mhz[n];
+        t.name[at] = name[n];
     }
-    if (!t.ceiling) t.ceiling = kLevels - 1;
-    for (uint32_t level = t.ceiling + 1; level < kLevels; ++level) t.mhz[level] = 0;
+    for (uint32_t n = 1; n <= t.count; ++n) if (uint64_t(t.mhz[n]) * 100 <= uint64_t(boot) * 102) t.ceiling = n;
+    if (t.ceiling < 3) { t.ceiling = 0; return -1; }
     t.floor = 1;
     while (t.floor < t.ceiling && t.mhz[t.floor] < kFloorMhz) ++t.floor;
     t.middle = t.floor;
     while (t.middle < t.ceiling && t.mhz[t.middle] * 10 < t.mhz[t.ceiling] * 6) ++t.middle;
-    io.set(io.ctx, t.ceiling);
     return 0;
 }
 
@@ -85,8 +59,18 @@ struct State {
     uint32_t demand;                                        // the last window's, for the log
 };
 
+// 0 cool, 1 hot, 2 too hot, from the hottest sensor in tenths of a degree (0: none can be read, taken for hot). Back only ten degrees lower.
+inline unsigned heat(unsigned was, uint32_t tenths)
+{
+    if (!tenths) return was > 1 ? was : 1;
+    if (tenths >= 1000) return 2;
+    if (was == 2 && tenths >= 900) return 2;
+    if (tenths >= 900) return 1;
+    return was && tenths >= 800 ? 1 : 0;
+}
+
 // busy[i]: thousandths of the window core i was not idle; above 1000: the core gave no reading (asleep), and keeps its last value.
-inline uint32_t step(State &s, const Table &t, const uint32_t *busy, unsigned cores, bool person, bool hot)
+inline uint32_t step(State &s, const Table &t, const uint32_t *busy, unsigned cores, bool person, unsigned hot)
 {
     uint32_t demand = 0;
     bool full = false;                                      // a core that had no idle moment in this window: no averaging
@@ -96,17 +80,17 @@ inline uint32_t step(State &s, const Table &t, const uint32_t *busy, unsigned co
         if (s.average[i] > demand) demand = s.average[i];
     }
     s.demand = demand;
+    const uint32_t top = hot > 1 ? t.floor : hot ? t.middle : t.ceiling;
     if (s.level < t.floor || s.level > t.ceiling) s.level = t.ceiling;
     uint32_t target = t.floor;
-    if (hot) target = t.floor;
-    else if (demand >= kBusyTop || full) target = t.ceiling;
+    if (demand >= kBusyTop || full) target = top;
     else {
         const uint64_t want = uint64_t(t.mhz[s.level]) * demand * 125 / 100000;
-        while (target < t.ceiling && t.mhz[target] < want) ++target;
-        if (person && target < t.middle) target = t.middle;
+        while (target < top && t.mhz[target] < want) ++target;
+        if (person && target < t.middle) target = t.middle < top ? t.middle : top;
     }
-    if (target > s.level || hot) {
-        s.level = target;
+    if (target > s.level || s.level > top) {
+        s.level = target > top || s.level > top ? top : target;
         s.lower = s.lowerMost = 0;
     } else if (target + 2 <= s.level) {
         if (target > s.lowerMost || !s.lower) s.lowerMost = s.lower && s.lowerMost > target ? s.lowerMost : target;
@@ -116,5 +100,37 @@ inline uint32_t step(State &s, const Table &t, const uint32_t *busy, unsigned co
         }
     } else s.lower = s.lowerMost = 0;
     return s.level;
+}
+
+struct Io {
+    void *ctx;
+    bool (*fast)(void *ctx, uint32_t name);                 // the fast channel; false: there is none
+    int (*message)(void *ctx, uint32_t name);               // 0: answered
+    int (*now)(void *ctx, uint32_t *name);                  // 0: what the controller says it has
+    void (*wait_ms)(void *ctx, uint32_t ms);
+};
+struct Way { bool messages; uint32_t unlike, failed; };     // messages: the fast channel is no longer used
+
+// The level `name` asked for; with `check` the controller is asked what it has. 0: as asked (or not checked). -1: it has another one.
+// -2: the controller does not answer.
+inline int ask(const Io &io, Way &w, uint32_t name, bool check)
+{
+    if (!w.messages && !io.fast(io.ctx, name)) w.messages = true;
+    if (w.messages && io.message(io.ctx, name)) { ++w.failed; return -2; }
+    if (!check) return 0;
+    uint32_t has = 0;
+    for (unsigned turn = 0; turn < 2; ++turn) {
+        io.wait_ms(io.ctx, 5);
+        if (io.now(io.ctx, &has)) { ++w.failed; return -2; }
+        if (has == name) return 0;
+    }
+    ++w.unlike;
+    if (w.messages) return -1;
+    if (w.unlike < 2) return -1;
+    w.messages = true;                                      // twice: by message, and looked at once more
+    if (io.message(io.ctx, name)) { ++w.failed; return -2; }
+    io.wait_ms(io.ctx, 5);
+    if (io.now(io.ctx, &has)) { ++w.failed; return -2; }
+    return has == name ? 0 : -1;
 }
 }  // namespace surfaceGovernor

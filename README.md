@@ -47,9 +47,9 @@ Read these three parts first; the rest is reference:
 | Volume buttons | 🧪 | Both buttons were found on the machine; the driver is written |
 | Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
-| Auto brightness, auto rotation | ⬜ | The sensors are not connected yet |
-| Hardware video decoding | ⬜ | The processor decodes |
-| 90 Hz | ⬜ | The picture is the firmware's, at 60 Hz |
+| Auto brightness, auto rotation | ⬜ | The sensors are not connected yet; a look at them is under test |
+| Hardware video decoding | ⬜ | The processor decodes; a look at the video unit is under test |
+| 90 Hz | ⬜ | The picture is the firmware's, at 60 Hz; a look at what the panel offers is under test |
 
 ### System features
 
@@ -70,7 +70,7 @@ Read these three parts first; the rest is reference:
 | GPU frequency | 🟡 | Follows the load between 410 and 760 MHz |
 | The chip's system cache for the GPU | ✅ | In use |
 | Processor at rest | ✅ | Idle cores go to a retention state: about 1 W less with the screen on and nothing to do |
-| Processor speed following the load | 🟡 | The speed controller was found and answers; the governor is not written. This is what heat and battery life wait for |
+| Processor speed following the load | 🧪 | The speed controller was found and answers; the governor is written and has not run on the machine. This is what heat and battery life wait for |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
 | Sleep power | 🟡 | About 4 W with the cover closed; deeper sleep needs the system on the internal disk |
@@ -190,7 +190,7 @@ A number key starts its entry at once; without a key the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Everything under test, in one start: AirDrop, the cameras, the look for the volume buttons, the processor's step down and back, a USB 3 device plugged in while running, the record of a sleep. Otherwise as the everyday entry (**uses the SIM's data plan**) |
+| none | Everything under test, in one start: AirDrop, the cameras, the volume buttons, the processor's speed following the load, a USB 3 device plugged in while running, the record of a sleep, and three looks (sensors, screen, video unit) in the first four minutes. Otherwise as the everyday entry (**uses the SIM's data plan**) |
 | 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**) |
 | 3 | Under test (branch `native-metal` only): native Metal, NativeMetal built for the X2‑45 in place of Turnip, on the everyday start |
 | 4 | Windows, for this one start |
@@ -282,4 +282,4 @@ Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGE
 - Mesa (Turnip): the GPU's user-space driver.
 - [Snapintosh](https://github.com/Snapintosh): read for comparison on the X2 GPU.
 
-Files carry their own licence headers, and inherited packages keep their `LICENSE` files. Register settings that exist only in Linux drivers (the GPU's, the USB 3 PHY's, the speaker amplifiers', DisplayPort's, the cameras') are generated from those files by `tools/gen-surface-*.py`; the generated headers and the code written directly from them (`package/yoga-usb/Surface*Tables.h`, `surface_wsa884x.*`, `surface_camera.*`, `SurfaceCamera.cpp`) carry the licence of their source, GPL-2.0-only. This project is independent and has no connection to Apple, Microsoft or Qualcomm. Everything is provided as it is, with no warranty.
+Files carry their own licence headers, and inherited packages keep their `LICENSE` files. Register settings that exist only in Linux drivers (the GPU's, the USB 3 PHY's, the speaker amplifiers', DisplayPort's, the cameras', the video unit's) are generated from those files by `tools/gen-surface-*.py`; the generated headers and the code written directly from them (`package/yoga-usb/Surface*Tables.h`, `surface_wsa884x.*`, `surface_camera.*`, `SurfaceCamera.cpp`, `SurfaceLook.cpp`) carry the licence of their source, GPL-2.0-only. This project is independent and has no connection to Apple, Microsoft or Qualcomm. Everything is provided as it is, with no warranty.

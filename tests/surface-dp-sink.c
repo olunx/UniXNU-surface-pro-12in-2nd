@@ -91,6 +91,51 @@ int main(void)
     finish(b);
     surface_dp_identity(b, &e);
     assert(e.valid && !e.has_picture && !e.name[0] && !e.more_blocks);
+    /* Every timing, as a laptop's panel has them: two in the base block (the second the faster rate), a range, and extensions. */
+    {
+        struct surface_dp_picture p[8];
+        uint32_t low = 0, high = 0;
+        uint8_t x[128];
+        base(b);
+        timing(b + 54, 208000, 2196, 160, 1464, 7, 48, 32, 3, 4, 0x1a);
+        timing(b + 72, 312000, 2196, 160, 1464, 7, 48, 32, 3, 4, 0x1a);
+        b[90 + 3] = 0xfd; b[90 + 5] = 48; b[90 + 6] = 90;
+        finish(b);
+        assert(surface_dp_pictures(b, 0, p, 8) == 2 && p[0].width == 2196 && p[0].height == 1464 && p[0].pixel_khz == 208000 && p[1].pixel_khz == 312000);
+        assert(p[0].refresh_mhz / 1000 == 60 && p[1].refresh_mhz / 1000 == 90);
+        assert(surface_dp_pictures(b, 0, p, 1) == 1 && surface_dp_rates(b, &low, &high) && low == 48 && high == 90);
+        b[60] ^= 1;
+        assert(surface_dp_pictures(b, 0, p, 8) == 0 && !surface_dp_rates(b, &low, &high));
+        memset(x, 0, sizeof(x));                            /* CTA with one timing behind four bytes of other data */
+        x[0] = 2; x[1] = 3; x[2] = 8;
+        timing(x + 8, 312000, 2196, 160, 1464, 7, 48, 32, 3, 4, 0x1a);
+        finish(x);
+        assert(surface_dp_pictures(x, 1, p, 8) == 1 && p[0].pixel_khz == 312000);
+        x[2] = 0;                                           /* no timings at all */
+        finish(x);
+        assert(surface_dp_pictures(x, 1, p, 8) == 0);
+        memset(x, 0, sizeof(x));                            /* DisplayID: another block first, then one timing of each kind */
+        x[0] = 0x70; x[1] = 0x20; x[2] = 6 + 23 + 23;
+        x[5] = 0x2b; x[7] = 3;
+        for (unsigned k = 0; k < 2; ++k) {
+            uint8_t *d = x + 11 + 23 * k, *q = d + 3;
+            const uint32_t clock = k ? 312000 - 1 : 31200 - 1, w[8] = {2195, 159, 47 | 0x8000, 31, 1463, 6, 2, 3};
+            d[0] = k ? 0x22 : 0x03; d[2] = 20;
+            q[0] = (uint8_t)clock; q[1] = (uint8_t)(clock >> 8); q[2] = (uint8_t)(clock >> 16);
+            for (unsigned n = 0; n < 8; ++n) { q[4 + 2 * n] = (uint8_t)w[n]; q[5 + 2 * n] = (uint8_t)(w[n] >> 8); }
+        }
+        finish(x);
+        assert(surface_dp_pictures(x, 1, p, 8) == 2);
+        for (unsigned k = 0; k < 2; ++k)
+            assert(p[k].pixel_khz == 312000 && p[k].width == 2196 && p[k].h_blank == 160 && p[k].h_front == 48 && p[k].h_sync == 32 && p[k].height == 1464 && p[k].v_blank == 7 &&
+                   p[k].v_front == 3 && p[k].v_sync == 4 && p[k].h_positive && !p[k].v_positive && p[k].refresh_mhz / 1000 == 90);
+        x[2] = 200;                                         /* a length that runs out of the block */
+        finish(x);
+        assert(surface_dp_pictures(x, 1, p, 8) == 2);
+        x[0] = 0x40;                                        /* an extension of another kind */
+        finish(x);
+        assert(surface_dp_pictures(x, 1, p, 8) == 0);
+    }
     puts("PASS: display's answers: abilities of a new and an old display, unknown values, identity and preferred picture of two displays, a wrong sum, a wrong header, an empty block");
     return 0;
 }
