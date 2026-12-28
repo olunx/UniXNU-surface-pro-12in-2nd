@@ -43,6 +43,7 @@ int surface_camera_stream_start(unsigned which, uint32_t out[4]);
 void surface_camera_stream_stop(void);
 int surface_camera_stream_wait(uint64_t last, uint32_t ms, uint64_t out[3]);
 void surface_camera_stream_told(const uint64_t said[8]);
+void surface_camera_stream_seen(const uint64_t seen[8]);
 unsigned surface_camera_known(void);
 void surface_camera_service_probe(void);
 }
@@ -169,6 +170,11 @@ public:
         if (selector == 4 && a->scalarInputCount == 8 && a->scalarOutputCount == 0) {
             if (!streaming_) return kIOReturnNotOpen;
             surface_camera_stream_told(in);
+            return kIOReturnSuccess;
+        }
+        if (selector == 5 && a->scalarInputCount == 8 && a->scalarOutputCount == 0) {
+            if (!streaming_) return kIOReturnNotOpen;
+            surface_camera_stream_seen(in);
             return kIOReturnSuccess;
         }
         return kIOReturnBadArgument;

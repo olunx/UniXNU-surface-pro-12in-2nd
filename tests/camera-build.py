@@ -65,11 +65,21 @@ assert len(re.findall(r'\blet\(\);', service)) >= 4 and 'if (streaming_) surface
 # The kernel's stream: sensor and light off and the memory wiped when it ends, by any way; an end after five silent seconds.
 body = camera[camera.index('void streamBody('):camera.index('void streamSleep(')]
 assert body.index('cam_sensor_off(') < body.index('cam_receive_stop(') < body.index('cam_down(') < body.rindex('streamWipe();') and 'no picture for five seconds' in body
-assert body.count('IOLog(') == 4 and 'gMemory +' not in body                                   # counts in the log, never a picture's content
+assert body.count('IOLog(') == 5 and 'gMemory +' not in body                                   # counts in the log, never a picture's content
 # 2026-12-28: what the extension took of the pictures, and its own count of where a picture's time went (eight numbers, given before the
 # stop); the kernel divides by the pictures handed on and never by nothing.
 assert 'the extension took %llu pictures and %llu passed it by' in body and 'const uint64_t n = said[0] ? said[0] : 1;' in body
 assert 'gKernel.tell(_said);' in extension and extension.index('gKernel.tell(_said);') < extension.index('gKernel.stop();\n    gTaken = false;')
+# Later that day, after build aa133c7 (a picture's copy took 36 ms, and the colours were wrong): the copy is made by six threads, in
+# whole cache lines and all of the picture; the sensor's window is set as Linux's driver sets it when a stream starts; the pattern can
+# be given by hand and is the port's own without that; and the last picture's colour goes to the log as numbers (call 5).
+assert 'constexpr size_t kCopies = 6;' in extension and 'dispatch_apply(kCopies,' in extension and 'part + 1 == kCopies ? pictureBytes' in extension
+assert extension.index('surface_colour_pattern pattern();') < extension.index('class Kernel {') and 'shape->pattern = pattern();' in extension
+assert 'read < 1 || read > 4) return SURFACE_COLOUR_GRBG;' in extension and 'int surface_camera_pattern = 0;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text()
+sensor = (root / 'package/yoga-usb/surface_camera.c').read_text()
+start = sensor[sensor.index('int cam_sensor_start('):]
+assert start.index('cam_ov02c10_2lane))') < start.index('0x3810, 1, 2);') < start.index('0x3812, 1, 2);') < start.index('cam_sensor_light(io, which')
+assert "read as pattern %llu" in body and 'gKernel.show(_seen);' in extension and extension.index('gKernel.show(_seen);') < extension.index('gKernel.stop();\n    gTaken = false;')
 # Every camera has a legacy name; described as built in unless kern.surface_camera_way says the second way, which the kernel has at 0.
 assert 'legacyDeviceID:nil' not in extension and extension.count('legacyID:@"surface-pro-12in-') == 2
 assert 'sysctlbyname("kern.surface_camera_way"' in extension and 'way() == 1 ? kIOAudioDeviceTransportTypeVirtual : kIOAudioDeviceTransportTypeBuiltIn' in extension
@@ -78,8 +88,8 @@ assert 'int surface_camera_way = 0;' in (root / 'package/yoga-usb/surface_optim_
 assert not re.search(r'fopen|NSFileHandle|NSFileManager|writeToFile|writeToURL|NSData|ofstream', extension) and 'memset(raw.data(), 0, raw.size());' in extension
 assert all('%{public}@' in line or 'camera %u' in line or 'cameras from' in line or 'a camera was' in line for line in extension.splitlines() if 'os_log' in line and 'os_log_create' not in line and 'os_log_t' not in line and '#import' not in line)
 # The calls and their counts are the same on both sides.
-for selector, inputs, outputs in ((0, 0, 3), (1, 1, 4), (2, 0, 0), (3, 2, 3), (4, 8, 0)):
+for selector, inputs, outputs in ((0, 0, 3), (1, 1, 4), (2, 0, 0), (3, 2, 3), (4, 8, 0), (5, 8, 0)):
     assert f'selector == {selector} && a->scalarInputCount == {inputs} && a->scalarOutputCount == {outputs}' in service
 assert 'IOConnectCallScalarMethod(connection_, 0, nullptr, 0, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 1, in, 1, out, &count)' in extension
-assert 'IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 3, in, 2, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 4, said, 8, nullptr, nullptr)' in extension
+assert 'IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 3, in, 2, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 4, said, 8, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 5, seen, 8, nullptr, nullptr)' in extension
 print('PASS: cameras for macOS: the build and its three ways to fail, the job and the rights, off unless asked for, one client, sensor off and memory wiped at the end')

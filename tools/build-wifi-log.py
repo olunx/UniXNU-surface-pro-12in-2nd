@@ -64,8 +64,9 @@ is changed, taken apart or run by hand.
 AirDrop found the other. The service was started 19.3 s into the start, the Wi-Fi card answered at 23.2 s and this port's AirDrop
 interface was up at 24.4 s; 102 s in, the service still turned airportd away 'because there is no Wi-Fi'. It looks once, at its own
 start. So, with awdl=1 only: once awdl0 is there, what the service has said about Wi-Fi so far ('Surface AirDrop before:'), then 20 s
-later launchd is asked to start the service anew (kickstart, by its label; the program is not named, read or changed), and 25 s after
-that its state and what it says about Wi-Fi now ('Surface AirDrop:'). The service also kept the machine from sleeping for the 30 s the
+later the service is ended by a signal, so that launchd starts it again for the next program that asks (the program is not read or
+changed; asking launchd to start it anew was refused on the device, build aa133c7), and 25 s after that its state and what it says
+about Wi-Fi now ('Surface AirDrop:'). The service also kept the machine from sleeping for the 30 s the
 system allows it (both sleeps of that start); whether that goes with the same refusal shows in the power service's lines.
 
 Output: <out>/Library/LaunchDaemons/org.surface.wifi-log.plist, the layout of tools/build-surface-gpu-addon-ci.py --extra.
@@ -251,32 +252,43 @@ AWAKE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *perf:4*) /usr/bin/caff
 REASON = ("/usr/bin/log show --last 2m --style compact --predicate 'eventMessage CONTAINS \"uncaught exception\"' 2>&1 | /usr/bin/grep 'uncaught exception' | "
           "/usr/bin/tail -n 1 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
           " | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; ")
-# The same day: when it is Photo Booth and the cameras are described to macOS as built into the machine (the first way), they are
-# described the second way from now, as any added camera is (kern.surface_camera_way, package/camera reads it as it starts), and this
-# port's own extension is ended, so that it starts anew with the next program that asks. Once: the second way is not changed again.
-SECOND_WAY = ("case \"$report\" in *Photo*Booth*) if [ \"$(/usr/sbin/sysctl -n kern.surface_camera_way 2>/dev/null)\" = 0 ]; then "
-              "/usr/sbin/sysctl kern.surface_camera_way=1 > /dev/null 2>&1; /usr/bin/pkill -x SurfaceCamera; "
-              "echo 'Surface camera: Photo Booth ended by itself with the cameras described as built in: they are described the second way from now, and the extension starts anew' > /dev/console; fi ;; esac; ")
-CRASH = ("list=/private/tmp/surface-crash.txt; round=0; while [ $round -lt 40 ]; do round=$((round + 1)); /bin/sleep 23; "
+# Build aa133c7 on the device (boot 44) showed two things. This part took the report of the start before for a new one, 48 s in, and
+# had the cameras described the second way from then on; and Photo Booth ended by itself twice more with them described so. So the
+# way of describing them is not what ends it, nothing is switched here any more (kern.surface_camera_way stays, by hand), and only
+# reports written since this start count (a report's time against the kernel's own time of its start). With a report, how many
+# cameras macOS lists goes to the log too.
+LISTED = ("echo \"Surface crash: cameras macOS lists now: $(/usr/sbin/system_profiler SPCameraDataType 2>/dev/null | /usr/bin/grep -c 'Model ID')\" > /dev/console; ")
+CRASH = ("list=/private/tmp/surface-crash.txt; /bin/rm -f $list; began=$(/usr/sbin/sysctl -n kern.boottime | /usr/bin/sed -E 's/^[^0-9]*sec = ([0-9]+).*/\\1/'); round=0; while [ $round -lt 40 ]; do round=$((round + 1)); /bin/sleep 23; "
          "/bin/ls -t /Users/*/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | /usr/bin/grep -E -i 'Photo.Booth|QuickTime|FaceTime|SurfaceCamera|cmio' | /usr/bin/head -n 2 | "
          "while IFS= read -r report; do "
+         "if [ \"$(/usr/bin/stat -f %m \"$report\" 2>/dev/null || echo 0)\" -lt \"${began:-0}\" ]; then continue; fi; "
          "if [ -f $list ] && { /usr/bin/grep -q -x -F \"$report\" $list || [ $(/usr/bin/wc -l < $list) -ge 3 ]; }; then continue; fi; echo \"$report\" >> $list; "
          "{ echo \"$report\" | /usr/bin/sed -E -e 's#.*/##' -e 's/-[0-9-]+[.]ips$//'; "
          "/usr/bin/grep -o -E '\"(exception|termination|asi)\" *: *\\{[^}]*\\}' \"$report\" 2>/dev/null | /usr/bin/head -n 3; "
          "/usr/bin/grep -o -E '\"symbol\" *: *\"[^\"]*\"' \"$report\" 2>/dev/null | /usr/bin/head -n 14 | /usr/bin/sed -E 's/\"symbol\" *: *//' | /usr/bin/tr '\\n' ' '; echo; } | "
-         "/usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; " + REASON + SECOND_WAY + "done; done")
+         "/usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; " + REASON + LISTED + "done; done")
 # AirDrop (awdl=1): the peer-to-peer service looks for Wi-Fi once, as it starts, and it starts before this port's radio is up (boot 43).
-# launchd starts it anew when the interface is there; the service's own words before and after go to the log.
-P2P_WORDS = 'Wi-Fi|WiFi |AWDL|awdl|[Dd]river|[Ii]nterface|[Rr]eject|[Uu]nable|[Ff]ail|[Ee]rror| not | no '       # the program's own name has wifi in it
+# Boot 44 (build aa133c7) has it exactly. The service's own words carry a time of the wireless framework's clock, which on this
+# machine is the kernel log's plus 22.85 s (a line of airportd's with both times gives that): it tried to take the interface at
+# 19.1 s of the kernel's clock, got "unsupported" from the interface's connection and "device not configured" from the ioctl it
+# fell back to, and never tried again; this port's radio had the interface ready to answer at 24.6 s (WifiAwdl.cpp attaches then,
+# once the card has its address; before that the reference board's interface refuses both, by design). So the order is the
+# cause. What that build did about it did nothing: launchctl refused to start an Apple service anew (it said 150: not permitted
+# while System Integrity Protection is on), and the service of the start stayed (runs = 1, the same pid).
+# Now the service is ended by a signal, 20 s after the interface is there (the program is not named to launchd, read or changed);
+# launchd starts it again when the next program asks for it, which the Wi-Fi services do every few seconds. Its pid before and
+# after and its own words after go to the log.
+P2P_WORDS = 'Wi-Fi|WiFi |AWDL|awdl|[Dd]river|[Ii]nterface|[Bb]ind|[Bb]ound|[Rr]eject|[Uu]nable|[Ff]ail|[Ee]rror| not | no '       # the program's own name has wifi in it
 P2P_SAID = ("/usr/bin/log show --last %s --info --debug --style compact --predicate 'process == \"wifip2pd\"' 2>&1 | "
             "/usr/bin/grep -E '" + P2P_WORDS + "' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/head -n %d")
 AIRDROP = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *awdl=1*) '
            'waits=0; while [ $waits -lt 60 ] && ! /sbin/ifconfig awdl0 > /dev/null 2>&1; do waits=$((waits + 1)); /bin/sleep 2; done; '
            'if /sbin/ifconfig awdl0 > /dev/null 2>&1; then '
            '{ ' + P2P_SAID % ('2m', 12) + '; } | ' + MASK + " | /usr/bin/sed 's/^/Surface AirDrop before: /' > /dev/console; "
-           '/bin/sleep 20; /bin/launchctl kickstart -k system/com.apple.wifip2pd > /dev/null 2>&1; said=$?; '
-           'echo "Surface AirDrop: awdl0 is there after $waits waits of 2 s; 20 s later the peer-to-peer service is started anew, launchctl says $said" > /dev/console; '
-           '/bin/sleep 25; '
+           '/bin/sleep 20; was="$(/usr/bin/pgrep -x wifip2pd | /usr/bin/head -n 1)"; /usr/bin/pkill -x wifip2pd; said=$?; /bin/sleep 3; '
+           'if [ -n "$was" ] && [ "$(/usr/bin/pgrep -x wifip2pd | /usr/bin/head -n 1)" = "$was" ]; then /usr/bin/pkill -9 -x wifip2pd; said="$said, then $? for the signal that cannot be refused"; fi; '
+           '/bin/sleep 22; '
+           'echo "Surface AirDrop: awdl0 is there after $waits waits of 2 s; 20 s later the peer-to-peer service was ended (pkill says $said); it was process ${was:-none} and is $(/usr/bin/pgrep -x wifip2pd | /usr/bin/head -n 1 | /usr/bin/grep . || echo not running) 25 s on" > /dev/console; '
            "{ /bin/launchctl print system/com.apple.wifip2pd 2>&1 | /usr/bin/grep -E 'state =|pid =|runs =' | /usr/bin/head -n 4; "
            + P2P_SAID % ('30s', 30) + '; } | ' + MASK + " | /usr/bin/sed 's/^/Surface AirDrop: /' > /dev/console; "
            'else echo "Surface AirDrop: no awdl0 after two minutes: the peer-to-peer service is left as it started" > /dev/console; fi ;; esac')

@@ -196,11 +196,15 @@ uint32_t gLineCount, gLineNext, gLineSaid;
 // 5), six times a block at most and 200 in all. A button held for three seconds is two lines of its block. The look ends by itself
 // after fifteen minutes: it costs a few per cent of one core. Nothing is written to any chip. With the switch the 96 lines are
 // not watched a second time.
+// Build aa133c7 on the device (boot 44): the look began 62 s into the start and said nothing for its first twenty seconds, and the
+// owner had been asked to wait one minute before holding the buttons: what he did fell into the time nothing is said (two changes
+// are fewer than the five that leave a block out, so they were counted and not said). A block that changed a few times in those
+// twenty seconds is now named when they are over, with how often and what it reads then, 24 blocks at most.
 struct Block { uint32_t channel; uint8_t chip, block, last, seen, changes, said; };   // seen: 1 read, 2 gave no answer, 3 changes by itself
 Block *gBlocks;
 uint32_t gBlockCount, gBlockNext, gBlockSaid, gBlockAlone, gBlockMute;
 uint64_t gBlocksFrom;
-bool gBlocksOver;
+bool gBlocksOver, gBlocksLearnt;
 constexpr uint32_t kBlocksATurn = 24, kBlocksLearnMs = 20000, kBlocksLookMs = 15 * 60000, kBlockOwn = 6, kBlocksAll = 200;
 
 // One byte of a power chip's block through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
@@ -256,6 +260,20 @@ void watchBlocks(uint64_t now)
               gBlockCount, kBlocksLearnMs / 1000);
     }
     const bool learning = now - gBlocksFrom < kBlocksLearnMs;
+    if (!learning && !gBlocksLearnt) {
+        gBlocksLearnt = true;
+        uint32_t few = 0;
+        for (uint32_t n = 0; n < gBlockCount; ++n) {
+            const Block &b = gBlocks[n];
+            if (b.seen != 1 || !b.changes) continue;
+            if (++few > 24) continue;
+            const int kind = readByte(b.channel, 0x04), sort = readByte(b.channel, 0x05);
+            IOLog("Surface sleep: power chip %u, block %x (kind %x, %x): changed %u times in the first %u s, status %x at their end\n", b.chip, b.block, kind, sort, b.changes,
+                  kBlocksLearnMs / 1000, b.last);
+        }
+        IOLog("Surface sleep: the wide look for the volume buttons: the first %u s are over: %u blocks change by themselves and are left out, %u changed a few times; from now every change is said\n",
+              kBlocksLearnMs / 1000, gBlockAlone, few);
+    }
     for (uint32_t n = 0; n < kBlocksATurn && n < gBlockCount; ++n) {
         Block &b = gBlocks[gBlockNext++ % gBlockCount];
         if (b.seen >= 2) continue;

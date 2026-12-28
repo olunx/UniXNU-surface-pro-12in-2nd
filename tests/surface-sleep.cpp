@@ -240,7 +240,10 @@ int main()
     // After it a button held for three seconds is two lines of its block, with the block's kind; the block left out says nothing.
     turns(40); blocks[101][0x10] = 0; turns(120); blocks[101][0x10] = 1; turns(40, [](unsigned i) { blocks[102][0x10] = uint8_t(i & 1); });
     assert(strstr(lines, "Surface sleep: power chip 2, block 8f (kind 10, 23): status 1 -> 0\n") && strstr(lines, "Surface sleep: power chip 2, block 8f (kind 10, 23): status 0 -> 1\n"));
-    assert(gBlockSaid == 2 && !strstr(lines, "block 61") && !strstr(lines, "block 8d"));
+    assert(gBlockSaid == 2 && !strstr(lines, "block 61") && !strstr(lines, "block 8d (kind 10, 23): status"));
+    // What was held while nothing is said (build aa133c7: the owner held the buttons then) is named when that time is over.
+    assert(strstr(lines, "Surface sleep: power chip 1, block 8d (kind 10, 23): changed 2 times in the first 20 s, status 1 at their end\n"));
+    assert(strstr(lines, "the first 20 s are over: 1 blocks change by themselves and are left out, 1 changed a few times; from now every change is said\n"));
     // Six lines a block, then no more of it; over after fifteen minutes, and then nothing is read.
     turns(400, [](unsigned i) { if (i % 40 == 0) blocks[100][0x10] ^= 1; });
     assert(gBlockSaid == 8 && strstr(lines, "block 8d (kind 10, 23): status 0 -> 1; not said again") && !gBlocksOver);
