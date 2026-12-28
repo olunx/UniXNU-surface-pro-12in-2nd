@@ -263,9 +263,6 @@ def read_image(ipsw, work, out):
     context = Context(ipsw, framework, version, build)
     source = reader.Ipsw(context)
     pins = {'version': version, 'build': build, 'trust': {}, 'members': {}}
-    needed, free = sum(source.info(c)[1] * (2 if source.member(c).endswith('.aea') else 1) for _, c in IMAGES), shutil.disk_usage(framework).free
-    if not (source.cache / 'images-read').is_file() and free < needed + (8 << 30):
-        raise Stop(f'{needed / 1e9:.0f} GB are needed for the unpacked system images and some to spare; {free / 1e9:.0f} GB are free')
 
     # The kernel collections, and the tables: the quick part, and the one that may end the run.
     old_path = framework / f'out/ipsw/{OLD}/kernelcache.decompressed'
@@ -291,6 +288,10 @@ def read_image(ipsw, work, out):
         subprocess.run([sys.executable, framework / 'scripts/bundle-ipsw-trust.py', bundle, *paths], check=True)
         pins['trust_bundle_sha256'] = digest(bundle)
 
+    (out / 'pins.json').write_text(json.dumps(pins, indent=2) + '\n')     # what is known so far, should the large part not end
+    needed, free = sum(source.info(c)[1] * (2 if source.member(c).endswith('.aea') else 1) for _, c in IMAGES), shutil.disk_usage(framework).free
+    if not (source.cache / 'images-read').is_file() and free < needed + (8 << 30):
+        raise Stop(f'{needed / 1e9:.0f} GB are needed for the unpacked system images and some to spare; {free / 1e9:.0f} GB are free')
     for key, component in IMAGES:
         plain = source.disk_image(component)
         pins['members'][key] = Path(source.member(component)).name
