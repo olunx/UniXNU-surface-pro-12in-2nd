@@ -25,6 +25,8 @@ struct surface_colour_raw {
 struct surface_colour {
     uint16_t black;                             /* the sensor's level for no light, of 1023 */
     uint16_t gain[3];                           /* red, green, blue; 256 is one */
+    uint16_t lift;                              /* all three once more, where the sensor's longest exposure and highest gain are not enough; 256 is one */
+    int16_t mix[9];                             /* red, green, blue out of red, green, blue in; 256 is one, and each row's sum is 256, so grey stays grey */
     uint8_t curve[1024];                        /* light as the sensor counts it to a display's 0..255 */
 };
 
@@ -40,6 +42,30 @@ void surface_colour_balance(struct surface_colour *colour, enum surface_colour_p
  * even, and the part inside the picture. Returns 0, or 1 when the part does not fit (nothing is written then). */
 int surface_colour_bgra(const struct surface_colour *colour, const struct surface_colour_raw *raw, uint32_t left, uint32_t top,
                         uint32_t width, uint32_t height, uint8_t *out, uint32_t out_stride);
+
+/* Fuller colours: each colour less what of the two others its filter lets through. Not measured on these sensors; the numbers are those the
+ * OnePlus Pad 2 Pro port uses for both of its cameras (surface_colour.c says where from). */
+void surface_colour_rich(struct surface_colour *colour);
+
+/* How long the sensor gathers light and how much it amplifies, from the picture before. */
+struct surface_exposure {
+    uint32_t permille;                          /* of the time a picture has: 1 to 900 */
+    uint32_t gain16;                            /* 16 is one, 248 the most */
+    uint32_t lift;                              /* for surface_colour.lift */
+    uint32_t wait;                              /* pictures still to pass: the last change is not in them yet */
+};
+void surface_exposure_begin(struct surface_exposure *light);
+/* `mean`: the four places' means, `black` as above. 1: permille or gain16 is new and is to be told to the sensor. */
+int surface_exposure_next(struct surface_exposure *light, const uint32_t mean[4], uint16_t black);
+
+#ifndef KERNEL
+/* The same picture as two planes, brightness and colour (BT.709, 16 to 235: what macOS calls 420v). `width` x `height`: of the picture
+ * that comes out, from the raw one's part that begins at (left, top). `thirds` 0: pixel for pixel. 1: three pixels of the raw picture
+ * become two, across and down (1920x1080 to 1280x720), each a third of the way mixed with its neighbour. Rows `from` to `to` alone are made, both
+ * even, so that several threads can share a picture. 0, or 1 when something does not fit (nothing is written then). */
+int surface_colour_420(const struct surface_colour *colour, const struct surface_colour_raw *raw, uint32_t left, uint32_t top, uint32_t width,
+                       uint32_t height, int thirds, uint32_t from, uint32_t to, uint8_t *light, uint32_t light_stride, uint8_t *tint, uint32_t tint_stride);
+#endif
 
 #ifdef __cplusplus
 }

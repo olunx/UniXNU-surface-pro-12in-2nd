@@ -72,6 +72,12 @@ P2PD = """2026-12-28 10:04:13.100 E  wifip2pd[280:1935] [com.apple.wifip2pd:xpc]
 REPORT = '{"app_name":"usermanagerd","timestamp":"2026-12-23 13:10:55.00 +0800"}\n{\n  "exception" : {"type":"EXC_CRASH","signal":"SIGABRT"},\n' \
          '  "termination" : {"code":6,"indicator":"Abort trap: 6"},\n  "asi" : {"libsystem_c.dylib":["abort() called"]},\n  "threads" : []\n}\n'
 
+# The way an exception took, as macOS writes it into a report (one line), and its images: places without a name are the program's own.
+STACK = ('  "lastExceptionBacktrace" : [{"imageOffset":1015220,"symbol":"__exceptionPreprocess","symbolLocation":164,"imageIndex":5},'
+         '{"imageOffset":1406260,"symbol":"-[__NSCFString hasSuffix:]","symbolLocation":176,"imageIndex":5},{"imageOffset":212348,"imageIndex":0},'
+         '{"imageOffset":113644,"symbol":"_dispatch_call_block_and_release","symbolLocation":32,"imageIndex":9}],\n'
+         '  "threads" : [],\n  "usedImages" : [\n  {\n    "source" : "P",\n    "name" : "Photo Booth",\n    "path" : "\\/System\\/x"\n  },\n  {\n    "name" : "AVFCapture"\n  }\n]\n')
+
 
 def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False, old=False):
     with tempfile.TemporaryDirectory() as work:
@@ -114,7 +120,7 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         # A program that uses the camera ended by itself: its report in the user's reports, the exception's sentence in the log, and the way the cameras are described.
         (work / 'mine').mkdir()
         if booth:
-            (work / 'mine/Photo Booth-2026-12-28-100917.ips').write_text(REPORT.replace('usermanagerd', 'Photo Booth'))
+            (work / 'mine/Photo Booth-2026-12-28-100917.ips').write_text(REPORT.replace('usermanagerd', 'Photo Booth').replace('  "threads" : []\n', STACK))
         (work / 'reason.txt').write_text("2026-12-28 10:09:17.100 E  Photo Booth[1340:5e2] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '*** -[__NSCFString hasSuffix:]: nil argument', name=Somebody\n"
                                         # Boot 45: the log tool's own line holds the words looked for, comes last, and was what the boot log got.
                                         "2026-12-28 10:09:40.000 Df log[1500:6a1] [com.apple.log:] log run noninteractively, parent: 1048 (bash), args: '/usr/bin/log' 'show' '--predicate' 'eventMessage CONTAINS \"uncaught exception\"'\n")
@@ -122,7 +128,10 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         (work / 'booth.txt').write_text("Timestamp               Ty Process[PID:TID]\n"
                                         "2026-12-28 10:09:16.900 Df Photo Booth[1340:5e2] [com.apple.cmio:] CMIO_DAL_Device: found 2 devices\n"
                                         "2026-12-28 10:09:17.000 Df Photo Booth[1340:5e2] (AVFCapture) default device is /Users/somebody/x of en0 12:34:56:78:9a:bc\n"
-                                        "2026-12-28 10:09:17.100 E  Photo Booth[1340:5e2] *** Terminating app due to uncaught exception 'NSInvalidArgumentException'\n")
+                                        "2026-12-28 10:09:17.100 E  Photo Booth[1340:5e2] *** Terminating app due to uncaught exception 'NSInvalidArgumentException'\n"
+                                        # Boot 46: the stack as AppKit prints it pushed everything else out; of it only the program's own places stay.
+                                        "2026-12-28 10:09:17.101 E  Photo Booth[1340:5e2] [com.apple.AppKit:General] 3   Photo Booth                         0x0000000104c33d7c Photo Booth + 212348\n" +
+                                        "".join(f"2026-12-28 10:09:17.101 E  Photo Booth[1340:5e2] [com.apple.AppKit:General] {n}  AppKit                              0x000000018df82720 _DPSNextEvent + 576\n" for n in range(4, 27)))
         tools['log'] = tools['log'].replace('config*) ;;', 'config*) ;; *"uncaught exception"*) cat "%s";; *process\\ ==\\ \\"Photo\\ Booth\\"*) cat "%s";;' % (work / 'reason.txt', work / 'booth.txt'), 1)
         tools['sysctl'] = tools['sysctl'].replace('case "$*" in ', 'case "$*" in *camera_way=1*) echo 1 > "%s";; *camera_way*) cat "%s" 2>/dev/null || echo 0;; ' % (work / 'way', work / 'way'), 1)
         # The start's own time, and a report's: written since this start, or (old) left by the one before.
@@ -255,10 +264,13 @@ assert 'kickstart' not in script and script.count('pkill -x wifip2pd') == 1 and 
 # by was the start before's). A report older than this start is left out.
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera', booth=True)
 crash = [l[len('Surface crash: '):] for l in out.splitlines() if l.startswith('Surface crash: ')]
-assert crash[0] == 'Photo Booth' and '"exception"' in crash[1] and crash[-4] == "Photo Booth[N] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '*** -[__NSCFString hasSuffix:]: nil argument', name=<name>", crash
+assert crash[0] == 'Photo Booth' and '"exception"' in crash[1] and crash[-5] == "Photo Booth[N] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '*** -[__NSCFString hasSuffix:]: nil argument', name=<name>", crash
 # Boot 45: not the log tool's own line; and the program's own last words, without the tool's header, the sentence given already, a user's name or an address.
 assert not any('log run noninteractively' in l for l in crash), crash
-assert crash[-3:-1] == ['its own words: Photo Booth[N] [com.apple.cmio:] CMIO_DAL_Device: found 2 devices', 'its own words: Photo Booth[N] (AVFCapture) default device is /Users/<user>/x of en0 <mac>'], crash
+assert crash[-4:-1] == ['its own words: Photo Booth[N] [com.apple.cmio:] CMIO_DAL_Device: found 2 devices', 'its own words: Photo Booth[N] (AVFCapture) default device is /Users/<user>/x of en0 <mac>',
+                        'its own words: Photo Booth[N] [com.apple.AppKit:General] 3   Photo Booth                         0x0000000104c33d7c Photo Booth + 212348'], crash
+# Boot 46: the way the exception took, the program's own places in it by image and place, and which image is which.
+assert 'way: 5+1015220 __exceptionPreprocess;5+1406260 -[__NSCFString hasSuffix:];0+212348;9+113644 _dispatch_call_block_and_release;' in crash and 'images from 0: "Photo Booth" "AVFCapture" ' in crash, crash
 assert crash[-1] == 'cameras macOS lists now: 2' and 'SurfaceCamera' not in did['killed'] and did['way'] == [] and 'Surface camera:' not in out, (did, crash)
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera', booth=True, old=True)
 assert 'Surface crash:' not in out and 'surface_camera_way' not in script, out

@@ -271,6 +271,7 @@ python3 UniXNU-surface-pro-12in-2nd/tests/late-classes.py UniXNU
 python3 UniXNU-surface-pro-12in-2nd/tests/airdrop-wiring.py "$SURFACE_WIFI_REFERENCE"
 python3 UniXNU-surface-pro-12in-2nd/tests/system-release.py UniXNU
 python3 UniXNU-surface-pro-12in-2nd/tests/bluetooth-adapter.py "$SURFACE_BT_COMPONENT"
+python3 UniXNU-surface-pro-12in-2nd/tests/airdrop-visits.py "$SURFACE_WIFI_COMPONENT"
 
 say "Resolve the configuration, fetch components and system image members, assemble the tree"
 (

@@ -16,7 +16,7 @@ import sys
 import tempfile
 import zlib
 
-# Exact, unchanged Static + System + App 3-module TrustCache bundle from 26C5035r Erase identity.
+# Exact, unchanged Static + System + App 3-module TrustCache bundle from 26C91 Erase identity.
 BASE_TRUST_SHA256 = '6598cbb01d2b66d29b30556fdea481334a02919b507db08c08dcdf0d405b64a1'
 
 # Pinned standalone UniXNU/NativeMetal (zero metal2vulkan, zero Vulkan/Turnip runtime, zero libLLVM).
@@ -317,7 +317,7 @@ def verify_trust_bundle(data: bytes, expected_modules: int) -> None:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tree', required=True, type=Path, help='Resolved UniXNU tree directory')
-    parser.add_argument('--base-trust', required=True, type=Path, help='Verified 3-module 26C5035r trustcache')
+    parser.add_argument('--base-trust', required=True, type=Path, help='Verified 3-module 26C91 trustcache')
     parser.add_argument('--gpu-addon', required=True, type=Path, help='Output NGPUADD2 gpuaddon path')
     parser.add_argument('--out-trust', required=True, type=Path, help='Output 4-module extended trustcache path')
     args = parser.parse_args()
@@ -325,7 +325,7 @@ def main():
     tree = args.tree.resolve()
     base_trust_bytes = args.base_trust.read_bytes()
     if hashlib.sha256(base_trust_bytes).hexdigest() != BASE_TRUST_SHA256:
-        raise SystemExit('Base 26C5035r TrustCache digest mismatch')
+        raise SystemExit('Base 26C91 TrustCache digest mismatch')
 
     sys.path.insert(0, str(tree / 'scripts'))
     from mesa_patch_identity import validate_recorded_patches

@@ -61,10 +61,29 @@ extern "C" {
 #include "surface_colour.h"
 }
 
+//
+// 2026-12-28, after build bbe8316 on the machine (boot 46): every picture reached QuickTime Player (1089 of 1089, 15 ms of work each,
+// 67 ms the longest between two), the recording is right, and the live picture still goes in jerks; all of it is greyish; Photo
+// Booth still ends by itself. What is changed:
+//   the time of a picture is when the sensor finished it, by the kernel's clock, no longer when this program was done with it: the
+//     work takes a different time for each, so pictures 33 ms apart were labelled 25 to 40 ms apart, and a live view shows a picture
+//     at the time its label says, while a recording keeps them all;
+//   the pictures are what macOS works with itself, two planes of BT.709 (420v), 1280x720 first and 1920x1080 as the second choice,
+//     and say so; they were BGRA of 1920x1080 without a word on their colours, and macOS made 1280x720 420v of each (the GPU's own
+//     list of surfaces in the log);
+//   the first picture and lost ones are announced as breaks, and each picture's temporary objects go with it.
+// All four are as the OnePlus Pad 2 Pro port's extension does it (named above), whose live picture is smooth. That one of them
+// is what makes the jerks is likely and not shown.
+//   The colours: surface_colour.c. The exposure follows the light, by the kernel's call 6.
+//   kern.surface_camera_way=2: no cameras at all, for one question: does Photo Booth stay open then?
 static os_log_t gLog;
 
 namespace {
-constexpr uint32_t kWidth = 1920, kHeight = 1080;           // what is offered, cut from the middle of the sensor's picture
+constexpr uint32_t kRawWidth = 1920, kRawHeight = 1080;     // cut from the middle of the sensor's picture
+struct Shape { uint32_t width, height; int thirds; };
+constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}};      // what is offered of it: three pixels made two, or as it is
+constexpr size_t kShapeCount = sizeof(kShapes) / sizeof(kShapes[0]);
+constexpr int kBuffers = 8;                                 // at most so many pictures under way to programs
 constexpr uint16_t kNoLight = 64;                           // of 1023: this machine's dark pictures (the kernel's colour line shows it)
 constexpr size_t kSlices = 4;
 constexpr size_t kCopies = 6;                               // threads copying a picture: one for each core
@@ -123,7 +142,7 @@ public:
         shape->stride = static_cast<uint32_t>(out[2]);
         shape->pattern = pattern();                         // both sensors green red / blue green, unless given by hand
         *pictureBytes = static_cast<uint32_t>(out[3]);
-        const bool fits = shape->width >= kWidth && shape->height >= kHeight && *pictureBytes && *pictureBytes <= bytes_ &&
+        const bool fits = shape->width >= kRawWidth && shape->height >= kRawHeight && *pictureBytes && *pictureBytes <= bytes_ &&
             static_cast<uint64_t>(shape->stride) * shape->height <= *pictureBytes;
         if (!fits) stop();
         return fits;
@@ -134,8 +153,15 @@ public:
         if (connection_ != IO_OBJECT_NULL) IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr);
     }
 
-    // 0: a picture, copied to `to` (the copy took *copyNs); 1: none yet; -1: the stream has ended.
-    int next(uint64_t *last, uint32_t pictureBytes, uint8_t *to, uint64_t *copyNs)
+    // How long the sensor is to gather light, in thousandths of a picture's time, and its gain in sixteenths (call 6; an older kernel has none).
+    void light(uint32_t permille, uint32_t gain16)
+    {
+        const uint64_t in[2] = { permille, gain16 };
+        if (connection_ != IO_OBJECT_NULL) IOConnectCallScalarMethod(connection_, 6, in, 2, nullptr, nullptr);
+    }
+
+    // 0: a picture, copied to `to` (the copy took *copyNs), finished by the sensor at *at; 1: none yet; -1: the stream has ended.
+    int next(uint64_t *last, uint32_t pictureBytes, uint8_t *to, uint64_t *copyNs, uint64_t *at)
     {
         const uint64_t in[2] = { *last, 200 };
         uint64_t out[3] = {};
@@ -144,6 +170,7 @@ public:
         if (r == kIOReturnTimeout) return 1;
         if (r != KERN_SUCCESS) return -1;
         *last = out[0];
+        *at = out[2];                                       // ns of the clock CLOCK_UPTIME_RAW and the host time clock count by
         if (out[1] > bytes_ || pictureBytes > bytes_ - out[1]) return 1;
         const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         const uint8_t *picture = memory_ + out[1];
@@ -173,15 +200,15 @@ public:
 Kernel gKernel;
 std::atomic<bool> gTaken{false};                            // one stream at a time: the kernel has one receiver
 
-// How the cameras are described to macOS: 0 as built into the machine, 1 as any added camera is (kern.surface_camera_way, read
-// once; a kernel without the value means 0).
+// How the cameras are described to macOS: 0 as built into the machine, 1 as any added camera is, 2 not at all: there are none
+// (kern.surface_camera_way, read once; a kernel without the value means 0).
 int way()
 {
     static int value = -1;
     if (value < 0) {
         int read = 0;
         size_t size = sizeof(read);
-        value = sysctlbyname("kern.surface_camera_way", &read, &size, nullptr, 0) == 0 && read == 1 ? 1 : 0;
+        value = sysctlbyname("kern.surface_camera_way", &read, &size, nullptr, 0) == 0 && read >= 1 && read <= 2 ? read : 0;
     }
     return value;
 }
@@ -204,8 +231,10 @@ surface_colour_pattern pattern()
 
 @implementation SurfaceCameraStream {
     uint32_t _which;
-    CMIOExtensionStreamFormat *_format;
-    CVPixelBufferPoolRef _pool;
+    NSArray<CMIOExtensionStreamFormat *> *_formats;         // as many as there are shapes, or none
+    CMVideoFormatDescriptionRef _descriptions[kShapeCount];
+    CVPixelBufferPoolRef _pools[kShapeCount];
+    std::atomic<uint32_t> _chosen;                          // the shape programs asked for
     std::thread _worker;
     std::atomic<bool> _running, _over;                      // started; and its thread has ended by itself
     std::mutex _control;
@@ -219,22 +248,33 @@ surface_colour_pattern pattern()
     _which = which;
     _running = false;
     _over = false;
-    CMVideoFormatDescriptionRef description = nullptr;
-    CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCVPixelFormatType_32BGRA, kWidth, kHeight, nullptr, &description);
-    if (description) {
-        _format = [[CMIOExtensionStreamFormat alloc] initWithFormatDescription:description
-                                                              maxFrameDuration:CMTimeMake(1, 30)
-                                                              minFrameDuration:CMTimeMake(1, 30)
-                                                           validFrameDurations:nil];
-        CFRelease(description);
-    }
-    NSDictionary *buffers = @{
-        (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
-        (id)kCVPixelBufferWidthKey : @(kWidth),
-        (id)kCVPixelBufferHeightKey : @(kHeight),
-        (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+    _chosen = 0;
+    NSMutableArray<CMIOExtensionStreamFormat *> *formats = [NSMutableArray array];
+    NSDictionary *colours = @{
+        (id)kCMFormatDescriptionExtension_ColorPrimaries : (id)kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
+        (id)kCMFormatDescriptionExtension_TransferFunction : (id)kCMFormatDescriptionTransferFunction_ITU_R_709_2,
+        (id)kCMFormatDescriptionExtension_YCbCrMatrix : (id)kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
     };
-    CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)buffers, &_pool);
+    for (size_t n = 0; n < kShapeCount; ++n) {
+        const Shape &shape = kShapes[n];
+        CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, static_cast<int32_t>(shape.width), static_cast<int32_t>(shape.height),
+                                       (__bridge CFDictionaryRef)colours, &_descriptions[n]);
+        NSDictionary *buffers = @{
+            (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            (id)kCVPixelBufferWidthKey : @(shape.width),
+            (id)kCVPixelBufferHeightKey : @(shape.height),
+            (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+            (id)kCVPixelBufferMetalCompatibilityKey : @YES,
+        };
+        NSDictionary *pool = @{ (id)kCVPixelBufferPoolMinimumBufferCountKey : @(kBuffers) };
+        CVPixelBufferPoolCreate(kCFAllocatorDefault, (__bridge CFDictionaryRef)pool, (__bridge CFDictionaryRef)buffers, &_pools[n]);
+        if (!_descriptions[n]) continue;
+        [formats addObject:[[CMIOExtensionStreamFormat alloc] initWithFormatDescription:_descriptions[n]
+                                                                       maxFrameDuration:CMTimeMake(1, 30)
+                                                                       minFrameDuration:CMTimeMake(1, 30)
+                                                                    validFrameDurations:nil]];
+    }
+    _formats = formats.count == kShapeCount ? [formats copy] : @[];
     _stream = [[CMIOExtensionStream alloc] initWithLocalizedName:name
                                                         streamID:streamID
                                                        direction:CMIOExtensionStreamDirectionSource
@@ -245,11 +285,14 @@ surface_colour_pattern pattern()
 
 - (void)dealloc {
     [self halt];
-    if (_pool) CVPixelBufferPoolRelease(_pool);
+    for (size_t n = 0; n < kShapeCount; ++n) {
+        if (_pools[n]) CVPixelBufferPoolRelease(_pools[n]);
+        if (_descriptions[n]) CFRelease(_descriptions[n]);
+    }
 }
 
 - (NSArray<CMIOExtensionStreamFormat *> *)formats {
-    return _format ? @[_format] : @[];
+    return _formats;
 }
 
 - (NSSet<CMIOExtensionProperty> *)availableProperties {
@@ -258,7 +301,7 @@ surface_colour_pattern pattern()
 
 - (CMIOExtensionStreamProperties *)streamPropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
     CMIOExtensionStreamProperties *answer = [CMIOExtensionStreamProperties streamPropertiesWithDictionary:@{}];
-    if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) answer.activeFormatIndex = @0;
+    if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) answer.activeFormatIndex = @(_chosen.load());
     if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) {
         answer.frameDuration = CFBridgingRelease(CMTimeCopyAsDictionary(CMTimeMake(1, 30), kCFAllocatorDefault));
     }
@@ -269,6 +312,11 @@ surface_colour_pattern pattern()
 }
 
 - (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)streamProperties error:(NSError **)outError {
+    NSNumber *index = streamProperties.activeFormatIndex;
+    if (index && index.unsignedIntegerValue < kShapeCount && index.unsignedIntegerValue != _chosen.load()) {
+        _chosen = index.unsignedIntValue;                   // from the next picture on, in a running stream too
+        [_stream notifyPropertiesChanged:@{ CMIOExtensionPropertyStreamActiveFormatIndex : [CMIOExtensionPropertyState propertyStateWithValue:@(_chosen.load())] }];
+    }
     return YES;
 }
 
@@ -276,71 +324,93 @@ surface_colour_pattern pattern()
     return YES;                                             // CoreMediaIO has asked the person before it comes here
 }
 
+// One picture as macOS gets it: made, labelled with the time the sensor finished it, and handed on. NO: it was not.
+- (BOOL)hand:(const surface_colour_raw *)rawShape weights:(const surface_colour *)weights at:(uint64_t)at flags:(CMIOExtensionStreamDiscontinuityFlags)flags madeAt:(uint64_t *)madeAt {
+    const uint32_t chosen = _chosen.load();
+    const Shape shape = kShapes[chosen];
+    const uint32_t left = ((rawShape->width - kRawWidth) / 2) & ~1u, top = ((rawShape->height - kRawHeight) / 2) & ~1u;
+    CVPixelBufferRef buffer = nullptr;
+    NSDictionary *most = @{ (id)kCVPixelBufferPoolAllocationThresholdKey : @(kBuffers) };        // a program that holds on to pictures loses new ones, no memory
+    if (!_pools[chosen] || CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, _pools[chosen], (__bridge CFDictionaryRef)most, &buffer) != kCVReturnSuccess || !buffer) return NO;
+    BOOL handed = NO;
+    CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    if (CVPixelBufferLockBaseAddress(buffer, 0) == kCVReturnSuccess) {
+        uint8_t *light = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 0)), *tint = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 1));
+        const uint32_t lightStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)), tintStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(buffer, 1));
+        // Bands of rows at once; each begins on an even row, as the conversion asks.
+        dispatch_apply(kSlices, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t slice) {
+            const uint32_t from = static_cast<uint32_t>(slice * shape.height / kSlices) & ~1u;
+            const uint32_t to = slice + 1 == kSlices ? shape.height : static_cast<uint32_t>((slice + 1) * shape.height / kSlices) & ~1u;
+            surface_colour_420(weights, rawShape, left, top, shape.width, shape.height, shape.thirds, from, to, light, lightStride, tint, tintStride);
+        });
+        CVPixelBufferUnlockBaseAddress(buffer, 0);
+        *madeAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        CMSampleTimingInfo timing = {};
+        timing.duration = CMTimeMake(1, 30);
+        timing.presentationTimeStamp = CMTimeMake(static_cast<int64_t>(at), 1000000000);
+        timing.decodeTimeStamp = kCMTimeInvalid;
+        CMSampleBufferRef sample = nullptr;
+        if (_descriptions[chosen] && CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, buffer, true, nullptr, nullptr, _descriptions[chosen], &timing, &sample) == noErr && sample) {
+            [_stream sendSampleBuffer:sample discontinuity:flags hostTimeInNanoseconds:at];
+            CFRelease(sample);
+            handed = YES;
+        }
+    }
+    CVPixelBufferRelease(buffer);
+    return handed;
+}
+
 // One picture after the other until told to stop or the kernel's stream ends.
 - (void)runWithShape:(surface_colour_raw)shape bytes:(uint32_t)pictureBytes {
     std::vector<uint8_t> raw(pictureBytes);
     shape.bytes = raw.data();
-    const uint32_t left = ((shape.width - kWidth) / 2) & ~1u, top = ((shape.height - kHeight) / 2) & ~1u;
     surface_colour colour;
     surface_colour_begin(&colour, kNoLight);
+    surface_colour_rich(&colour);
+    surface_exposure light;
+    surface_exposure_begin(&light);
+    gKernel.light(light.permille, light.gain16);
     uint32_t lastMean[4] = {};
-    uint64_t last = 0, sent = 0, lost = 0, copyNs = 0, copies = 0, colours = 0, longestColour = 0, sends = 0, longestSend = 0, before = 0, longestGap = 0;
-    const surface_colour_raw *rawShape = &shape;
-    const surface_colour *weights = &colour;
+    uint64_t last = 0, sent = 0, lost = 0, copyNs = 0, copies = 0, colours = 0, longestColour = 0, sends = 0, longestSend = 0, before = 0, longestGap = 0, labelled = 0;
+    CMIOExtensionStreamDiscontinuityFlags flags = CMIOExtensionStreamDiscontinuityFlagTime;     // the first picture
     while (_running.load()) {
-        const int got = gKernel.next(&last, pictureBytes, raw.data(), &copyNs);
-        if (got < 0) break;
-        if (got > 0) continue;
-        copies += copyNs;
-        const uint64_t colourFrom = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        bool handed = false;
-        uint32_t mean[4] = {};
-        surface_colour_sites(&shape, 8, mean);
-        surface_colour_balance(&colour, shape.pattern, mean);
-        memcpy(lastMean, mean, sizeof(lastMean));
-        CVPixelBufferRef buffer = nullptr;
-        if (!_pool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &buffer) != kCVReturnSuccess || !buffer) {
-            ++lost;
-            continue;
-        }
-        if (CVPixelBufferLockBaseAddress(buffer, 0) == kCVReturnSuccess) {
-            uint8_t *out = static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(buffer));
-            const uint32_t outStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRow(buffer));
-            // Four bands of rows at once; each begins on an even row, as the conversion asks.
-            dispatch_apply(kSlices, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t slice) {
-                const uint32_t from = static_cast<uint32_t>(slice * kHeight / kSlices) & ~1u;
-                const uint32_t to = slice + 1 == kSlices ? kHeight : static_cast<uint32_t>((slice + 1) * kHeight / kSlices) & ~1u;
-                surface_colour_bgra(weights, rawShape, left, top + from, kWidth, to - from, out + static_cast<size_t>(from) * outStride, outStride);
-            });
-            CVPixelBufferUnlockBaseAddress(buffer, 0);
-            const uint64_t sendFrom = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-            colours += sendFrom - colourFrom;
-            if (sendFrom - colourFrom > longestColour) longestColour = sendFrom - colourFrom;
-            CMVideoFormatDescriptionRef description = nullptr;
-            if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, buffer, &description) == noErr && description) {
-                CMSampleTimingInfo timing = {};
-                timing.duration = CMTimeMake(1, 30);
-                timing.presentationTimeStamp = CMClockGetTime(CMClockGetHostTimeClock());
-                timing.decodeTimeStamp = kCMTimeInvalid;
-                CMSampleBufferRef sample = nullptr;
-                if (CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, buffer, true, nullptr, nullptr, description, &timing, &sample) == noErr && sample) {
-                    [_stream sendSampleBuffer:sample
-                                discontinuity:CMIOExtensionStreamDiscontinuityFlagNone
-                        hostTimeInNanoseconds:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)];
-                    CFRelease(sample);
-                    ++sent;
-                    handed = true;
-                    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-                    sends += now - sendFrom;
-                    if (now - sendFrom > longestSend) longestSend = now - sendFrom;
-                    if (before && now - before > longestGap) longestGap = now - before;
-                    before = now;
-                }
-                CFRelease(description);
+        @autoreleasepool {
+            const uint64_t had = last;
+            uint64_t at = 0;
+            const int got = gKernel.next(&last, pictureBytes, raw.data(), &copyNs, &at);
+            if (got < 0) break;
+            if (got > 0) continue;
+            if (had && last > had + 1) flags |= CMIOExtensionStreamDiscontinuityFlagSampleDropped;
+            copies += copyNs;
+            const uint64_t colourFrom = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            uint32_t mean[4] = {};
+            surface_colour_sites(&shape, 8, mean);
+            surface_colour_balance(&colour, shape.pattern, mean);
+            if (surface_exposure_next(&light, mean, kNoLight)) gKernel.light(light.permille, light.gain16);
+            colour.lift = static_cast<uint16_t>(light.lift);
+            memcpy(lastMean, mean, sizeof(lastMean));
+            // Never at or before the one before, and never later than now.
+            if (!at || at > colourFrom) at = colourFrom;
+            if (at <= labelled) at = labelled + 1000;
+            uint64_t made = 0;
+            if (![self hand:&shape weights:&colour at:at flags:flags madeAt:&made]) {
+                ++lost;
+                flags |= CMIOExtensionStreamDiscontinuityFlagSampleDropped;
+                continue;
             }
+            labelled = at;
+            flags = CMIOExtensionStreamDiscontinuityFlagNone;
+            const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            ++sent;
+            colours += made - colourFrom;
+            if (made - colourFrom > longestColour) longestColour = made - colourFrom;
+            sends += now - made;
+            if (now - made > longestSend) longestSend = now - made;
+            if (before && now - before > longestGap) longestGap = now - before;
+            before = now;
         }
-        if (!handed) ++lost;
-        CVPixelBufferRelease(buffer);
     }
     memset(raw.data(), 0, raw.size());                      // the copy of the last picture does not stay in memory
     os_log(gLog, "camera %u: stream over after %llu pictures", _which, sent);
@@ -384,7 +454,7 @@ surface_colour_pattern pattern()
         if (outError) *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:kCMIOHardwareNotRunningError userInfo:nil];
         return NO;
     }
-    os_log(gLog, "camera %u: stream of %ux%u raw, shown as %ux%u", _which, shape.width, shape.height, kWidth, kHeight);
+    os_log(gLog, "camera %u: stream of %ux%u raw, shown as %ux%u", _which, shape.width, shape.height, kShapes[_chosen.load()].width, kShapes[_chosen.load()].height);
     _over = false;
     _running = true;
     memset(_said, 0, sizeof(_said));
@@ -459,7 +529,7 @@ surface_colour_pattern pattern()
     _provider = [[CMIOExtensionProvider alloc] initWithSource:self clientQueue:queue];
     _devices = [NSMutableArray array];
     // Only the cameras the kernel has; none when its switch is off, and macOS then has no camera, as before.
-    const uint32_t cameras = gKernel.cameras();
+    const uint32_t cameras = way() == 2 ? 0 : gKernel.cameras();
     if (cameras & 1u) {
         [_devices addObject:[[SurfaceCameraDevice alloc] initWithCamera:0 name:@"Surface Front Camera" model:@"Surface Pro 12-inch OV02C10"
                                                               deviceID:@"5F0C0001-12A2-4150-8C10-500000000001" streamID:@"5F0C0001-12A2-4150-8C10-500000000011" first:YES]];
@@ -472,7 +542,7 @@ surface_colour_pattern pattern()
         NSError *error = nil;
         if (![_provider addDevice:device.device error:&error]) os_log_error(gLog, "a camera was not added: %{public}@", error);
     }
-    os_log(gLog, "cameras from the kernel: %x; described the %{public}s way", cameras, way() == 1 ? "second" : "first");
+    os_log(gLog, "cameras from the kernel: %x; described the %{public}s way", cameras, way() == 1 ? "second" : way() == 2 ? "third (not at all)" : "first");
     return self;
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Board lifecycle for UniXNU GopFramebuffer on macOS 26C5035r.
+// Board lifecycle for UniXNU GopFramebuffer on macOS 26C91.
 // Based on UniXNU-sheng LegacyDisplayProbe.cpp, without the SM8550 DPU.
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceMemory.h>
@@ -120,7 +120,7 @@ void native_legacy_display_late_probe(void) {
     }
     root->release();
     // Report stock IOGPUFamily load status (AppleDisplayManager is not in the
-    // 26C5035r prelinked closure; never manufacture a synthetic manager).
+    // 26C91 prelinked closure; never manufacture a synthetic manager).
     IOLog("Yoga panel: IOGPUFamily load=%x\n", (unsigned)native_iogpu_load_status);
     auto *parent = IOService::getResourceService();
     auto *tree = IORegistryEntry::fromPath("/arm-io", gIODTPlane);

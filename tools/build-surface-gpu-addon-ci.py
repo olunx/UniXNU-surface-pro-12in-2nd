@@ -129,7 +129,7 @@ def add_files(addon, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tree', required=True, type=Path, help='Resolved UniXNU tree directory')
-    parser.add_argument('--base-trust', required=True, type=Path, help='Verified 3-module 26C5035r trustcache')
+    parser.add_argument('--base-trust', required=True, type=Path, help='Verified 3-module 26C91 trustcache')
     parser.add_argument('--gpu-addon', required=True, type=Path, help='Output NGPUADD2 gpuaddon path')
     parser.add_argument('--wifi-service', type=Path, help='Directory of tools/build-wifi-service.py, added to the addon')
     parser.add_argument('--extra', type=Path, action='append', default=[], help='Another directory in the same layout (tools/build-cell-menu.py)')
@@ -138,7 +138,7 @@ def main():
 
     tree = args.tree.resolve()
     if hashlib.sha256(args.base_trust.read_bytes()).hexdigest() != yoga.BASE_TRUST_SHA256:
-        raise SystemExit('Base 26C5035r TrustCache digest mismatch')
+        raise SystemExit('Base 26C91 TrustCache digest mismatch')
     sys.path.insert(0, str(tree / 'scripts'))
     from mesa_patch_identity import validate_recorded_patches
 

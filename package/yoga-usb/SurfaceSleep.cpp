@@ -213,10 +213,10 @@ uint64_t gBlocksFrom;
 bool gBlocksOver, gBlocksLearnt;
 constexpr uint32_t kBlocksATurn = 24, kBlocksLearnMs = 20000, kBlocksLookMs = 15 * 60000, kBlockOwn = 6, kBlocksAll = 200;
 
-// The volume buttons for macOS (2026-12-28, switch vol; SurfaceButtons.h says where they were found and what is decided from their
-// two status bytes). Their channels come from the arbiter's table with the power key's; read every 25 ms with the key, read only.
+// The volume buttons for macOS (2026-12-28, switch vol; SurfaceButtons.h says where the one was found, that the other is not
+// found yet, and what is decided from the status byte). Its channel comes from the arbiter's table with the power key's; read every 25 ms, read only.
 // macOS gets them as an input device of their own with two usages, Volume Increment and Volume Decrement.
-uint32_t gNearChannel, gFarChannel, gButtonTries, gButtonSaid;
+uint32_t gButtonChannel, gButtonTries, gButtonSaid;
 surfaceButtons::State gButtons;
 void *gButtonsClient;
 uint64_t gButtonNext;
@@ -247,7 +247,7 @@ int powerKey()
 // One turn for the volume buttons; `now` in ms.
 void buttons(uint64_t now)
 {
-    if (!gNearChannel && !gFarChannel) return;
+    if (!gButtonChannel) return;
     if (!gButtonsClient) {
         if (gButtonTries >= 6 || now < gButtonNext) return;
         gButtonNext = now + 5000;
@@ -256,14 +256,14 @@ void buttons(uint64_t now)
         IOLog("Surface sleep: volume buttons: the input device for macOS: %s (try %u)\n", gButtonsClient ? "there" : "not made", gButtonTries);
         if (!gButtonsClient) return;
     }
-    const int near = readByte(gNearChannel, 0x10), far = readByte(gFarChannel, 0x10);
-    const uint8_t byte = surfaceButtons::now(gButtons, near, far, surface_volume_swap != 1, now);
+    const int line = readByte(gButtonChannel, 0x10);
+    const uint8_t byte = surfaceButtons::now(gButtons, line, surface_volume_swap != 1, now);
     if (byte == gButtons.sent) return;
     const bool taken = surface_hid_report(gButtonsClient, &byte, 1);
     if (gButtonSaid < 60) {
         ++gButtonSaid;
-        IOLog("Surface sleep: volume buttons: up %u down %u (status by the power key %x, the other %x): macOS %s\n", unsigned(byte & surfaceButtons::kUp),
-              unsigned(byte >> 1 & 1u), near, far, taken ? "took it" : "did not take it");
+        IOLog("Surface sleep: volume buttons: up %u down %u (status %x): macOS %s\n", unsigned(byte & surfaceButtons::kUp),
+              unsigned(byte >> 1 & 1u), line, taken ? "took it" : "did not take it");
     }
     if (taken) gButtons.sent = byte;
 }
@@ -276,9 +276,40 @@ void buttonsRest()
     if (surface_hid_report(gButtonsClient, &none, 1)) gButtons.sent = 0;
 }
 
+// How the lines are set up, once, a line a turn (2026-12-28: the volume button further from the power key moves none of them, builds
+// aa133c7 to bbe8316). A line whose input is not switched on reads the same whether its button is pressed or not, and this shows
+// which are: each line's kind, direction (0x40), pull (0x42) and master switch (0x46), by Linux's pinctrl-spmi-gpio.c; read only.
+// And the power key's own block, which has a second input (Linux's "resin", volume down on two boards of this family): its status and the bytes
+// that switch its inputs' pulls (0x70 in the older kind).
+void tellLines()
+{
+    static uint32_t next, used;
+    static char line[200];
+    if (next > gLineCount || !gLineCount) return;
+    if (next < gLineCount) {
+        const Line &l = gLines[next];
+        const int kind = readByte(l.channel, 0x05);
+        if (kind >= 0) used += static_cast<uint32_t>(snprintf(line + used, sizeof(line) - used, " %u.%u:%x/%x/%x/%x=%x", l.chip, l.line, kind, readByte(l.channel, 0x40) & 0xff,
+                                                               readByte(l.channel, 0x42) & 0xff, readByte(l.channel, 0x46) & 0xff, readByte(l.channel, 0x10) & 0xff));
+    }
+    ++next;
+    if (used && (used > sizeof(line) - 44 || next >= gLineCount)) {
+        IOLog("Surface sleep: lines as set up (chip.line:kind/direction/pull/on=status):%s\n", line);
+        used = 0;
+        line[0] = 0;
+    }
+    if (next == gLineCount) {
+        ++next;
+        IOLog("Surface sleep: the power key's block: kind %x %x, status %x, 40-46: %x %x %x %x %x %x %x, 70: %x\n", readByte(gKeyChannel, 0x04), readByte(gKeyChannel, 0x05),
+              readByte(gKeyChannel, 0x10), readByte(gKeyChannel, 0x40), readByte(gKeyChannel, 0x41), readByte(gKeyChannel, 0x42), readByte(gKeyChannel, 0x43),
+              readByte(gKeyChannel, 0x44), readByte(gKeyChannel, 0x45), readByte(gKeyChannel, 0x46), readByte(gKeyChannel, 0x70));
+    }
+}
+
 void watchLine();
 void watchLines()
 {
+    tellLines();
     for (unsigned n = 0; n < 3; ++n) watchLine();           // three a turn: 96 lines are each read within a second
 }
 
@@ -361,11 +392,10 @@ bool findKey()
     gButtonsOn = surface_switch_get("vol", 0u) != 0u;
     for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
         const uint32_t entry = map.read(4 * n);
-        if (gButtonsOn && entry) {                           // the two blocks of the volume buttons; a block named twice: this side's channel
+        if (gButtonsOn && entry) {                           // the block of the volume button; a block named twice: this side's channel
             const uint32_t chip = (entry >> 8) & 0x1f, block = entry & 0xff;
             const bool ours = !(owner.read(4 * n) & 7);
-            if (chip == surfaceButtons::kNearChip && block == surfaceButtons::kNearBlock && (!gNearChannel || ours)) gNearChannel = 0x20u * n;
-            if (chip == surfaceButtons::kFarChip && block == surfaceButtons::kFarBlock && (!gFarChannel || ours)) gFarChannel = 0x20u * n;
+            if (chip == surfaceButtons::kChip && block == surfaceButtons::kBlock && (!gButtonChannel || ours)) gButtonChannel = 0x20u * n;
         }
         if (wide && gBlocks && entry) {
             const uint8_t chip = static_cast<uint8_t>((entry >> 8) & 0x1f), block = static_cast<uint8_t>(entry & 0xff);
@@ -392,9 +422,9 @@ bool findKey()
     const int now = powerKey();
     IOLog("Surface sleep: power chip arbiter %x, %u channels, the key's is %d, key now %d\n", version, count, found, now);
     if (version >> 28 != 8 || now < 0) gLineCount = gBlockCount = 0;
-    if (version >> 28 != 8 || now < 0) gNearChannel = gFarChannel = 0;
-    if (gButtonsOn) IOLog("Surface sleep: volume buttons: the one by the power key on channel %u (status %x), the other on channel %u (status %x); the one by the power key is volume %s\n",
-                          gNearChannel / 0x20u, readByte(gNearChannel, 0x10), gFarChannel / 0x20u, readByte(gFarChannel, 0x10), surface_volume_swap != 1 ? "up" : "down");
+    if (version >> 28 != 8 || now < 0) gButtonChannel = 0;
+    if (gButtonsOn) IOLog("Surface sleep: volume buttons: the one by the power key on channel %u (status %x) is volume %s; the other one is not found yet\n",
+                          gButtonChannel / 0x20u, readByte(gButtonChannel, 0x10), surface_volume_swap != 1 ? "up" : "down");
     if (gBlockCount) gLineCount = 0;                         // the third look reads the lines' blocks with all the others
     IOLog("Surface sleep: watching %u lines of the power chips for the volume buttons (read only)\n", gLineCount);
     if (now < 0) gKeyChannel = 0;

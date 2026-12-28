@@ -22,6 +22,9 @@
 //   4  count {eight numbers} the client's own count of its work on the running stream, for the log at the stream's end (2026-12-28):
 //                            pictures handed on, not handed on, and microseconds: copies, colour, longest colour, handing on,
 //                            longest handing on, longest between two handed on
+//   5  colour {eight numbers} what the last picture's colour was made from, for the log too
+//   6  light {thousandths of a picture's time, gain in sixteenths} for the sensor from the next picture on (2026-12-28: until then one
+//                            fixed exposure, and every picture dark and grey in a room; build bbe8316, boot 46)
 // Memory type 0: the pictures' memory, read-only.
 #include "SurfaceSwitch.h"
 #include "surface_camera.h"
@@ -44,6 +47,7 @@ void surface_camera_stream_stop(void);
 int surface_camera_stream_wait(uint64_t last, uint32_t ms, uint64_t out[3]);
 void surface_camera_stream_told(const uint64_t said[8]);
 void surface_camera_stream_seen(const uint64_t seen[8]);
+int surface_camera_stream_light(uint32_t permille, uint32_t gain16);
 unsigned surface_camera_known(void);
 void surface_camera_service_probe(void);
 }
@@ -176,6 +180,11 @@ public:
             if (!streaming_) return kIOReturnNotOpen;
             surface_camera_stream_seen(in);
             return kIOReturnSuccess;
+        }
+        if (selector == 6 && a->scalarInputCount == 2 && a->scalarOutputCount == 0) {
+            if (!streaming_) return kIOReturnNotOpen;
+            if (in[0] > 1000 || in[1] > 1000) return kIOReturnBadArgument;
+            return surface_camera_stream_light(static_cast<uint32_t>(in[0]), static_cast<uint32_t>(in[1])) ? kIOReturnBadArgument : kIOReturnSuccess;
         }
         return kIOReturnBadArgument;
     }

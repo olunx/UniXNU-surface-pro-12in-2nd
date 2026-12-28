@@ -12,16 +12,16 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-# Exact, unchanged Static + System + App bundle from the 26C5035r Erase identity.
+# Exact, unchanged Static + System + App bundle from the 26C91 Erase identity.
 TRUST_SHA256 = '6598cbb01d2b66d29b30556fdea481334a02919b507db08c08dcdf0d405b64a1'
 
 
 def verify_trust_bundle(blob, allow_owner_module=False):
-    """Verify either the exact 3-module 26C5035r bundle or 3 unchanged original modules + 1 owner module."""
+    """Verify either the exact 3-module 26C91 bundle or 3 unchanged original modules + 1 owner module."""
     if hashlib.sha256(blob).hexdigest() == TRUST_SHA256:
         return 'original3'
     if not allow_owner_module:
-        raise ValueError('Wrong, reordered or incomplete 26C5035r trust cache bundle')
+        raise ValueError('Wrong, reordered or incomplete 26C91 trust cache bundle')
     count = struct.unpack_from('<I', blob, 0)[0]
     if count != 4:
         raise ValueError(f'Expected 4 TrustCache modules (3 original + 1 owner), got {count}')
@@ -35,7 +35,7 @@ def verify_trust_bundle(blob, allow_owner_module=False):
         cursor += len(mod)
     rebuilt_orig = struct.pack('<4I', 3, *orig_starts) + b''.join(modules[:3])
     if hashlib.sha256(rebuilt_orig).hexdigest() != TRUST_SHA256:
-        raise ValueError('First 3 TrustCache modules differ from the unchanged 26C5035r bundle')
+        raise ValueError('First 3 TrustCache modules differ from the unchanged 26C91 bundle')
     # Validate module 3 (owner module) against DarwinBoot ValidTrustCaches rules.
     owner = modules[3]
     if len(owner) < 24 or struct.unpack_from('<I', owner, 0)[0] != 2:

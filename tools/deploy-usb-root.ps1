@@ -22,7 +22,7 @@ if ($disk.BusType -ne 'USB' -or $disk.IsBoot -or $disk.IsSystem -or $disk.Logica
     throw 'Expected the Yoga USB exFAT data partition and its FAT32 EFI partition on the same external disk.'
 }
 
-$media = "${DataDrive}:\UniXNU\macos-27.3-26C5035r"
+$media = "${DataDrive}:\UniXNU\macos-27.3.1-26C91"
 $layout = Get-Content -Raw -LiteralPath (Join-Path $media 'usb-media-layout.json') | ConvertFrom-Json
 $root = Join-Path $media 'root-windows.img'
 $length = (Get-Item -LiteralPath $root).Length

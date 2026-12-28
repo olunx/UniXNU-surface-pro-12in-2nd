@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The two volume buttons on the tablet's edge, as the device showed them (switch vol; read in SurfaceSleep.cpp, which has the power
-// chips' channels). Found by watching every block of the power chips while the owner pressed them (switch keys):
-//   the button next to the power key: power chip 0, block 0x48 (kind 7, 9), real-time status bit 6 set while pressed
-//     (build 8367275, boot 45: 0 -> 40 for 0.9 s when the owner pressed it once; the same in build aa133c7, boot 44);
-//   the other button: power chip 1, block 0x8d (line 6; kind 10, 13), status bit 0 clear while pressed
-//     (boot 45: 1 -> 0 for 6.2 s while he held it; boots 38 and 43 the same). Linux's reference board has volume up there.
-// The owner (2026-12-28): the first is the one next to the power key, the second the other one. Which of them is "up": he
-// looked at the machine and said so the same day, the one next to the power key is up, the other one is down (Linux's reference board
-// has them the other way round). sudo sysctl kern.surface_volume_swap=1 turns them round while the system runs.
-// What is decided from the two status bytes alone is here, so that the host test has it (tests/surface-buttons.cpp).
+// The volume buttons on the tablet's edge, as the device showed them (switch vol; read in SurfaceSleep.cpp, which has the power chips'
+// channels):
+//   the button next to the power key, volume up: power chip 1, block 0x8d (line 6; kind 10, 13), status bit 0 clear while pressed.
+//     Linux's reference board has volume up on that line too.
+//   the other one, volume down: not found. None of the 96 lines watched moved when the owner held it down (build bbe8316, boot 46).
+// Until bbe8316 this file had it otherwise: line 6 as the button further away, and chip 0, block 0x48, status bit 6 as the one next to
+// the power key. That came from two presses the owner remembered and a pulse that happened to fall there. Boot 46 settled it: every
+// press of the button next to the power key moved line 6, and block 0x48 is no button at all: it goes up for a tenth of a second
+// every 62.5 seconds with nobody near it, so the volume moved by itself. It is not read any more.
+// sudo sysctl kern.surface_volume_swap=1 makes the one button there is volume down, until the other one is found.
+// What is decided from the status byte alone is here, so that the host test has it (tests/surface-buttons.cpp).
 #pragma once
 #include <stdint.h>
 
 namespace surfaceButtons {
-constexpr uint8_t kNearChip = 0, kNearBlock = 0x48, kNearMask = 0x40;   // pressed: the bit is set
-constexpr uint8_t kFarChip = 1, kFarBlock = 0x8d, kFarMask = 0x01;      // pressed: the bit is clear (the line is low)
+constexpr uint8_t kChip = 1, kBlock = 0x8d, kMask = 0x01;                // pressed: the bit is clear (the line is low)
 constexpr uint8_t kUp = 1, kDown = 2;                                    // the report's bits
 constexpr uint32_t kLongestMs = 15000;                                   // held longer than this is not a finger: let go, wait for a release
 
@@ -36,7 +36,7 @@ constexpr uint8_t kDescriptor[] = {
 };
 
 struct Button { uint8_t armed, down, last; uint64_t since; };
-struct State { Button near, far; uint8_t sent; };
+struct State { Button near; uint8_t sent; };
 
 // One look at one button (every 25 ms). It counts as pressed or let go when two looks in a row say so. It is not armed until it
 // has been seen let go once: a status that reads "pressed" from the start (the wrong bit, a line that idles the other way) never
@@ -58,12 +58,11 @@ inline uint8_t look(Button &b, bool pressed, uint64_t nowMs)
     if (b.down && nowMs - b.since > kLongestMs) b.armed = b.down = b.last = 0;
     return b.down;
 }
-// near, far: the two status bytes as read, below zero when the chip gave no answer (then: not pressed). The report byte for now.
-inline uint8_t now(State &s, int near, int far, bool nearIsUp, uint64_t nowMs)
+// line: the status byte as read, below zero when the chip gave no answer (then: not pressed). The report byte for now.
+inline uint8_t now(State &s, int line, bool isUp, uint64_t nowMs)
 {
-    const uint8_t n = look(s.near, near >= 0 && (near & kNearMask), nowMs), f = look(s.far, far >= 0 && !(far & kFarMask), nowMs);
-    return static_cast<uint8_t>((n ? (nearIsUp ? kUp : kDown) : 0) | (f ? (nearIsUp ? kDown : kUp) : 0));
+    return look(s.near, line >= 0 && !(line & kMask), nowMs) ? (isUp ? kUp : kDown) : 0;
 }
-// Before a sleep and after a wake: nothing is held, and each button is to be seen let go again first.
-inline void rest(State &s) { s.near = Button{}; s.far = Button{}; }
+// Before a sleep and after a wake: nothing is held, and the button is to be seen let go again first.
+inline void rest(State &s) { s.near = Button{}; }
 }  // namespace surfaceButtons

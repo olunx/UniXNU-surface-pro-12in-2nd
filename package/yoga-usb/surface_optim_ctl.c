@@ -26,8 +26,10 @@
  *                                                picture to memory, 3 the front sensor, 4 the rear one (each about five seconds, with the
  *                                                indicator light's pin), 5 that pin alone for five seconds.
  *     sudo sysctl kern.surface_camera_way=N      how the cameras are described to macOS (package/camera reads it as it starts): 0 as
- *                                                built into the machine, 1 as any added camera is. By hand only: build aa133c7 ran
- *                                                with 1 and Photo Booth ended by itself all the same.
+ *                                                built into the machine, 1 as any added camera is, 2 not at all (macOS has no camera
+ *                                                then). By hand only: build aa133c7 ran with 1 and Photo Booth ended by itself all the
+ *                                                same; 2 answers whether it does so without a camera. Read as the cameras' program
+ *                                                starts: sudo killall SurfaceCamera after a change.
  *     sudo sysctl kern.surface_camera_pattern=N  which colour the sensor's first pixel sees, for the pictures macOS gets (package/camera
  *                                                reads it as a stream starts): 0 as the port has it (green red / blue green), 1 that
  *                                                same pattern by name, 2 red green / green blue, 3 blue green / green red, 4 green
@@ -149,7 +151,7 @@ SYSCTL_PROC(_kern, OID_AUTO, surface_inner, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_L
 SYSCTL_PROC(_kern, OID_AUTO, surface_logs_copy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_logs, "I", "The internal disk's logs onto the USB system disk (1)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner_percent, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_inner_far, "I", "The copy onto the internal disk, percent");
 SYSCTL_PROC(_kern, OID_AUTO, surface_windows, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_windows, "I", "The next start goes to Windows, once (1)");
-SYSCTL_INT(_kern, OID_AUTO, surface_camera_way, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_way, 0, "Cameras for macOS described as built in (0) or as an added camera (1)");
+SYSCTL_INT(_kern, OID_AUTO, surface_camera_way, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_way, 0, "Cameras for macOS described as built in (0), as added cameras (1), or none (2)");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_pattern, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_pattern, 0, "The cameras' colour pattern for macOS: 0 the port's own, 1 to 4 by hand");
 SYSCTL_INT(_kern, OID_AUTO, surface_volume_swap, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_volume_swap, 0, "The two volume buttons turned round (1) or not (0)");
 SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_cpu_governor, 0, "Processor speed follows the load (1) or stays at its ceiling (0)");
