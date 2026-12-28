@@ -88,6 +88,7 @@ extern "C" {
 // SurfaceUsbInput.cpp: an input device that is not on USB, and one report of it (the volume buttons, SurfaceButtons.h).
 void *surface_hid_publish(const char *name, uint32_t vendor, uint32_t product, uint32_t location, const uint8_t *descriptor, uint32_t length, uint32_t longest,
                           bool (*output)(void *context, void *client, const uint8_t *bytes, uint32_t length), void *context);
+extern int surface_volume_swap;                             // surface_optim_ctl.c: kern.surface_volume_swap
 bool surface_hid_report(void *client, const uint8_t *bytes, uint32_t length);
 uint32_t surface_cover_listen(int begin, uint32_t heard[4]);   // SurfaceInput.cpp: reports of the cover's keys and pad heard on its serial port since `begin`; register access only
 extern int armcpu_sleep_register(const struct armcpu_sleep_board *board);
@@ -219,7 +220,7 @@ uint32_t gNearChannel, gFarChannel, gButtonTries, gButtonSaid;
 surfaceButtons::State gButtons;
 void *gButtonsClient;
 uint64_t gButtonNext;
-bool gButtonsOn, gNearIsUp;
+bool gButtonsOn;
 
 // One byte of a power chip's block through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
 int readByte(uint32_t at, uint32_t address)
@@ -256,7 +257,7 @@ void buttons(uint64_t now)
         if (!gButtonsClient) return;
     }
     const int near = readByte(gNearChannel, 0x10), far = readByte(gFarChannel, 0x10);
-    const uint8_t byte = surfaceButtons::now(gButtons, near, far, gNearIsUp, now);
+    const uint8_t byte = surfaceButtons::now(gButtons, near, far, surface_volume_swap != 1, now);
     if (byte == gButtons.sent) return;
     const bool taken = surface_hid_report(gButtonsClient, &byte, 1);
     if (gButtonSaid < 60) {
@@ -358,8 +359,6 @@ bool findKey()
     const bool wide = surface_switch_get("keys", 0u) != 0u && count && count <= 0x2000;
     if (wide && !gBlocks) gBlocks = static_cast<Block *>(IOMallocData(sizeof(Block) * count));
     gButtonsOn = surface_switch_get("vol", 0u) != 0u;
-    uint32_t swap = 0;
-    gNearIsUp = PE_parse_boot_argn("surface-vol-swap", &swap, sizeof(swap)) && swap == 1;
     for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
         const uint32_t entry = map.read(4 * n);
         if (gButtonsOn && entry) {                           // the two blocks of the volume buttons; a block named twice: this side's channel
@@ -395,7 +394,7 @@ bool findKey()
     if (version >> 28 != 8 || now < 0) gLineCount = gBlockCount = 0;
     if (version >> 28 != 8 || now < 0) gNearChannel = gFarChannel = 0;
     if (gButtonsOn) IOLog("Surface sleep: volume buttons: the one by the power key on channel %u (status %x), the other on channel %u (status %x); the one by the power key is volume %s\n",
-                          gNearChannel / 0x20u, readByte(gNearChannel, 0x10), gFarChannel / 0x20u, readByte(gFarChannel, 0x10), gNearIsUp ? "up" : "down");
+                          gNearChannel / 0x20u, readByte(gNearChannel, 0x10), gFarChannel / 0x20u, readByte(gFarChannel, 0x10), surface_volume_swap != 1 ? "up" : "down");
     if (gBlockCount) gLineCount = 0;                         // the third look reads the lines' blocks with all the others
     IOLog("Surface sleep: watching %u lines of the power chips for the volume buttons (read only)\n", gLineCount);
     if (now < 0) gKeyChannel = 0;

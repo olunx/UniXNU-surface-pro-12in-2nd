@@ -5,8 +5,9 @@
 //     (build 8367275, boot 45: 0 -> 40 for 0.9 s when the owner pressed it once; the same in build aa133c7, boot 44);
 //   the other button: power chip 1, block 0x8d (line 6; kind 10, 13), status bit 0 clear while pressed
 //     (boot 45: 1 -> 0 for 6.2 s while he held it; boots 38 and 43 the same). Linux's reference board has volume up there.
-// The owner (2026-12-28): the first is the one next to the power key, the second the other one; which of them is "up" is taken
-// from that and from Linux's board (the other one is up) and can be turned round (surface-vol-swap=1).
+// The owner (2026-12-28): the first is the one next to the power key, the second the other one. Which of them is "up": he
+// looked at the machine and said so the same day, the one next to the power key is up, the other one is down (Linux's reference board
+// has them the other way round). sudo sysctl kern.surface_volume_swap=1 turns them round while the system runs.
 // What is decided from the two status bytes alone is here, so that the host test has it (tests/surface-buttons.cpp).
 #pragma once
 #include <stdint.h>
