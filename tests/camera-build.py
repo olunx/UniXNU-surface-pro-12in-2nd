@@ -81,8 +81,13 @@ start = sensor[sensor.index('int cam_sensor_start('):]
 assert start.index('cam_ov02c10_2lane))') < start.index('0x3810, 1, 2);') < start.index('0x3812, 1, 2);') < start.index('cam_sensor_light(io, which')
 assert "read as pattern %llu" in body and 'gKernel.show(_seen);' in extension and extension.index('gKernel.show(_seen);') < extension.index('gKernel.stop();\n    gTaken = false;')
 # Every camera has a legacy name; described as built in unless kern.surface_camera_way says the second way, which the kernel has at 0.
-assert 'legacyDeviceID:nil' not in extension and extension.count('legacyID:@"surface-pro-12in-') == 2
-assert 'sysctlbyname("kern.surface_camera_way"' in extension and 'way() == 1 ? kIOAudioDeviceTransportTypeVirtual : kIOAudioDeviceTransportTypeBuiltIn' in extension
+# 2026-12-28, as the OnePlus Pad 2 Pro port's extension tells it, with which Photo Booth runs: the legacy name is the identifier's own
+# text, a camera is not suspended, a stream says its longest frame duration, and only the front camera is built in.
+assert 'legacyDeviceID:nil' not in extension and 'legacyDeviceID:identifier.UUIDString' in extension and 'legacyID' not in extension
+assert 'sysctlbyname("kern.surface_camera_way"' in extension and 'way() == 1 ? kIOAudioDeviceTransportTypeVirtual : _first ? kIOAudioDeviceTransportTypeBuiltIn : kIOAudioDeviceTransportTypeOther' in extension
+assert extension.count('CMIOExtensionPropertyDeviceIsSuspended') == 2 and 'answer.suspended = @NO;' in extension
+assert extension.count('CMIOExtensionPropertyStreamMaxFrameDuration') == 2 and 'answer.maxFrameDuration = ' in extension
+assert 'manufacturer = @"UniXNU Surface Pro 12-inch"' in extension and 'Apple Inc' not in extension
 assert 'int surface_camera_way = 0;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text()
 # The extension keeps no picture: no file, no picture in a log line, and its copy is cleared.
 assert not re.search(r'fopen|NSFileHandle|NSFileManager|writeToFile|writeToURL|NSData|ofstream', extension) and 'memset(raw.data(), 0, raw.size());' in extension
