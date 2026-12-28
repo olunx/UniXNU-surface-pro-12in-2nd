@@ -1,0 +1,62 @@
+# Native Metal for the Adreno X2-45: work in progress
+
+Branch `native-metal` only. Nothing here is built or used by the build yet;
+the default graphics path stays the one on `dev` (AdrenoMetal with Turnip).
+
+The userland lives in the owner's fork of the component, and no longer as
+patches here:
+
+| What | Where |
+| --- | --- |
+| Source | `olunx/NativeMetal`, branch `surface-x2-45` |
+| Revision | `69c5f7d413fb069bece12c46f6a330aabce69019` |
+| Base | `deanu/NativeMetal-A830` `9cf9cce` (the Gen8 work of `UniXNU/NativeMetal` pull request 97) |
+| Kernel side | the framework's `Adreno740` service with this repository's Gen8 backend (`patches/adreno740`); the userland is built **without** its `a830-direct` switch, so it speaks the same tunnel (open type 0x4147) AdrenoMetal uses today |
+
+## Done (host only, nothing has run on the device)
+
+| Part | State | Check |
+| --- | --- | --- |
+| Chip constants, profile, lookup | done | `cargo test -p backend-xnu-adreno` |
+| The backend accepts the chip; simulated kernel `x2-45` | done | `cargo test -p native-metal-v2-ffi` (44 pass) |
+| Chip tests in the emitter: generation where it is hardware, exact id where it is one port's policy | done | `tools/test-a830` (74 checks), `a8xx_pipe_limits_test` emits system-memory and tile passes for the X2-45 |
+| Tile geometry of two slices (64 x 32 alignment, 0xa80000 less four cache units) | done, not confirmed on hardware | `a8xx_x2_45_tiles_test`, `cargo test -p metal-plan` |
+| Rendering mode | system memory for every process until the tile geometry is confirmed (`NATIVE_METAL_X2_45_GMEM=1` gives the planner's choice back) | read only; the plugin is not compiled on the host |
+| LRZ | off; the two-slice layout is written by rule from Mesa's block table and waits behind `NM_X2_45_LRZ=1` | emitter tests |
+| Shader compiler | takes the chip, compiled with the A840's Mesa entry of the same generation | not built on the host (needs the pinned Mesa tree) |
+| UBWC for owned targets | off (linear and TILED_6_3), as the A830 before its opt-in | `x2_45_batch_flags_have_no_ubwc` |
+
+## In the build (written, not run)
+
+| Part | Where | State |
+| --- | --- | --- |
+| Plugin build | `tools/build-native-metal.py`, called by `tools/build-local.sh` before the GPU addon | written; has not run on the owner's Mac. Runs the fork's `tools/build-bundle` with `NM_FFI_FEATURES=""`, keeps the result per revision in `cache/native-metal/` |
+| In the payload | `GPUBundles/NMAdrenoMetal.bundle`, beside the everyday `NativeAdrenoMetal.bundle`; its code hashes go into the same trust-cache module | follows from the addon script's `--extra` |
+| Choice at a start | `metal:1` in `surface-on`: the kernel publishes `NMAdrenoMetal` / `NMAdrenoMetalDevice` (`YogaAdrenoRuntime.cpp`) | compile-checked at the changed lines |
+| Menu | entry `metal`, key 5 (Windows is key 6 on this branch) | `tests/boot-args.py`, `tests/native-metal.py` |
+| Scanout rule | accepts 2196 x 1464 (the rule is not on the plugin's live path) | `cargo test -p metal-plan` |
+| Display driver at the framework's revision (GopFramebuffer `c24022f`, reference `70a7880`) | `scripts/build-yoga-display.py` serves both revisions; `SURFACE_GOP=old` builds `2bb3503` as every device run so far | `tests/display-fit.py` on both; the changed source of both passes a syntax check against the kernel headers |
+
+`SURFACE_NATIVE_METAL=0 tools/build-local.sh ...` leaves the plugin out of a build.
+
+## Not done
+
+- The first build on the owner's Mac (branch `native-metal`): the plugin's
+  Objective-C++ and the shader compiler have never been compiled with these
+  changes; the display driver's new revision has passed a syntax check with
+  another compiler and no link.
+- Everything on the device. To look at first there: the first accepted swap and
+  a scaled size with the new display driver, sleep and wake (the driver now gives
+  the console up and keeps a panel-off state); then, with menu entry 5, whether
+  the kernel's Gen8 backend serves every tunnel method the plugin calls, the
+  vendor name Apple's OpenGL-on-Metal wants (round 40's Safari finding was fixed
+  in the other plugin only), the tile geometry, LRZ.
+
+## If the first build stops
+
+| Where | What to do |
+| --- | --- |
+| `display-fit.py` reports a change that does not fit | the framework moved the display driver again; `SURFACE_GOP=old` builds as before |
+| the display step, compiler error | send the log; `SURFACE_GOP=old` builds as before |
+| the kernel link names an undefined function of the display driver | the driver's optional hooks need placeholders in this build; send the log |
+| `build-native-metal.py` | send `cache/native-metal/build-bundle.log`; `SURFACE_NATIVE_METAL=0` builds without the plugin (entry 5 then has no desktop) |

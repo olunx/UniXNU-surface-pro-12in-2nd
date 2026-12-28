@@ -192,7 +192,8 @@ A number key starts its entry at once; without a key the first entry starts.
 | :-: | --- |
 | none | Everything under test, in one start: AirDrop, the cameras, a USB 3 device plugged in while running, and the record of a sleep. Otherwise as the everyday entry (**uses the SIM's data plan**) |
 | 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**) |
-| 3 | Windows, for this one start |
+| 3 | Under test (branch `native-metal` only): native Metal, NativeMetal built for the X2‑45 in place of Turnip, on the everyday start |
+| 4 | Windows, for this one start |
 
 The menu holds only the entries in use. Every other switch is still in the code and can be tried without a new build: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds an argument to every entry.
 

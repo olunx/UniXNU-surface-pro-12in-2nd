@@ -192,7 +192,8 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .   # 记录是
 | :-: | --- |
 | 不按 | 测试中的全部，放在一次开机里：AirDrop、摄像头、USB 3 热插拔、睡眠记录。其余和日常相同（**会用 SIM 卡的流量**） |
 | 2 | 日常，也是退路：所有在机器上跑通过的功能（**会用 SIM 卡的流量**） |
-| 3 | Windows，仅这一次 |
+| 3 | 测试中（只在 `native-metal` 分支）：原生 Metal，用为 X2‑45 构建的 NativeMetal 代替 Turnip，其余同日常那一项 |
+| 4 | Windows，仅这一次 |
 
 菜单里只留在用的几项。其余开关都还在代码里，不用重新构建就能试：`make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` 会给每个启动项加上参数。
 

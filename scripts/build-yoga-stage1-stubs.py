@@ -20,7 +20,8 @@ extern "C" {
  * All of them belong to the driver's own way of powering idle cores down (armcpu-psci-idle, off unless asked for), which also needs a
  * kernel patch this port does not carry: the two hooks are the kernel's side of it, so with the slots here nothing ever calls them.
  * The rest is what that path asks before it powers a core down. native_legacy_panel_off is the display driver's from GopFramebuffer
- * a9a9503 on; this port still builds 2bb3503 (tools/build-local.sh), and the slot goes when the display driver is brought up to date. */
+ * a9a9503 on; with the older revision this port also builds (2bb3503) the slot here is its only definition, with the framework's
+ * present one main() leaves the slot out (PANEL_OFF_SLOT below): two definitions do not link. */
 int (*arm64_platform_idle_enter_hook)(void *cpu_id, int no_local_timer, int (*migrate_local_timers)(void)) = nullptr;
 void (*arm64_platform_idle_resume_hook)(void *cpu_id) = nullptr;
 volatile uint32_t native_legacy_panel_off = 0;
@@ -39,6 +40,9 @@ void native_exit_trace(int pid, const char *name, int status) {
 """
 
 
+PANEL_OFF_SLOT = 'volatile uint32_t native_legacy_panel_off = 0;\n'
+
+
 def main():
     if not RECIPE.is_file():
         raise SystemExit(f'Missing XNU compile recipe: {RECIPE}')
@@ -46,7 +50,14 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     source = OUT / 'stage1_stubs.cpp'
     destination = OUT / 'stage1_stubs.o'
-    source.write_text(STUB_SOURCE)
+    stubs = STUB_SOURCE
+    display = ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp'
+    if display.is_file() and 'volatile uint32_t native_legacy_panel_off=0;' in display.read_text():
+        if stubs.count(PANEL_OFF_SLOT) != 1:
+            raise SystemExit('The placeholder for native_legacy_panel_off is not where it was')
+        stubs = stubs.replace(PANEL_OFF_SLOT, '/* native_legacy_panel_off: defined by this build\'s display driver */\n')
+        print('Stage 1 stubs: native_legacy_panel_off is the display driver\'s own in this build, no placeholder', flush=True)
+    source.write_text(stubs)
 
     arguments = record['arguments']
     command = []

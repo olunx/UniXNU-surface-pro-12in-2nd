@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Branch native-metal: do the pieces that choose the native Metal plugin name the same things?
+
+The kernel publishes a bundle name and a class name for metal:1; the build script checks the bundle against the same two
+and builds one pinned revision without a830-direct; the menu has one entry that sets metal:1; the note in
+patches/native-metal names the revision the script builds. Host only; nothing is built here.
+
+    python3 tests/native-metal.py
+"""
+import importlib.util
+from pathlib import Path
+import re
+import tomllib
+
+root = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('build_native_metal', root / 'tools/build-native-metal.py')
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+
+kernel = (root / 'package/yoga-usb/YogaAdrenoRuntime.cpp').read_text()
+name = re.search(r'setProperty\("MetalPluginName", nativeMetal \? "(\w+)" : "(\w+)"\)', kernel)
+cls = re.search(r'setProperty\("MetalPluginClassName", nativeMetal \? "(\w+)" : "(\w+)"\)', kernel)
+assert name and cls, 'the kernel no longer chooses the plugin by the switch'
+assert (name[1], cls[1]) == (tool.PLUGIN_NAME, tool.PLUGIN_CLASS), (name[1], cls[1])
+assert (name[2], cls[2]) == ('NativeAdrenoMetal', 'NativeAdrenoMetalDevice'), 'the everyday plugin\'s names changed'
+assert 'surfaceSwitch("metal") == 1u' in kernel, 'only the value 1 chooses the native plugin'
+assert tool.BUNDLE == tool.PLUGIN_NAME + '.bundle'
+
+assert re.fullmatch(r'[0-9a-f]{40}', tool.PIN['commit']) and tool.PIN['repository'].endswith('olunx/NativeMetal.git')
+source = (root / 'tools/build-native-metal.py').read_text()
+assert "NM_FFI_FEATURES=''" in source and "record.get('ffi_features') != 'none'" in source, 'the build must leave a830-direct out and check it'
+note = (root / 'patches/native-metal/README.md').read_text()
+assert tool.PIN['commit'] in note, 'patches/native-metal/README.md names another revision than the build script'
+
+menu = tomllib.loads((root / 'boot-menu.toml').read_text())['variant']
+with_metal = [v['id'] for v in menu if any('metal:1' in a or 'surface-metal=1' in a for a in v.get('add', []))]
+assert with_metal == ['metal'], with_metal
+board = (root / 'board.toml').read_text()
+assert 'metal:1' not in board and 'surface-metal' not in board, 'the everyday start must not name the native plugin'
+local = (root / 'tools/build-local.sh').read_text()
+assert 'build-native-metal.py' in local and 'NATIVE_METAL_EXTRA' in local
+print(f'PASS: native Metal is one menu entry, bundle {tool.BUNDLE}, class {tool.PLUGIN_CLASS}, revision {tool.PIN["commit"][:7]} without a830-direct')

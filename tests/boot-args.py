@@ -54,7 +54,9 @@ with tempfile.TemporaryDirectory() as temp:
     menu = tomllib.loads((root / 'boot-menu.toml').read_text())
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     # 2026-12-27, the owner: no key is everything under test, key 2 the everyday start and the way back, key 3 Windows; nothing else.
-    assert [v['id'] for v in menu['variant']] == ['day'] and menu['windows'].startswith('3  ') and set(menu['variant'][0]['remove']) == {'surface-on', 'awdl'}
+    # Branch native-metal: one entry more, native Metal on the everyday start (likely to end without a desktop, so its own entry).
+    assert [v['id'] for v in menu['variant']] == ['day', 'metal'] and menu['windows'].startswith('4  ') and set(menu['variant'][0]['remove']) == {'surface-on', 'awdl'}
+    assert entry['metal'] == entry['day'] + ',metal:1' and ask(entry['metal'], 'metal', 'gc', 'camera') == ['1', '0', '0']
     day = entry['day']
     assert day == 'surface-on=wifi:4,5g:3,audio:9,5gx,id,vol,perf:6' and ask(day, *names) == ['6', '4', '0', '0', '0', '3'] and ask(day, 'audio', 'wifi-ref', 'dp') == ['9', '0', '0']
     # The everyday start has nothing that has not run on the device: none of the switches under test, and no AirDrop.

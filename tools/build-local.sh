@@ -36,8 +36,11 @@ WORKFLOW="$DEVICE/.github/workflows/stage1-kernel.yml"
 # The workflow's list, plus what GitHub's image already carries (cmake, and unifdef when Xcode does not provide it) and Python.
 BREW_PACKAGES=(llvm lld mtools dtc openssl@3 glslang shaderc spirv-tools bison pkgconf ninja cmake rustup python@3.13 blacktop/tap/ipsw)
 RUST_VERSION=1.98.0
-# drivers/GopFramebuffer, where "Build the kernel" says why (the framework itself pins c24022f).
+# drivers/GopFramebuffer: SURFACE_GOP=old keeps it at this revision, the one every device run so far used ("Build the kernel" says
+# more); the default on branch native-metal is the framework's own (c24022f), which scripts/build-yoga-display.py also fits.
 GOP_REVISION=2bb3503f0d6206a14011abe5104448e82700f19d
+SURFACE_GOP="${SURFACE_GOP:-new}"
+case "$SURFACE_GOP" in old|new) ;; *) echo "SURFACE_GOP is old or new, not '$SURFACE_GOP'" >&2; exit 1 ;; esac
 BUNDLE_NAME=surface-pro-12in-2nd-usb-root-esp.zip
 OUT_DIR="${SURFACE_OUT:-$WORK/bundles}"
 
@@ -315,7 +318,14 @@ python3 UniXNU-surface-pro-12in-2nd/tools/fetch-wireless-fw.py "$RUNNER_TEMP/wir
 say "Bundle the original trust caches, verify the APFS windows and generate Data"
 UNIXNU_OUT_DIR="$(cd UniXNU && ./unixnu status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')"
 export UNIXNU_OUT_DIR
-export YOGA_DISPLAY_REFERENCE="$WORK/display-reference"
+# The display driver's build recipe and the class description it reads belong to one revision of the driver: the older driver has the
+# reference the workflow pins (UniXNU-sheng 632d260), the framework's present one has the reference of the framework's own pin
+# (70a7880), which is already here as wifi-reference. The other files this port takes from the reference are the same in both.
+if [ "$SURFACE_GOP" = new ]; then
+    export YOGA_DISPLAY_REFERENCE="$WORK/wifi-reference"
+else
+    export YOGA_DISPLAY_REFERENCE="$WORK/display-reference"
+fi
 export YOGA_STORAGE_REFERENCE="$WORK/storage-reference"
 export YOGA_ROOT_POLICIES="$RUNNER_TEMP/yoga-root-policies"
 (cd UniXNU && python3 ../UniXNU-surface-pro-12in-2nd/tools/prepare-usb-root-ci.py "$UNIXNU_OUT_DIR/tree" "$RUNNER_TEMP")
@@ -345,6 +355,17 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-absent-service.py "$UNIXNU_OUT_D
 say "Build the sound device's plug-in for macOS (the reference project's, unchanged)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-sound-device.py "$SURFACE_WIFI_REFERENCE" "$RUNNER_TEMP/sound-device"
 
+# Branch native-metal: the other Metal plugin, in the same addon beside the everyday one. No start uses it unless its menu
+# entry is chosen (metal:1). Kept between builds per revision; SURFACE_NATIVE_METAL=0 leaves it out (the menu entry then finds
+# no bundle and that start has no desktop: take another entry).
+NATIVE_METAL_EXTRA=()
+if [ "${SURFACE_NATIVE_METAL:-1}" != 0 ]; then
+    say "Build the native Metal plugin for the X2-45 (NativeMetal from the fork; several minutes the first time, kept afterwards)"
+    python3 UniXNU-surface-pro-12in-2nd/tools/build-native-metal.py \
+        --tree "$UNIXNU_OUT_DIR/tree" --cache "$WORK/cache/native-metal" "$RUNNER_TEMP/native-metal"
+    NATIVE_METAL_EXTRA=(--extra "$RUNNER_TEMP/native-metal")
+fi
+
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --tree "$UNIXNU_OUT_DIR/tree" \
@@ -358,6 +379,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --extra "$RUNNER_TEMP/wifi-log" \
     --extra "$RUNNER_TEMP/absent-service" \
     --extra "$RUNNER_TEMP/sound-device" \
+    ${NATIVE_METAL_EXTRA[@]+"${NATIVE_METAL_EXTRA[@]}"} \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"
@@ -373,6 +395,15 @@ done
 # on and turns the display hardware's own scan-out on by default, which this board does not use. Everything else is the framework's.
 gop="$UNIXNU_OUT_DIR/tree/drivers/GopFramebuffer"
 as_pinned "$gop"
+if [ "$SURFACE_GOP" = new ]; then
+    # Branch native-metal (2026-12-27): the framework's own revision. The setting that held the component back in earlier builds is
+    # taken away, and the component is put at the revision the framework records for it, which the setting kept it from.
+    git -C UniXNU config --unset submodule.drivers/GopFramebuffer.update 2>/dev/null || true
+    gop_framework="$(git -C UniXNU ls-tree HEAD drivers/GopFramebuffer | awk '{print $3}')"
+    git -C "$gop" cat-file -e "$gop_framework^{commit}" 2>/dev/null || git -C "$gop" fetch --quiet origin "$gop_framework"
+    git -C "$gop" checkout --quiet --detach "$gop_framework"
+    say "Display driver: the framework's revision $gop_framework (SURFACE_GOP=old builds $GOP_REVISION, as every device run so far)"
+else
 git -C "$gop" cat-file -e "$GOP_REVISION^{commit}" 2>/dev/null || git -C "$gop" fetch --quiet origin "$GOP_REVISION"
 git -C "$gop" checkout --quiet --detach "$GOP_REVISION"
 # Every build step of the framework brings each component without local changes back to the framework's own revision (its
@@ -380,6 +411,9 @@ git -C "$gop" checkout --quiet --detach "$GOP_REVISION"
 # framework (2026-12-25; the display step then met revision c24022f). Git's own setting for a submodule that is not to be moved keeps
 # it; it is set here, after the component exists, because the same setting would also keep a new checkout from fetching it.
 git -C UniXNU config submodule.drivers/GopFramebuffer.update none
+fi
+# The display step comes late in the kernel build: see now, in a second, that every change this port makes to the driver fits it.
+python3 UniXNU-surface-pro-12in-2nd/tests/display-fit.py "$gop"
 # The kernel's link cannot leave a weak import undefined, and it is the build's last step: see now that the CPU driver's all have a definition.
 python3 UniXNU-surface-pro-12in-2nd/tests/weak-imports.py UniXNU "$armcpu"
 (cd UniXNU && ./unixnu build kernel --skip-prelink)
