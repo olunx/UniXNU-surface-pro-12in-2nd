@@ -254,7 +254,27 @@ static int start_storage(struct usb_hid *h, struct usb_hid_node *node, const uin
     return s->client ? 0 : 1;
 }
 
-/* The device answers at its default address: find out what it is. 0 = in use, 1 = of no interest, negative = failed. */
+/* A device of USB 2.01 or later describes what else it can do (USB 3.2, 9.6.2: the BOS descriptor); a SuperSpeed or SuperSpeedPlus
+ * capability in it means its other pins would carry more than these do. */
+static int superspeed_capable(struct usb_hid *h, struct usb_hid_node *node)
+{
+    if (control_in(h, node, 0x80, 6, 0x0f00, 0, 5) < 5) return 0;
+    uint32_t total = le16(h->scratch + 2);
+    if (total < 8) return 0;
+    if (total > USB_HID_DESCRIPTOR) total = USB_HID_DESCRIPTOR;
+    const int got = control_in(h, node, 0x80, 6, 0x0f00, 0, total);
+    const volatile uint8_t *b = h->scratch;
+    for (uint32_t at = 5; got > 0 && at + 3 <= (uint32_t)got;) {
+        const uint32_t size = b[at];
+        if (size < 3 || size > (uint32_t)got - at) break;
+        if (b[at + 1] == 0x10 && (b[at + 2] == 3 || b[at + 2] == 10)) return 1;
+        at += size;
+    }
+    return 0;
+}
+
+/* The device answers at its default address: find out what it is. 0 = in use, 1 = of no interest, 2 = a SuperSpeed device on the
+ * USB 2 pins that is to be given the fast lanes, negative = failed. */
 static int identify(struct usb_hid *h, struct usb_hid_node *node)
 {
     struct xhci *x = &h->controller;
@@ -270,6 +290,10 @@ static int identify(struct usb_hid *h, struct usb_hid_node *node)
     node->vendor = le16(device + 8);
     node->product = le16(device + 10);
     usb_hid_log("device: vendor, product, class, speed", node->vendor, node->product, device[4], node->device.speed);
+    /* Straight at the root port, on the USB 2 pins, not a hub (a hub's mice and keyboards are on its USB 2 side, and its SuperSpeed
+     * half would be a second hub this code does not run), not asked before: does it say it can do SuperSpeed? */
+    if (h->fast_wanted && !h->fast_tried && !h->lanes && node->parent == USB_HID_NODES && node->device.speed == SPEED_HIGH && device[4] != 9 &&
+        le16(device + 2) >= 0x0201 && superspeed_capable(h, node)) return 2;
 
     got = control_in(h, node, 0x80, 6, 0x0200, 0, 9);
     if (got < 9) return -13;
@@ -309,9 +333,20 @@ static void add_root(struct usb_hid *h, uint32_t port)
     h->root_tries++;
     /* Plugged in a moment ago: the contacts settle and the device starts up before it is reset (USB 2.0, 7.1.7.3: 100 ms; more each time).
      * A stick failed at its address on the owner's machine without this (boot of 2026-12-24, build bd6694d). */
-    xhci_delay_us(150000 * h->root_tries);
-    if (xhci_reset_usb2_port(&h->controller, port) && !(result = xhci_address_device(&h->controller, &node->device, port)))
+    const uint32_t fast = ((xhci_portsc(&h->controller, port) >> 10) & 15) >= 4;     /* a SuperSpeed port is enabled by its link: no reset */
+    if (!fast) xhci_delay_us(150000 * h->root_tries);
+    if ((fast || xhci_reset_usb2_port(&h->controller, port)) && !(result = xhci_address_device(&h->controller, &node->device, port)))
         result = identify(h, node);
+    if (result == 2) {
+        usb_hid_log("device can do SuperSpeed and is on the USB 2 pins: the fast lanes are tried (vendor, product)", node->vendor, node->product, 0, 0);
+        xhci_drop(&h->controller, &node->device);
+        node->used = 0;
+        h->root_port = 0;
+        h->fast_tried = 1;
+        h->fast_step = 1;
+        h->running = 0;                                          /* the lanes are set up with the controller halted */
+        return;
+    }
     finish_node(h, node, result, NULL);
     if (result) {
         h->root_port = 0;
@@ -391,6 +426,18 @@ static void scan(struct usb_hid *h)
         usb_hid_log("root port empty", h->root_port, 0, 0, 0);
         h->root_tries = 0;
         h->broken = 0;
+        if (h->lanes) {
+            /* The lanes go down with the device, so that the next one starts on the USB 2 pins as every device does. A link that
+             * is lost within ten seconds, three times running, is not a person taking the device out: no more of it until the
+             * next start of the machine. */
+            h->fast_lost = xhci_now_us() - h->fast_since < 10000000 ? h->fast_lost + 1 : 0;
+            if (h->fast_lost >= 3) {
+                h->fast_wanted = 0;
+                usb_hid_log("the fast link was lost soon after it came, three times: no more of it until the next start", 0, 0, 0, 0);
+            }
+            h->fast_step = 3;
+            h->fast_tried = 0;
+        }
         stop_all(h);
         h->running = 0;                                          /* a fresh arena for the next device */
         return;
@@ -398,12 +445,28 @@ static void scan(struct usb_hid *h)
     if (!h->root_port) {
         for (uint32_t port = 1; port <= x->max_ports; port++) {
             const uint32_t status = xhci_portsc(x, port);
-            /* Speeds from 4 on are SuperSpeed ports; mice and keyboards are on the USB 2 side of any hub. */
-            if (!(status & 1u) || ((status >> 10) & 15) >= 4 || port == h->rejected_port) continue;
+            /* Speeds from 4 on are SuperSpeed ports; mice and keyboards are on the USB 2 side of any hub. A SuperSpeed port counts
+             * only with the lanes this code started, and once its link is up (enabled). */
+            if (!(status & 1u) || port == h->rejected_port) continue;
+            if (((status >> 10) & 15) >= 4 && (!h->lanes || !(status & 2u))) continue;
+            h->empty_since = 0;
             add_root(h, port);
             return;
         }
         if (!h->rejected_port) h->root_tries = 0;                /* nothing is plugged in */
+        /* What was plugged in is asked for the fast lanes once. Empty for two seconds means something new comes next (a device
+         * that only moved between the two kinds of pins is back sooner); lanes that are up with nothing on them (the device was
+         * taken out before it was found there) go down then, or the next device would never be asked. */
+        const uint64_t now = xhci_now_us();
+        if (!h->empty_since) h->empty_since = now;
+        else if (now - h->empty_since > 2000000) {
+            h->fast_tried = 0;
+            if (h->lanes) {
+                usb_hid_log("fast lanes up and nothing on them: taken down", 0, 0, 0, 0);
+                h->fast_step = 3;
+                h->running = 0;
+            }
+        }
         return;
     }
     for (uint32_t n = 0; n < USB_HID_NODES; n++) {
@@ -453,6 +516,15 @@ uint32_t usb_hid_service(struct usb_hid *h)
         h->starts++;
         h->root_port = 0;
         h->rejected_port = 0;
+        uint32_t ready = 0;
+        if (h->fast_step) {
+            xhci_stop(x);
+            if (h->fast_step == 3) {
+                usb_hid_lanes(0, 0);
+                h->lanes = 0;
+                h->fast_step = 0;
+            } else ready = !usb_hid_lanes(1, h->fast_step - 1);
+        }
         if (xhci_init(x, h->base, h->dma, h->bus, h->bytes)) return 0;
         h->step = 2;
         h->scratch = xhci_alloc(x, 2 * USB_HID_DESCRIPTOR, 4096);
@@ -460,6 +532,25 @@ uint32_t usb_hid_service(struct usb_hid *h)
         if (!h->scratch || !h->bulk) return 0;
         h->running = 1;
         h->scanned = 0;
+        if (h->fast_step) {
+            /* Three seconds for the link; the wait resets a device that is still on the USB 2 pins after one, which makes it look
+             * for the fast lanes again (USB 3.2, 10.16.1). */
+            const uint32_t port = ready ? xhci_wait_superspeed(x, 3000) : 0;
+            usb_hid_log("fast lanes: the other way round, lanes ready, port of the link, the last port's status", h->fast_step - 1, ready, port,
+                        xhci_portsc(x, x->max_ports));
+            if (port) {
+                h->lanes = 1;
+                h->fast_step = 0;
+                h->fast_links++;
+                h->fast_since = xhci_now_us();
+            } else {
+                /* The other way round next; after both, the lanes go down and the device stays where it was. */
+                if (h->fast_step == 2) h->fast_misses++;
+                h->fast_step = h->fast_step == 1 ? 2 : 3;
+                h->running = 0;
+                return IDLE_US;
+            }
+        }
     }
     /* The arena is not reclaimed device by device. Before it runs out, start over. */
     if (x->dma_size - x->dma_used < 64 * 1024) {

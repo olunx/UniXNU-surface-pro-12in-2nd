@@ -168,7 +168,8 @@ kernel_args = [
   # because the entry takes this list out and puts in its own.
   #   perf:5  the speed controller looked for at this chip's own places (Linux kalambo.dtsi; SurfacePerf.cpp): reads first, a message
   #           only to a section that is a free message channel
-  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,nap,keys,perf:5",
+  #   ss      a SuperSpeed disk or stick plugged into the port without the system disk gets that port's fast lanes (usb_hid.c)
+  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,nap,keys,perf:5,ss",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

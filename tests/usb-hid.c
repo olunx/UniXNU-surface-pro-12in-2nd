@@ -28,14 +28,22 @@ static const uint8_t kbd_cfg[] = {9,2,59,0,2,1,0,0xa0,50, 9,4,0,0,1,3,1,1,0, 9,0
     9,4,1,0,1,3,0,0,0, 9,0x21,0x11,1,0,1,0x22,sizeof media_hid,0, 7,5,0x82,3,16,0,4};
 static const uint8_t hub_cfg[] = {9,2,25,0,1,1,0,0xe0,0, 9,4,0,0,1,9,0,0,0, 7,5,0x81,3,1,0,12};
 static const uint8_t disk_cfg[] = {9,2,32,0,1,1,0,0x80,50, 9,4,0,0,2,8,6,0x50,0, 7,5,0x81,2,0,2,0, 7,5,2,2,0,2,0};
-enum { DOCK, INNER, MOUSE, KBD, DISK, DEVS };
+/* The same kind of disk as a SuperSpeed device describes itself there: packets of 1024 bytes, sixteen in a burst. */
+static const uint8_t fast_cfg[] = {9,2,44,0,1,1,0,0x80,50, 9,4,0,0,2,8,6,0x50,0, 7,5,0x81,2,0,4,0, 6,0x30,15,0,0,0, 7,5,2,2,0,4,0, 6,0x30,15,0,0,0};
+enum { DOCK, INNER, MOUSE, KBD, DISK, FAST, DEVS };
+/* The fast lanes of the port (usb_hid_lanes) and what is plugged into it: FAST is a SuperSpeed disk straight at the root port, in
+ * place of the dock. It is on the USB 2 pins until the lanes are up the way round its plug is, its cable has the fast wires, and a
+ * USB 2 reset has made it look again; then it is on the SuperSpeed root port, port 2. */
+static int lanes_on, lanes_way, lanes_fail, lanes_ups, lanes_downs, cable_way, cable_fast = 1, fast_capable = 1, fast_on_ss, bos_asked;
 static struct dev d[DEVS] = {
     [DOCK] = {.name="dock", .speed=3, .cls=9, .ports=4, .parent=-1, .port=1, .present=1, .config=hub_cfg, .config_len=25},
     [INNER] = {.name="inner", .speed=3, .cls=9, .ports=4, .parent=DOCK, .port=3, .present=1, .config=hub_cfg, .config_len=25},
     [MOUSE] = {.name="mouse", .speed=2, .parent=INNER, .port=2, .present=1, .config=mouse_cfg, .config_len=34, .hid={mouse_hid}, .hid_len={sizeof mouse_hid}, .stall_idle=1},
     [KBD] = {.name="kbd", .speed=1, .parent=DOCK, .port=1, .present=1, .config=kbd_cfg, .config_len=59, .hid={kbd_hid, media_hid}, .hid_len={sizeof kbd_hid, sizeof media_hid}},
     [DISK] = {.name="disk", .speed=3, .parent=DOCK, .port=4, .present=1, .config=disk_cfg, .config_len=32},
+    [FAST] = {.name="fast", .speed=3, .parent=-1, .port=1, .present=0, .config=disk_cfg, .config_len=32},
 };
+static int root(void) { for (int i = 0; i < DEVS; i++) if (d[i].parent < 0 && d[i].present) return i; return -1; }
 static uint64_t dequeue[64][32]; static int cycle[64][32], halted[64][32]; static uint64_t cmdptr; static int cmdcycle;
 static uint32_t evi, evc; static int root_changed, bad_address;
 static int slot_used[64];
@@ -71,10 +79,10 @@ static void commands(void)
         else if (type == 11) {
             uint8_t *in = mem(par); uint32_t *sc = (uint32_t *)(in + CTX), *ep = (uint32_t *)(in + 2 * CTX);
             /* Find the device the route names. */
-            int at = -1; for (int i = 0; i < DEVS; i++) if (d[i].parent < 0) at = i;
+            int at = root(); assert(at >= 0); const int top = at;
             for (uint32_t route = sc[0] & 0xfffff; route; route >>= 4) { int f = -1; for (int i = 0; i < DEVS; i++) if (d[i].parent == at && d[i].port == (int)(route & 15)) f = i; at = f; assert(at >= 0); }
-            assert(visible(at) && d[at].enabled && ((sc[0] >> 20) & 15) == (uint32_t)d[at].speed && ((sc[1] >> 16) & 255) == 1);
-            if (d[at].speed != 3) {     /* translated by the nearest high-speed hub */
+            assert(visible(at) && d[at].enabled && ((sc[0] >> 20) & 15) == (uint32_t)d[at].speed && ((sc[1] >> 16) & 255) == (top == FAST && fast_on_ss ? 2u : 1u));
+            if (d[at].speed < 3) {     /* translated by the nearest high-speed hub */
                 int hub = d[at].parent, port = d[at].port; while (d[hub].speed != 3) { port = d[hub].port; hub = d[hub].parent; }
                 assert((int)(sc[2] & 255) == d[hub].slot && (int)((sc[2] >> 8) & 255) == port);
             } else assert(!(sc[2] & 0xffff));
@@ -89,7 +97,8 @@ static void commands(void)
                 memcpy(out + e * CTX, in + (e + 1) * CTX, 32);
                 uint32_t *ep = (uint32_t *)(in + (e + 1) * CTX);
                 if (type == 12) { dequeue[slot][e] = r64(ep + 2) & ~15ull; cycle[slot][e] = ep[2] & 1; halted[slot][e] = 0;
-                    if (by_slot(slot) == DISK) assert(((ep[1] >> 3) & 7) == (e & 1 ? 6u : 2u) && ep[1] >> 16 == 512); else assert(((ep[1] >> 3) & 7) == 7 && (ep[0] >> 16 & 255) >= 3 && ep[4] >> 16 == ep[1] >> 16); assert((((uint32_t *)out)[0] >> 27) >= (uint32_t)e); }
+                    if (by_slot(slot) == DISK) assert(((ep[1] >> 3) & 7) == (e & 1 ? 6u : 2u) && ep[1] >> 16 == 512);
+                    else if (by_slot(slot) == FAST) assert(((ep[1] >> 3) & 7) == (e & 1 ? 6u : 2u) && ep[1] >> 16 == (fast_on_ss ? 1024u : 512u) && (ep[1] >> 8 & 255) == (fast_on_ss ? 15u : 0u)); else assert(((ep[1] >> 3) & 7) == 7 && (ep[0] >> 16 & 255) >= 3 && ep[4] >> 16 == ep[1] >> 16); assert((((uint32_t *)out)[0] >> 27) >= (uint32_t)e); }
                 else assert(ep[1] >> 16 == 64);
             }
         } else if (type == 14) { int e = t[3] >> 16 & 31; if (!halted[slot][e]) code = 19; halted[slot][e] = 2; }
@@ -102,8 +111,13 @@ static int setup(int i, const uint8_t *s, uint8_t *data)   /* bytes answered, or
 {
     const int type = s[0], req = s[1], val = s[2] | s[3] << 8, idx = s[4] | s[5] << 8, len = s[6] | s[7] << 8;
     static uint8_t b[512]; int n = 0; const uint8_t *from = b;
-    if (type == 0x80 && req == 6 && val >> 8 == 1) { uint8_t dd[18] = {18,1,0,2,d[i].cls,0,0,d[i].speed == 2 ? 8 : 64,0x6d,4,(uint8_t)(0x10 + i),0xc0,0,1,0,2,0,1}; memcpy(b, dd, n = 18); }
+    if (type == 0x80 && req == 6 && val >> 8 == 1) { uint8_t dd[18] = {18,1,0,2,d[i].cls,0,0,d[i].speed == 2 ? 8 : 64,0x6d,4,(uint8_t)(0x10 + i),0xc0,0,1,0,2,0,1};
+        if (i == FAST) { dd[2] = fast_on_ss ? 0x20 : 0x10; dd[3] = fast_on_ss ? 3 : 2; if (fast_on_ss) dd[7] = 9; } memcpy(b, dd, n = 18); }
+    else if (type == 0x80 && req == 6 && val >> 8 == 2 && i == FAST && fast_on_ss) { from = fast_cfg; n = sizeof fast_cfg; }
     else if (type == 0x80 && req == 6 && val >> 8 == 2) { from = d[i].config; n = d[i].config_len; }
+    /* What else the device can do: only one of USB 2.01 or later is asked. Always the USB 2 extension; SuperSpeed when it is such a device. */
+    else if (type == 0x80 && req == 6 && val >> 8 == 15 && i == FAST && !fast_on_ss) { if (len > 5) bos_asked++; const uint8_t all[22] = {5,15,22,0,2, 7,0x10,2,2,0,0,0, 10,0x10,3,0,0x0e,0,1,10,0xff,7};
+        memcpy(b, all, 22); n = 22; if (!fast_capable) { b[2] = 12; b[4] = 1; n = 12; } }
     else if (type == 0x80 && req == 6 && val >> 8 == 3) { uint8_t s2[] = {12,3,'M',0,'o',0,'u',0,'s',0,'e',0}; memcpy(b, s2, n = 12); }
     else if (type == 0x00 && req == 9) d[i].configured = val;
     else if (type == 0x02 && req == 1) { const int e = (idx & 15) * 2 + (idx >> 7); assert(!val && halted[d[i].slot][e] == 2); }
@@ -168,7 +182,7 @@ static void endpoint(int slot, int e)
     int i = by_slot(slot); if (i < 0) return;
     uint64_t where; uint32_t *t;
     if (halted[slot][e]) return;
-    if (i == DISK && e != 1 && visible(i)) { stick(slot, e); return; }
+    if ((i == DISK || i == FAST) && e != 1 && visible(i)) { stick(slot, e); return; }
     if (e == 1) {
         while ((t = next(&dequeue[slot][1], &cycle[slot][1], &where))) {
             assert(((t[3] >> 10) & 63) == 2); uint8_t s[8]; memcpy(s, t, 8);
@@ -194,18 +208,24 @@ static void endpoint(int slot, int e)
     event(where, ((int)(t[2] & 0x1ffff) == d[i].report_len[k] ? 1u : 13u) << 24 | ((t[2] & 0x1ffff) - d[i].report_len[k]), 32 << 10 | (uint32_t)e << 16 | (uint32_t)slot << 24);
     d[i].report_len[k] = 0;
 }
-static uint32_t portsc(void) { uint32_t v = 1u << 9; if (d[DOCK].present) v |= 1; if (d[DOCK].present && d[DOCK].enabled) v |= 2 | 3u << 10; else if (d[DOCK].present) v |= 1u << 10 | 7u << 5; if (root_changed) v |= 1u << 21; return v; }
+static uint32_t portsc(void) { const int r = root() == FAST && fast_on_ss ? -1 : root(); uint32_t v = 1u << 9; if (r >= 0) v |= 1; if (r >= 0 && d[r].enabled) v |= 2 | 3u << 10; else if (r >= 0) v |= 1u << 10 | 7u << 5; if (root_changed) v |= 1u << 21; return v; }
+/* The SuperSpeed root port: looking for a receiver (0x2a0) until the disk's link is up, then connected, enabled, 5 Gb/s, U0. */
+static uint32_t portsc2(void) { return root() == FAST && fast_on_ss ? 1u << 9 | 1 | 2 | 4u << 10 : 0x2a0; }
 
 uint32_t xhci_rd32(uintptr_t a)
 {
     if (a == 0) return 0x01200020; if (a == 4) return 0x02000340; if (a == 8) return 0; if (a == 0x10) return 1 | 1 << 2; if (a == 0x14) return 0x2000; if (a == 0x18) return 0x1000;
-    if (a == 0x24) return reg[0x20 / 4] & 1 ? 0 : 1; if (a == 0x28) return 1; if (a == 0x20 + 0x400) return portsc(); if (a == 0x20 + 0x410) return 0x2a0;
+    if (a == 0x24) return reg[0x20 / 4] & 1 ? 0 : 1; if (a == 0x28) return 1; if (a == 0x20 + 0x400) return portsc(); if (a == 0x20 + 0x410) return portsc2();
     return reg[a / 4];
 }
 void xhci_wr32(uintptr_t a, uint32_t v)
 {
-    if (a == 0x20 && (v & 2)) { memset(reg, 0, sizeof reg); evi = 0; evc = 1; memset(slot_used, 0, sizeof slot_used); for (int i = 0; i < DEVS; i++) { d[i].slot = 0; d[i].enabled = 0; } return; }
-    if (a == 0x20 + 0x400) { if (v & 16) { d[DOCK].enabled = d[DOCK].present; root_changed = 1; } if (v & (1u << 21)) root_changed = 0; return; }
+    if (a == 0x20 && (v & 2)) { memset(reg, 0, sizeof reg); evi = 0; evc = 1; memset(slot_used, 0, sizeof slot_used); for (int i = 0; i < DEVS; i++) { d[i].slot = 0; d[i].enabled = 0; } d[FAST].enabled = fast_on_ss; return; }
+    if (a == 0x20 + 0x400) { const int r = root();
+        if ((v & 16) && r == FAST && !fast_on_ss && lanes_on && lanes_way == cable_way && cable_fast && fast_capable) { fast_on_ss = 1; d[FAST].speed = 4; d[FAST].enabled = 1; root_changed = 1; }
+        else if ((v & 16) && r >= 0 && !(r == FAST && fast_on_ss)) { d[r].enabled = 1; root_changed = 1; }
+        if (v & (1u << 21)) root_changed = 0; return; }
+    if (a == 0x20 + 0x410) return;
     reg[a / 4] = v;
     if (a == 0x20 && (v & 1)) { cmdptr = ((uint64_t)reg[0x38 / 4] | (uint64_t)reg[0x3c / 4] << 32) & ~63ull; cmdcycle = 1; }
     if (a == 0x2000) commands();
@@ -224,6 +244,15 @@ void usb_hid_detach(void *c) { (void)c; detached++; }
 void usb_hid_log(const char *w, uint32_t a, uint32_t b, uint32_t c, uint32_t e) { if (!quiet) printf("  log: %s: %u %u %u %u\n", w, a, b, c, e); }
 
 static struct usb_storage *stick_now; static int sticks, gone;
+/* The platform's side of the fast lanes: only with the controller halted; taken down, a disk on them is back on the USB 2 pins. */
+int usb_hid_lanes(int on, uint32_t other_way)
+{
+    assert(!(reg[0x20 / 4] & 1));
+    if (!on) { lanes_downs++; lanes_on = 0; if (fast_on_ss) { fast_on_ss = 0; d[FAST].speed = 3; d[FAST].enabled = 0; } return 0; }
+    lanes_ups++; if (lanes_fail) return 1;
+    lanes_on = 1; lanes_way = (int)other_way; return 0;
+}
+static void pull(void) { d[FAST].present = 0; d[FAST].enabled = 0; d[FAST].speed = 3; fast_on_ss = 0; bot.stage = 0; }
 void *usb_storage_attach(struct usb_storage *s, uint32_t vendor, uint32_t product)
 { if (!quiet) printf("  stick %04x:%04x '%s' '%s' '%s' %llu blocks of %u, protected %u\n", vendor, product, s->vendor, s->product, s->revision, (unsigned long long)s->blocks, s->block, s->protected_); sticks++; stick_now = s; return s; }
 void usb_storage_detach(void *client) { assert(client == stick_now); stick_now = NULL; gone++; }
@@ -273,5 +302,40 @@ int main(void)
     assert(!usb_storage_move(s, 0x100000000ull, 16, 0) && !usb_storage_move(s, 0xfffffffeull, 1, 1) && !usb_storage_move(s, 0xfffffff8ull, 16, 1));
     huge = silent_mode = 0; wprot = 1; replug(DISK); assert(stick_now && stick_now->protected_); wprot = 0;
     { const int had = sticks; not_ready = 100; replug(DISK); assert(sticks == had && !stick_now); not_ready = 0; sensed = 0; }      /* a reader without a card */
-    printf("PASS: %u starts, %llu reports, %llu errors\n", h.starts, (unsigned long long)h.reports, (unsigned long long)h.errors);
+    /* 2026-12-28, the fast lanes for a SuperSpeed disk plugged in while running. Not wanted: nobody is asked anything more, and the dock
+     * with the switch on is as before (a hub is not asked). */
+    puts("the fast lanes"); quiet = 1;
+    d[DOCK].present = 0; d[DOCK].enabled = 0; spin(400); assert(!stick_now && !h.root_port);
+    { const int had = sticks; d[FAST].present = 1; spin(400); assert(sticks == had + 1 && stick_now && !bos_asked && !lanes_ups && !h.lanes); pull(); spin(400); assert(!stick_now); }
+    h.fast_wanted = 1;
+    { const int had = sticks; d[DOCK].present = 1; spin(400); assert(sticks == had + 1 && !bos_asked && !lanes_ups && attached); d[DOCK].present = 0; d[DOCK].enabled = 0; spin(400); assert(!stick_now); }
+    /* A SuperSpeed disk, its plug the other way round: found on the USB 2 pins, asked what it can do, the lanes tried one way and then
+     * the other, the link on the second root port, and the disk there with a SuperSpeed disk's endpoints (the model checks them). */
+    { const int had = sticks; cable_way = 1; d[FAST].present = 1; spin(600);
+      assert(sticks == had + 1 && stick_now && bos_asked == 1 && lanes_ups == 2 && !lanes_downs && h.lanes && fast_on_ss && h.fast_links == 1 && h.root_port == 2);
+      struct usb_storage *f = stick_now; for (uint32_t n = 0; n < USB_STORAGE_BYTES; n++) f->buffer[n] = (uint8_t)(n * 5 + 1);
+      assert(!usb_storage_move(f, 2000, 128, 0) && flash[2000 * 512 + 300] == (uint8_t)(300 * 5 + 1) && !usb_storage_move(f, 2001, 1, 1) && f->buffer[7] == (uint8_t)(519 * 5 + 1)); }
+    /* The controller starts anew for another reason (the disk stopped answering): the lanes stay, the disk is found on them again. */
+    { const int had = sticks; stick_now->broken = 1; spin(800); assert(sticks == had + 1 && stick_now && lanes_ups == 2 && !lanes_downs && h.lanes && h.root_port == 2); }
+    /* In use for a while, then taken out: the lanes go down, and the next device starts on the USB 2 pins. */
+    now += 20000000; pull(); spin(400); assert(!stick_now && lanes_downs == 1 && !lanes_on && !h.lanes && !h.fast_lost);
+    /* The same disk on a cable without the fast wires: both ways tried once, then it is used where it is, and not asked again. */
+    { const int had = sticks; cable_fast = 0; d[FAST].present = 1; spin(600);
+      assert(sticks == had + 1 && stick_now && lanes_ups == 4 && lanes_downs == 2 && !h.lanes && !fast_on_ss && h.fast_misses == 1 && h.root_port == 1 && bos_asked == 2);
+      spin(2000); assert(lanes_ups == 4 && bos_asked == 2 && stick_now && !usb_storage_move(stick_now, 2000, 1, 1)); }
+    /* Out, and in again two seconds later or more: that is a new device, asked again. */
+    pull(); spin(400); assert(!stick_now); spin(40);
+    { cable_fast = 1; cable_way = 0; d[FAST].present = 1; spin(600); assert(stick_now && lanes_ups == 5 && h.lanes && h.fast_links == 2 && h.root_port == 2); }
+    now += 20000000; pull(); spin(400); spin(40); assert(lanes_downs == 3);
+    /* A USB 2.1 device that names no SuperSpeed: asked, and that is all. The lanes' PHY that does not come up: both ways, then USB 2. */
+    { fast_capable = 0; d[FAST].present = 1; spin(600); assert(stick_now && lanes_ups == 5 && bos_asked == 4 && h.root_port == 1); pull(); spin(400); spin(40); fast_capable = 1; }
+    { lanes_fail = 1; d[FAST].present = 1; spin(600); assert(stick_now && lanes_ups == 7 && lanes_downs == 4 && !h.lanes && h.root_port == 1 && h.fast_misses == 2); pull(); spin(400); spin(40); lanes_fail = 0; }
+    /* A link that is lost right after it came, three times running: no more of it; the disk is used on the USB 2 pins. */
+    /* Lanes that are up with nothing on them (a device taken out before it was found there) do not stay up. */
+    { const int downs = lanes_downs; h.lanes = 1; lanes_on = 1; spin(100); assert(!h.lanes && !lanes_on && lanes_downs == downs + 1 && !h.fast_lost); spin(40); }
+    for (int n = 0; n < 3; n++) { d[FAST].present = 1; for (int k = 0; k < 600 && !stick_now; k++) spin(1); assert(stick_now && h.lanes && h.fast_wanted); pull(); spin(400); spin(40); assert(h.fast_lost == (uint32_t)n + 1); }
+    assert(!h.fast_wanted);
+    { const uint32_t ups = lanes_ups; d[FAST].present = 1; spin(600); assert(stick_now && lanes_ups == (int)ups && h.root_port == 1 && !h.lanes); pull(); spin(400); }
+    quiet = 0;
+    printf("PASS: %u starts, %llu reports, %llu errors; the fast lanes: %u links, %u without one\n", h.starts, (unsigned long long)h.reports, (unsigned long long)h.errors, h.fast_links, h.fast_misses);
 }

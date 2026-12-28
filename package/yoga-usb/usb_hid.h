@@ -43,6 +43,14 @@ struct usb_hid {
     uint64_t root_again;
     uint32_t broken;                        /* disks that stopped answering since something was last plugged in */
     uint64_t reports, errors;
+    /* The fast lanes (2026-12-28): a SuperSpeed device plugged in while running comes up on the USB 2 pins, because nothing has set
+     * the port's lanes up; it is then given them (usb_hid_lanes) and found again on the SuperSpeed root port. */
+    uint32_t fast_wanted;                   /* set by the platform after usb_hid_prepare */
+    uint32_t fast_step;                     /* 1, 2: the lanes are tried with the next start, the way round found and then the other; 3: taken down */
+    uint32_t lanes;                         /* up, started here */
+    uint32_t fast_tried;                    /* for what is plugged in now: not asked a second time */
+    uint32_t fast_links, fast_misses, fast_lost;
+    uint64_t fast_since, empty_since;
     uint8_t report[USB_HID_REPORT];
 };
 
@@ -62,6 +70,8 @@ void *usb_hid_attach(const struct usb_hid_node *node, const struct usb_hid_inter
 void usb_hid_input(void *client, const uint8_t *bytes, uint32_t length);
 void usb_hid_detach(void *client);
 void usb_hid_log(const char *what, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+/* The port's fast lanes on (`other_way`: 0 the way round found, 1 the other) or off, with the controller halted. 0 = done. */
+int usb_hid_lanes(int on, uint32_t other_way);
 
 #ifdef __cplusplus
 }
