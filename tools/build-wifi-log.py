@@ -249,9 +249,18 @@ AWAKE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *perf:4*) /usr/bin/caff
 # Names of functions only; no report is copied.
 # 2026-12-28 (build e534c46, boot 43: Photo Booth ended in an exception out of -[NSString hasSuffix:], and the report's stack has no
 # name of Photo Booth's own): the exception's own sentence from the system's log, which says what was wrong with the argument.
+# 2026-12-28 (build 8367275, boot 45): the line that came was the log tool's own (it writes its arguments to the log, and they hold
+# the words looked for), so the tool's lines are left out. And since the exception's sentence says no more than the stack does (a nil
+# argument), the program's own last lines before its end come too, twelve at most ('its own words:'): what it was doing with the
+# cameras, the microphone or the screen when it ended is only there.
 REASON = ("/usr/bin/log show --last 2m --style compact --predicate 'eventMessage CONTAINS \"uncaught exception\"' 2>&1 | /usr/bin/grep 'uncaught exception' | "
+          "/usr/bin/grep -v 'log run noninteractively' | "
           "/usr/bin/tail -n 1 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
-          " | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; ")
+          " | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; "
+          "who=\"$(echo \"$report\" | /usr/bin/sed -E -e 's#.*/##' -e 's/-[0-9-]+[.]ips$//' | /usr/bin/tr -d '\"')\"; "
+          "/usr/bin/log show --last 3m --info --style compact --predicate \"process == \\\"$who\\\"\" 2>/dev/null | /usr/bin/grep -E '^[0-9]{4}-' | "
+          "/usr/bin/grep -v 'uncaught exception' | /usr/bin/tail -n 12 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
+          " | /usr/bin/sed 's/^/Surface crash: its own words: /' > /dev/console; ")
 # Build aa133c7 on the device (boot 44) showed two things. This part took the report of the start before for a new one, 48 s in, and
 # had the cameras described the second way from then on; and Photo Booth ended by itself twice more with them described so. So the
 # way of describing them is not what ends it, nothing is switched here any more (kern.surface_camera_way stays, by hand), and only

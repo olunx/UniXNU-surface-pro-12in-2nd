@@ -13,6 +13,7 @@
 #include <kern/clock.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+#include <libkern/libkern.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 
@@ -316,17 +317,32 @@ void ownPlaces()
     }
     // All six cores are in domain 0 (kalambo.dtsi). The lowest level the controller allows, for a tenth of a second, and back.
     const scmi_domain &o = gPerf.domain[0];
-    const uint32_t back = surfacePerf::levelBack(o.level, o.limit_low, o.limit_high);
+    {
+        char table[SCMI_LEVELS * 12 + 1] = "";
+        size_t used = 0;
+        for (uint32_t n = 0; n < o.levels && n < SCMI_LEVELS && used < sizeof(table); ++n)
+            used += static_cast<size_t>(snprintf(table + used, sizeof(table) - used, " %u:%u", o.level_index[n], o.level_mhz[n]));
+        IOLog("Surface CPU: this chip's places: levels (what is asked for:MHz):%s\n", table);
+    }
+    // Build 8367275, boot 45: the controller answered and named no limits (0..0) at level 13 of 16. The table then says where to.
+    uint32_t back = surfacePerf::levelBack(o.level, o.limit_low, o.limit_high), lowest = o.limit_low;
+    if (!back) {
+        const surfacePerf::Step s = surfacePerf::stepFromTable(o.level_index, o.level_mhz, o.levels < SCMI_LEVELS ? o.levels : SCMI_LEVELS, o.level);
+        back = s.back;
+        lowest = s.low;
+        if (back) IOLog("Surface CPU: this chip's places: no limits named (%u..%u); from the table: level %u is %u MHz, the lowest is level %u with %u MHz\n",
+                        o.limit_low, o.limit_high, s.back, s.backMhz, s.low, s.lowMhz);
+    }
     if (!back) {
         gState = 2;
-        IOLog("Surface CPU: this chip's places: the controller answers; it names no level to go back to (level %u, limits %u..%u), so none is asked for\n", o.level,
-              o.limit_low, o.limit_high);
+        IOLog("Surface CPU: this chip's places: the controller answers; it names no level to go back to (level %u, limits %u..%u, not in the table above its lowest), so none is asked for\n",
+              o.level, o.limit_low, o.limit_high);
         return;
     }
-    IOLog("Surface CPU: next: the lowest level (%u) for a tenth of a second, then level %u again\n", o.limit_low, back);
+    IOLog("Surface CPU: next: the lowest level (%u) for a tenth of a second, then level %u again\n", lowest, back);
     IOSleep(5000);
     const uint32_t before = megahertz();
-    const int down = scmi_perf_set(&c, 0, o.limit_low);
+    const int down = scmi_perf_set(&c, 0, lowest);
     IOSleep(60);
     const uint32_t low = megahertz();
     const int up = scmi_perf_set(&c, 0, back);
@@ -339,7 +355,7 @@ void ownPlaces()
     gWay = surfacePerf::followed(before, low, gNow) ? 1 : 0;
     gState = 2;
     IOLog("Surface CPU: this chip's places: %u MHz before; level %u asked (%d): %u MHz; level %u asked (%d): %u MHz; the controller says level %u now (%d); the clock %s\n",
-          before, o.limit_low, down, low, back, up, gNow, level, answered, gWay ? "follows the messages: this is the way to the speed controller" : "did not follow");
+          before, lowest, down, low, back, up, gNow, level, answered, gWay ? "follows the messages: this is the way to the speed controller" : "did not follow");
 }
 
 void body(void *, wait_result_t)
