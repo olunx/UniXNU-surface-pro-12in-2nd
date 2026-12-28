@@ -78,7 +78,7 @@ extern "C" { void surface_trackpad_woke(void) { ++padWoke; } void surface_sleep_
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *) { return 0; }
 static uint32_t coverWords;                                 // reports of the cover's keys and pad heard
 extern "C" uint32_t surface_cover_listen(int begin, uint32_t *heard) { if (begin) coverWords = 0; if (heard) { heard[0] = 47 * coverWords; heard[1] = coverWords; heard[2] = heard[3] = 0; } return coverWords; }
-extern "C" { int surface_display_off = 1; }
+extern "C" { int surface_display_off = 1, surface_volume_swap = 0; }
 uint32_t gSleepAckTimeout = 0;
 
 void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }
@@ -275,25 +275,26 @@ int main()
     regs[0x0c403000 + 4 * 110] = 0x048; regs[0x0c42a000 + 4 * 110] = 2; regs[0x0c403000 + 4 * 111] = 0x048;
     blocks[111] = {{0x10, 0}, {4, 7}, {5, 9}}; blocks[100][0x10] = 1;
     lines[0] = 0;
-    assert(findKey() && gNearChannel == 0x20 * 111 && gFarChannel == 0x20 * 100 && !gNearIsUp);
-    assert(strstr(lines, "volume buttons: the one by the power key on channel 111 (status 0), the other on channel 100 (status 1); the one by the power key is volume down"));
+    assert(findKey() && gNearChannel == 0x20 * 111 && gFarChannel == 0x20 * 100 );
+    assert(strstr(lines, "volume buttons: the one by the power key on channel 111 (status 0), the other on channel 100 (status 1); the one by the power key is volume up"));
     const size_t volumeFrom = written.size();
     auto presses = [&](unsigned n) { for (unsigned i = 0; i < n; ++i) { t += 25; buttons(t); } };
     // The device for macOS is not there at first (its class is not ready): asked for again five seconds on, six times at most.
     volumeDevice = false; presses(10); assert(!gButtonsClient && gButtonTries == 1 && strstr(lines, "the input device for macOS: not made (try 1)"));
     volumeDevice = true; presses(220); assert(gButtonsClient && gButtonTries == 2 && volumeReports.empty());
-    // Boot 45's two presses: the one by the power key for 0.9 s, then the other held for 6.2 s. Down, nothing, up, nothing.
+    // Boot 45's two presses: the one by the power key for 0.9 s, then the other held for 6.2 s. Up, nothing, down, nothing (the owner: the one by the power key is up).
     blocks[111][0x10] = 0x40; presses(35); blocks[111][0x10] = 0; presses(200);
     blocks[100][0x10] = 0; presses(248); blocks[100][0x10] = 1; presses(40);
-    assert((volumeReports == std::vector<uint8_t>{2, 0, 1, 0}));
-    assert(strstr(lines, "volume buttons: up 0 down 1 (status by the power key 40, the other 1): macOS took it") && strstr(lines, "volume buttons: up 1 down 0 (status by the power key 0, the other 0): macOS took it"));
+    assert((volumeReports == std::vector<uint8_t>{1, 0, 2, 0}));
+    assert(strstr(lines, "volume buttons: up 1 down 0 (status by the power key 40, the other 1): macOS took it") && strstr(lines, "volume buttons: up 0 down 1 (status by the power key 0, the other 0): macOS took it"));
     // A report macOS does not take is given again at the next look; a button down when a sleep comes is let go for macOS.
     volumeTaken = false; blocks[111][0x10] = 0x40; presses(4); assert(volumeReports.size() == 4 && gButtons.sent == 0);
-    volumeTaken = true; presses(1); assert(volumeReports.size() == 5 && volumeReports.back() == 2);
+    volumeTaken = true; presses(1); assert(volumeReports.size() == 5 && volumeReports.back() == 1);
     buttonsRest(); assert(volumeReports.size() == 6 && volumeReports.back() == 0 && gButtons.sent == 0);
     presses(80); assert(volumeReports.size() == 6);                              // still held after the wake: not a press until it was let go
-    blocks[111][0x10] = 0; presses(4); blocks[111][0x10] = 0x40; presses(4); assert(volumeReports.size() == 7 && volumeReports.back() == 2);
+    blocks[111][0x10] = 0; presses(4); blocks[111][0x10] = 0x40; presses(4); assert(volumeReports.size() == 7 && volumeReports.back() == 1);
     blocks[111][0x10] = 0; presses(4);
+    surface_volume_swap = 1; blocks[111][0x10] = 0x40; presses(4); assert(volumeReports.back() == 2); blocks[111][0x10] = 0; presses(4); surface_volume_swap = 0;     // turned round while the system runs
     // Nothing but reads went to the chips for all of it.
     for (size_t i = volumeFrom; i < written.size(); ++i) assert(written[i].first >= 0x0c4c0000 && written[i].first < 0x0c500000 && written[i].second >> 27 == 1);
     puts("PASS: sleep: cover, touch, power key, the controller's line and a person at the keys, light (out when announced), time; the drivers told, the battery before and after; supplies and mailbox; the wide look for the volume buttons; the volume buttons for macOS");

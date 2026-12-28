@@ -4,6 +4,7 @@
  *                                                SurfaceInput.cpp, surface_screen.h)
  *     sudo sysctl kern.surface_cpu_governor=0    the processor at its ceiling again (1: its speed follows the load; SurfacePerf.cpp,
  *                                                SurfaceGovernor.h)
+ *     sudo sysctl kern.surface_volume_swap=1     the two volume buttons turned round (0: the one next to the power key is up; SurfaceSleep.cpp)
  *     sudo sysctl kern.surface_dp=N              how far the external display goes (SurfaceDp.cpp): below 2 the ports' reports are
  *                                                logged and acknowledged, 2 a display that is plugged in is asked what it is. The start's value
  *                                                is the boot switch's (surface-dp, or dp:N in surface-on); with that at 0 nothing
@@ -39,6 +40,7 @@
 
 int surface_touch_fingers = 1;
 int surface_cpu_governor = 1;
+int surface_volume_swap = 0;
 int surface_dp_stage = 0;
 int surface_camera_way = 0;
 int surface_camera_pattern = 0;
@@ -149,6 +151,7 @@ SYSCTL_PROC(_kern, OID_AUTO, surface_inner_percent, CTLTYPE_INT | CTLFLAG_RD | C
 SYSCTL_PROC(_kern, OID_AUTO, surface_windows, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_windows, "I", "The next start goes to Windows, once (1)");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_way, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_way, 0, "Cameras for macOS described as built in (0) or as an added camera (1)");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_pattern, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_pattern, 0, "The cameras' colour pattern for macOS: 0 the port's own, 1 to 4 by hand");
+SYSCTL_INT(_kern, OID_AUTO, surface_volume_swap, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_volume_swap, 0, "The two volume buttons turned round (1) or not (0)");
 SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_cpu_governor, 0, "Processor speed follows the load (1) or stays at its ceiling (0)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_temp_chip, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_temp, "I", "The chip's hottest temperature sensor, tenths of a degree C");
 SYSCTL_PROC(_kern, OID_AUTO, surface_temp_gpu, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, surface_temp, "I", "The GPU's hottest temperature sensor, tenths of a degree C");

@@ -12,7 +12,7 @@ struct Run {
     State s = {};
     uint64_t t = 0;
     std::vector<std::pair<uint64_t, uint8_t>> sent;   // when, what
-    bool nearIsUp = false;
+    bool nearIsUp = false;                                   // the numbers below were written with the near one as down; the port's default is the last case
     // Looks every 25 ms for `ms`, with these two status bytes; what macOS is told is noted when it changes.
     void pass(uint32_t ms, int near, int far)
     {
@@ -30,7 +30,7 @@ int main()
     assert(sizeof(kDescriptor) == 25 && kDescriptor[1] == 0x0c && kDescriptor[15] == 0xe9 && kDescriptor[17] == 0xea && kDescriptor[24] == 0xc0);
 
     // Boot 45 as it was: at rest the near block reads 0 and the far line 1. The near button for 0.9 s (0 -> 40 -> 0), then the
-    // far one held for 6.2 s (1 -> 0 -> 1). Near is volume down, far is volume up.
+    // far one held for 6.2 s (1 -> 0 -> 1). Turned round here (kern.surface_volume_swap=1): near is down, far is up.
     Run r;
     r.pass(5000, 0x00, 0x01);
     assert(r.sent.empty());
@@ -101,7 +101,7 @@ int main()
     r.pass(200, 0x40, 0x01);
     assert(r.sent.size() == woke + 1 && r.sent.back().second == kDown);
 
-    // Turned round (surface-vol-swap=1): the one next to the power key is up.
+    // The port's default (the owner, 2026-12-28): the one next to the power key is up.
     Run swapped;
     swapped.nearIsUp = true;
     swapped.pass(1000, 0x00, 0x01);
