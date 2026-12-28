@@ -406,8 +406,9 @@ JOBS="$(sysctl -n hw.ncpu)" \
 bash "$UNIXNU_OUT_DIR/tree/scripts/build-darwinboot.sh"
 fi
 
-# This machine's own identity for macOS (serial number, board number, network identifier): made once, random, private to this
-# computer; the kernel uses it only in a menu entry with the switch "id". The bundle then holds it: do not upload the bundle.
+# This machine's own identity for macOS (serial number, board number, network identifier, chip number): made once, random, private
+# to this computer; the kernel uses the first three only in a menu entry with the switch "id". A file made before 2026-12-28 has no
+# chip number and is kept so (tools/make-identity.py says why). The bundle then holds it: do not upload the bundle.
 python3 UniXNU-surface-pro-12in-2nd/tools/make-identity.py "$WORK/private/identity.env"
 
 data_seed="$RUNNER_TEMP/yoga-data.dbr"
