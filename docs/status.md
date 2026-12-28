@@ -92,7 +92,7 @@ Speed, heat, battery life and finish, for what already works in layer 1.
 
 ## What is next
 
-**2026-12-28.** After build `aa133c7` on the device: 5G called 5G and the machine's own serial number are in the everyday entry; under test on `dev` are AirDrop, the cameras for macOS, the volume buttons, the processor's speed following the load, a USB 3 device plugged in while running, and three looks at what the next drivers need (switch `peek`: the sensors, the built-in screen beyond 60 Hz, the video unit). After them, in this order: the sensors (automatic brightness and rotation); the higher refresh rate and native Metal with the display driver brought up to date (branch `native-metal`); the system brought up to macOS 27.3.1; the start with Secure Boot on; and last the system on the internal disk. Sleep power can only come down after that. Video decoding in hardware comes after native Metal.
+**2026-12-28.** On the owner's decision the branches for macOS 27.3.1 and for native Metal are both merged into `dev`, to be run and mended together; neither has run on the machine yet. From here on `dev` is for 27.3.1 alone; the disk with the 27.3 beta stays at `e40043d` as the way back. The display driver moves to the framework's revision with it (`SURFACE_GOP=old` goes back). After that, in order: the sensors (auto brightness, auto rotation); a higher refresh rate; hardware video decoding; no red lock at the start; and last the system on the internal disk, after which sleep can take less.
 
 Layer 1's basics run on `main`. One thing is open there: System Settings shows no Personal Hotspot section (the menu bar does, and joining works).
 

@@ -75,7 +75,7 @@ remove = ["surface-on", "awdl"]
 # After build e40043d on the device (boots 46 and 47): the volume button that is known and the processor's speed by the load are every day's too.
 add = ["surface-on=wifi:4,5g:3,audio:9,5gx,id,vol,perf:6"]
 
-# Branch native-metal (2026-12-27): the everyday start with the other Metal plugin. metal:1 makes the kernel name
+# On dev since 2026-12-28 (the owner: merge it; branch native-metal before): the everyday start with the other Metal plugin. metal:1 makes the kernel name
 # NMAdrenoMetal.bundle (NativeMetal built for the X2-45, tools/build-native-metal.py) to macOS where every other entry names
 # NativeAdrenoMetal.bundle (AdrenoMetal over Turnip); both are in the payload, the kernel service is the same. An entry of its
 # own, because it is likely to end without a desktop (the owner's rule for what may stop the start); Windows is one key further

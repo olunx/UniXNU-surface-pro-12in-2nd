@@ -133,6 +133,7 @@ def main():
     parser.add_argument('--gpu-addon', required=True, type=Path, help='Output NGPUADD2 gpuaddon path')
     parser.add_argument('--wifi-service', type=Path, help='Directory of tools/build-wifi-service.py, added to the addon')
     parser.add_argument('--extra', type=Path, action='append', default=[], help='Another directory in the same layout (tools/build-cell-menu.py)')
+    parser.add_argument('--native-metal', type=Path, help='Cache directory: build the native Metal plugin too (tools/build-native-metal.py) and add it')
     parser.add_argument('--out-trust', required=True, type=Path, help='Output 4-module extended trustcache path')
     args = parser.parse_args()
 
@@ -218,6 +219,18 @@ def main():
     print('gpu-build.json:', manifest.read_text() if manifest.is_file() else 'missing', flush=True)
     for path in sorted(p for p in bundle.rglob('*') if p.is_file()):
         print(f'  {path.relative_to(plugin)}  {path.stat().st_size}', flush=True)
+
+    # The native Metal plugin needs meson and Mesa's build tools, which the steps above have put into the tree's .cache. Only its own menu
+    # entry uses it, so a failure here takes nothing else with it.
+    if args.native_metal:
+        native = args.gpu_addon.parent / 'native-metal'
+        shutil.rmtree(native, ignore_errors=True)
+        print('Building the native Metal plugin for the X2-45 (NativeMetal from the fork; several minutes the first time, kept afterwards)', flush=True)
+        command = [sys.executable, str(DEVICE / 'tools/build-native-metal.py'), '--tree', str(tree), '--cache', str(args.native_metal), str(native)]
+        if subprocess.run(command).returncode == 0 and (native / 'GPUBundles/NMAdrenoMetal.bundle').is_dir():
+            args.extra.append(native)
+        else:
+            print('WARNING: the native Metal plugin was NOT built: this bundle is without it, and the menu entry for it (key 3) will not reach a desktop', flush=True)
 
     # 4. Addon and trust cache, as the inherited build packs them (no shader-cache application, no launch daemon).
     args.gpu_addon.parent.mkdir(parents=True, exist_ok=True)

@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-把 macOS 27.3 移植到 **Microsoft Surface Pro 12 寸二代**（型号 2150，5G 商用版，Snapdragon X2 Plus `X2P-42-100`）的实验项目，基于 [UniXNU](https://github.com/UniXNU/UniXNU)。系统直接跑在这台机器上：原厂 Surface UEFI 从外置 USB 硬盘启动 UniXNU 引导程序，再启动苹果开源的 XNU 内核。不是虚拟机，也不是远程桌面。
+把 macOS 27.3.1 移植到 **Microsoft Surface Pro 12 寸二代**（型号 2150，5G 商用版，Snapdragon X2 Plus `X2P-42-100`）的实验项目，基于 [UniXNU](https://github.com/UniXNU/UniXNU)。系统直接跑在这台机器上：原厂 Surface UEFI 从外置 USB 硬盘启动 UniXNU 引导程序，再启动苹果开源的 XNU 内核。不是虚拟机，也不是远程桌面。
 
 先看这三段，其余是补充说明：
 
@@ -16,7 +16,8 @@
 
 | | |
 | --- | --- |
-| 最近一次上机的构建 | `e40043d`（`dev` 分支，2026-12-28）；`main` 是 `9acee5b` |
+| 最近一次上机的构建 | `e40043d`（`dev` 分支，2026-12-28，macOS 27.3 测试版 26C5035r）；`main` 是 `9acee5b`，也是那个系统 |
+| `dev` 现在的系统 | macOS 27.3.1（26C91）🧪：2026-12-28 并入，还没上机。旧系统的盘不能用它更新，要重新制盘 |
 | 验证过的机器 | 只有一台：2150，16 GB / 512 GB，固件 10.5150.155 |
 | 系统在哪 | 外置 USB 硬盘。内置硬盘不使用、不写入，Windows 保持原样 |
 | 这不是什么 | 不是安装器，没有预编译的包，换一个型号不能用 |
@@ -59,7 +60,7 @@
 | 苹果账号 | ✅ | 能登录（iCloud 等） |
 | 定位 | ✅ | 苹果地图能定位 |
 | AirDrop | 🟡 | Wi‑Fi 在 149 信道时能互相发现并开始传输；在其他信道时 iPhone 基本看不到，新的做法待上机 |
-| 重启到 Windows | ✅ | 启动菜单按 3，或一条命令；只生效一次 |
+| 重启到 Windows | ✅ | 启动菜单按 4，或一条命令；只生效一次 |
 | Apple Music 原生播放 | ❌ | 需要伪造苹果的设备证明，本项目不做；可用浏览器打开 music.apple.com |
 
 ### 优化
@@ -74,7 +75,7 @@
 | 14 GB 内存 | ✅ | 已是默认 |
 | 5G 后台流量 | ✅ | 标记为按流量计费，后台下载大幅减少 |
 | 睡眠耗电 | 🟡 | 合盖约 4 W；要等系统装进内置硬盘后才能让芯片深度睡眠 |
-| 原生 Metal（不经 Vulkan） | ⬜ | 在 `native-metal` 分支，还没构建过 |
+| 原生 Metal（不经 Vulkan） | 🧪 | 已并入 `dev`，单独一个启动项（按 3），还没构建过；其他启动项不受它影响 |
 | 装进内置硬盘，和 Windows 并存 | 🧪 | 已写好，写入开关锁着 |
 | 打开 Secure Boot 启动（去掉红锁） | 🧪 | 已写好，默认不启用 |
 
@@ -98,7 +99,7 @@
 | --- | --- |
 | `dev` | 日常开发，每次尝试都推到这里 |
 | `main` | 最近一次在机器上跑通的状态；`dev` 上机通过后才合并进来 |
-| `native-metal` | 原生 Metal，单独进行，不影响 `dev` |
+| `native-metal`、`macos-27.3.1` | 2026-12-28 已并入 `dev`，不再单独更新 |
 
 **取代码、构建。** 仓库不带任何预编译产物，构建时从你 Mac 上的苹果恢复镜像里取系统。
 
@@ -155,13 +156,13 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .   # 记录是
 
 **步骤。**
 
-1. **准备。** 在 Windows 里保存好 BitLocker 恢复密钥，然后在固件设置里关闭 Secure Boot。准备一块 USB 3 的外置硬盘（会被清空）。在 Mac 上下载苹果的恢复镜像 `UniversalMac_27.3_26C5035r_Restore.ipsw`。
+1. **准备。** 在 Windows 里保存好 BitLocker 恢复密钥，然后在固件设置里关闭 Secure Boot。准备一块 USB 3 的外置硬盘（会被清空）。在 Mac 上下载苹果的恢复镜像 `UniversalMac_27.3.1_26C91_Restore.ipsw`。
 2. **构建。** 按上一节的三条命令。`--check` 会列出还缺什么，包括要从你自己机器的 Windows 里导出的驱动（音频固件只在那里有）。构建结束时会打印 `device repository : <提交号>` 和下一步的命令。
-3. **第一次制盘。** 硬盘会被清空；`--list` 可以列出外置硬盘。
+3. **第一次制盘。** 先运行 `UniXNU-surface-pro-12in-2nd/tools/add-macos-account.py`，建一个在 Surface 上登录用的账户。 硬盘会被清空；`--list` 可以列出外置硬盘。
 
    ```sh
    sudo python3 UniXNU-surface-pro-12in-2nd/tools/make-surface-usb-disk.py \
-       --ipsw UniversalMac_27.3_26C5035r_Restore.ipsw --bundle bundles/surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
+       --ipsw UniversalMac_27.3.1_26C91_Restore.ipsw --bundle bundles/surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
    ```
 
 4. **启动。** 把硬盘插到 Surface 上开机，从 USB 启动。出现菜单后按 **2**（日常项）；不按键进的是带测试项的那一项。用构建时生成的账户自动登录。
@@ -178,7 +179,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .   # 记录是
    sudo python3 UniXNU-surface-pro-12in-2nd/tools/make-surface-usb-disk.py --dump-log surface-logs.zip
    ```
 
-7. **回到 Windows。** 拔掉硬盘开机，或者在启动菜单按 3。
+7. **回到 Windows。** 拔掉硬盘开机，或者在启动菜单按 4。
 
 构建出来的包里有你建的账户，还有不能转发的固件，只能自己留着，不要上传。
 
@@ -192,7 +193,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .   # 记录是
 | :-: | --- |
 | 不按 | 测试中的全部，放在一次开机里：AirDrop、摄像头、USB 3 热插拔、睡眠记录。其余和日常相同（**会用 SIM 卡的流量**） |
 | 2 | 日常，也是退路：所有在机器上跑通过的功能（**会用 SIM 卡的流量**） |
-| 3 | 测试中（只在 `native-metal` 分支）：原生 Metal，用为 X2‑45 构建的 NativeMetal 代替 Turnip，其余同日常那一项 |
+| 3 | 测试中：原生 Metal，用为 X2‑45 构建的 NativeMetal 代替 Turnip，其余同日常那一项。可能进不了桌面，那就重启按 2 |
 | 4 | Windows，仅这一次 |
 
 菜单里只留在用的几项。其余开关都还在代码里，不用重新构建就能试：`make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` 会给每个启动项加上参数。

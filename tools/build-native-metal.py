@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build the native Metal plugin for the Adreno X2-45 and lay it out for the GPU addon (branch native-metal).
+"""Build the native Metal plugin for the Adreno X2-45 and lay it out for the GPU addon.
 
 The plugin is NativeMetal (AIR -> NIR -> ir3 and PM4 in the process, no Vulkan) from the owner's fork of the
 component, olunx/NativeMetal branch surface-x2-45: the Gen8 work of deanu/NativeMetal-A830 with this machine's
@@ -129,7 +129,7 @@ def main():
         missing = [name for name in ('.cache/mesa-venv/bin/meson', '.cache/mesa-tools/bin') if not (tree / name).exists()]
         if missing:
             raise SystemExit(f'{tree} has no {" and no ".join(missing)}: they come with the everyday plugin\'s build. '
-                             'Build once with SURFACE_NATIVE_METAL=0, then again without it.')
+                             'tools/build-surface-gpu-addon-ci.py runs this after them.')
         env = dict(os.environ, NM_FFI_FEATURES='', NM_CARGO_TOOLCHAIN=toolchain(), RUSTC_BOOTSTRAP='1')
         env['PATH'] = f'{tree / ".cache/mesa-tools/bin"}:{tree / ".cache/mesa-venv/bin"}:{env["PATH"]}'
         if 'LLVM_OBJCOPY' not in env:

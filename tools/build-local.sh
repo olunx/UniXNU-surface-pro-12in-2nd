@@ -37,7 +37,7 @@ WORKFLOW="$DEVICE/.github/workflows/stage1-kernel.yml"
 BREW_PACKAGES=(llvm lld mtools dtc openssl@3 glslang shaderc spirv-tools bison pkgconf ninja cmake rustup python@3.13 blacktop/tap/ipsw)
 RUST_VERSION=1.98.0
 # drivers/GopFramebuffer: SURFACE_GOP=old keeps it at this revision, the one every device run so far used ("Build the kernel" says
-# more); the default on branch native-metal is the framework's own (c24022f), which scripts/build-yoga-display.py also fits.
+# more); the default since 2026-12-28 is the framework's own (c24022f), which scripts/build-yoga-display.py also fits.
 GOP_REVISION=2bb3503f0d6206a14011abe5104448e82700f19d
 SURFACE_GOP="${SURFACE_GOP:-new}"
 case "$SURFACE_GOP" in old|new) ;; *) echo "SURFACE_GOP is old or new, not '$SURFACE_GOP'" >&2; exit 1 ;; esac
@@ -355,16 +355,11 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-absent-service.py "$UNIXNU_OUT_D
 say "Build the sound device's plug-in for macOS (the reference project's, unchanged)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-sound-device.py "$SURFACE_WIFI_REFERENCE" "$RUNNER_TEMP/sound-device"
 
-# Branch native-metal: the other Metal plugin, in the same addon beside the everyday one. No start uses it unless its menu
-# entry is chosen (metal:1). Kept between builds per revision; SURFACE_NATIVE_METAL=0 leaves it out (the menu entry then finds
-# no bundle and that start has no desktop: take another entry).
-NATIVE_METAL_EXTRA=()
-if [ "${SURFACE_NATIVE_METAL:-1}" != 0 ]; then
-    say "Build the native Metal plugin for the X2-45 (NativeMetal from the fork; several minutes the first time, kept afterwards)"
-    python3 UniXNU-surface-pro-12in-2nd/tools/build-native-metal.py \
-        --tree "$UNIXNU_OUT_DIR/tree" --cache "$WORK/cache/native-metal" "$RUNNER_TEMP/native-metal"
-    NATIVE_METAL_EXTRA=(--extra "$RUNNER_TEMP/native-metal")
-fi
+# The other Metal plugin (NativeMetal for the X2-45), in the same addon beside the everyday one; no start uses it unless its menu entry is
+# chosen (metal:1, key 3). It is built inside the next step, once the everyday plugin's tools are there, and kept between builds per
+# revision. When it cannot be built the rest goes on without it and says so. SURFACE_NATIVE_METAL=0 leaves it out.
+NATIVE_METAL=()
+if [ "${SURFACE_NATIVE_METAL:-1}" != 0 ]; then NATIVE_METAL=(--native-metal "$WORK/cache/native-metal"); fi
 
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
@@ -379,7 +374,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --extra "$RUNNER_TEMP/wifi-log" \
     --extra "$RUNNER_TEMP/absent-service" \
     --extra "$RUNNER_TEMP/sound-device" \
-    ${NATIVE_METAL_EXTRA[@]+"${NATIVE_METAL_EXTRA[@]}"} \
+    ${NATIVE_METAL[@]+"${NATIVE_METAL[@]}"} \
     --out-trust "$RUNNER_TEMP/yoga-owner.trustcache"
 
 say "Build the kernel"
@@ -396,7 +391,7 @@ done
 gop="$UNIXNU_OUT_DIR/tree/drivers/GopFramebuffer"
 as_pinned "$gop"
 if [ "$SURFACE_GOP" = new ]; then
-    # Branch native-metal (2026-12-27): the framework's own revision. The setting that held the component back in earlier builds is
+    # Since 2026-12-28 (branch native-metal before): the framework's own revision. The setting that held the component back in earlier builds is
     # taken away, and the component is put at the revision the framework records for it, which the setting kept it from.
     git -C UniXNU config --unset submodule.drivers/GopFramebuffer.update 2>/dev/null || true
     gop_framework="$(git -C UniXNU ls-tree HEAD drivers/GopFramebuffer | awk '{print $3}')"

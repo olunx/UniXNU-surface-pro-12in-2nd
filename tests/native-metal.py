@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Branch native-metal: do the pieces that choose the native Metal plugin name the same things?
+"""Do the pieces that choose the native Metal plugin name the same things?
 
 The kernel publishes a bundle name and a class name for metal:1; the build script checks the bundle against the same two
 and builds one pinned revision without a830-direct; the menu has one entry that sets metal:1; the note in
@@ -39,5 +39,8 @@ assert with_metal == ['metal'], with_metal
 board = (root / 'board.toml').read_text()
 assert 'metal:1' not in board and 'surface-metal' not in board, 'the everyday start must not name the native plugin'
 local = (root / 'tools/build-local.sh').read_text()
-assert 'build-native-metal.py' in local and 'NATIVE_METAL_EXTRA' in local
+assert '--native-metal "$WORK/cache/native-metal"' in local
+# Built after the everyday plugin, whose steps bring the tools it needs, and its failure takes nothing else with it.
+addon = (root / 'tools/build-surface-gpu-addon-ci.py').read_text()
+assert addon.index('build_plugin(tree, plugin)') < addon.index('tools/build-native-metal.py\'') < addon.index("script('make-gpu-addon.py'") and 'the native Metal plugin was NOT built' in addon
 print(f'PASS: native Metal is one menu entry, bundle {tool.BUNDLE}, class {tool.PLUGIN_CLASS}, revision {tool.PIN["commit"][:7]} without a830-direct')

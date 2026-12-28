@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-An experimental port of macOS 27.3 to the **Microsoft Surface Pro 12-inch 2nd Edition** (model 2150, the 5G business model, Snapdragon X2 Plus `X2P-42-100`), built on [UniXNU](https://github.com/UniXNU/UniXNU). The system runs on the machine itself: the stock Surface UEFI starts the UniXNU loader from an external USB disk, and the loader starts Apple's open-source XNU kernel. It is not a virtual machine and not a remote desktop.
+An experimental port of macOS 27.3.1 to the **Microsoft Surface Pro 12-inch 2nd Edition** (model 2150, the 5G business model, Snapdragon X2 Plus `X2P-42-100`), built on [UniXNU](https://github.com/UniXNU/UniXNU). The system runs on the machine itself: the stock Surface UEFI starts the UniXNU loader from an external USB disk, and the loader starts Apple's open-source XNU kernel. It is not a virtual machine and not a remote desktop.
 
 Read these three parts first; the rest is reference:
 
@@ -16,7 +16,8 @@ Read these three parts first; the rest is reference:
 
 | | |
 | --- | --- |
-| Last build run on the machine | `e40043d` (branch `dev`, 2026-12-28); `main` is `9acee5b` |
+| Last build run on the machine | `e40043d` (branch `dev`, 2026-12-28, the macOS 27.3 beta 26C5035r); `main` is `9acee5b`, with that system too |
+| The system on `dev` now | macOS 27.3.1 (26C91) 🧪: merged on 2026-12-28, not run yet. A disk with the older system cannot be updated with it; it has to be made anew |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -59,7 +60,7 @@ Read these three parts first; the rest is reference:
 | Apple account | ✅ | Signing in works (iCloud and so on) |
 | Location | ✅ | Apple Maps finds the machine |
 | AirDrop | 🟡 | With Wi‑Fi on channel 149 the two sides find each other and a transfer starts; on other channels an iPhone hardly ever sees this machine, a new way is to be run |
-| Restart to Windows | ✅ | Key 3 in the boot menu, or one command; for one start only |
+| Restart to Windows | ✅ | Key 4 in the boot menu, or one command; for one start only |
 | Apple Music's own player | ❌ | Would need a forged Apple device attestation, which this project does not do; music.apple.com in a browser works |
 
 ### Optimisation
@@ -74,7 +75,7 @@ Read these three parts first; the rest is reference:
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
 | Sleep power | 🟡 | About 4 W with the cover closed; deeper sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | ⬜ | On the branch `native-metal`, never built |
+| Native Metal (no Vulkan in between) | 🧪 | On `dev`, an entry of its own (key 3), never built; the other entries do not use it |
 | On the internal disk beside Windows | 🧪 | Written, with its write switch locked |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
@@ -98,7 +99,7 @@ The detail of every item (which build, what was seen on the machine, which switc
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
 | `main` | The last state that ran on the machine; `dev` is merged in after it has |
-| `native-metal` | Native Metal, on its own, without touching `dev` |
+| `native-metal`, `macos-27.3.1` | Merged into `dev` on 2026-12-28, no longer updated on their own |
 
 **Get the code and build.** The repository has no prebuilt output; the build takes the system from Apple's restore image on your Mac.
 
@@ -155,13 +156,13 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Steps.**
 
-1. **Prepare.** In Windows, save your BitLocker recovery key; then switch Secure Boot off in the firmware settings. Have a USB 3 external disk ready (it will be erased). On the Mac, download Apple's restore image `UniversalMac_27.3_26C5035r_Restore.ipsw`.
+1. **Prepare.** In Windows, save your BitLocker recovery key; then switch Secure Boot off in the firmware settings. Have a USB 3 external disk ready (it will be erased). On the Mac, download Apple's restore image `UniversalMac_27.3.1_26C91_Restore.ipsw`.
 2. **Build.** The three commands of the part above. `--check` lists what is still missing, including the drivers to export from your own machine's Windows (the audio firmware exists only there). The build ends by printing `device repository : <commit>` and the next command.
-3. **Make the disk, the first time.** The disk is ERASED; `--list` shows the external disks.
+3. **Make the disk, the first time.** Run `UniXNU-surface-pro-12in-2nd/tools/add-macos-account.py` first: it makes the account that logs in on the Surface. The disk is ERASED; `--list` shows the external disks.
 
    ```sh
    sudo python3 UniXNU-surface-pro-12in-2nd/tools/make-surface-usb-disk.py \
-       --ipsw UniversalMac_27.3_26C5035r_Restore.ipsw --bundle bundles/surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
+       --ipsw UniversalMac_27.3.1_26C91_Restore.ipsw --bundle bundles/surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
    ```
 
 4. **Start.** Plug the disk into the Surface, switch on and start from USB. At the menu press **2** (the everyday entry); without a key the entry with everything under test starts. The account made at build time logs in by itself.
@@ -178,7 +179,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
    sudo python3 UniXNU-surface-pro-12in-2nd/tools/make-surface-usb-disk.py --dump-log surface-logs.zip
    ```
 
-7. **Back to Windows.** Start without the disk, or press 3 in the boot menu.
+7. **Back to Windows.** Start without the disk, or press 4 in the boot menu.
 
 The bundle you build holds the account you made and firmware that may not be passed on: keep it to yourself and do not upload it.
 
@@ -192,7 +193,7 @@ A number key starts its entry at once; without a key the first entry starts.
 | :-: | --- |
 | none | Everything under test, in one start: AirDrop, the cameras, a USB 3 device plugged in while running, and the record of a sleep. Otherwise as the everyday entry (**uses the SIM's data plan**) |
 | 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**) |
-| 3 | Under test (branch `native-metal` only): native Metal, NativeMetal built for the X2‑45 in place of Turnip, on the everyday start |
+| 3 | Under test: native Metal, NativeMetal built for the X2‑45 in place of Turnip, on the everyday start. It may not reach a desktop: restart and press 2 |
 | 4 | Windows, for this one start |
 
 The menu holds only the entries in use. Every other switch is still in the code and can be tried without a new build: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds an argument to every entry.

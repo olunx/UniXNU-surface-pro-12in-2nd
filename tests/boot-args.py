@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as temp:
     menu = tomllib.loads((root / 'boot-menu.toml').read_text())
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     # 2026-12-27, the owner: no key is everything under test, key 2 the everyday start and the way back, key 3 Windows; nothing else.
-    # Branch native-metal: one entry more, native Metal on the everyday start (likely to end without a desktop, so its own entry).
+    # Since 2026-12-28 on dev too: one entry more, native Metal on the everyday start (likely to end without a desktop, so its own entry).
     assert [v['id'] for v in menu['variant']] == ['day', 'metal'] and menu['windows'].startswith('4  ') and set(menu['variant'][0]['remove']) == {'surface-on', 'awdl'}
     assert entry['metal'] == entry['day'] + ',metal:1' and ask(entry['metal'], 'metal', 'gc', 'camera') == ['1', '0', '0']
     day = entry['day']
