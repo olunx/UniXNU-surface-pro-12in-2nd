@@ -6,15 +6,20 @@
 
 The change goes in at every place, once; the changed file is the one the build compiles; and by the component's own arithmetic, with
 the arrival boot 46 measured (37 to 39 ms on average, 61 at the most), a visit that was over as it began is now long enough for
-AirDrop's two needs: 14 ms left to send, and most of a sender's 64 ms slot to listen."""
+AirDrop's two needs: 14 ms left to send, and most of a sender's 64 ms slot to listen.
+And the rule for a device near by (surface_awdl_near), compiled and run over made-up minutes: AirDrop's channel comes up beside the network's when one is
+heard, stays ten seconds after it was heard last, a minute at the most, and rests then."""
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 device, module = Path(__file__).resolve().parents[1], Path(sys.argv[1]).resolve()
 script = (device / 'scripts/build-surface-wifi.py').read_text()
 names = {}
-exec(script[script.index('def airdrop_visits('):script.index("control = module / 'out/nw_cfg80211_control.c'")], names)
+exec(script[script.index('AIRDROP_NEAR = '):script.index("control = module / 'out/nw_cfg80211_control.c'")], names)
 source = (module / 'src/nw_awdl_bridge.c').read_text()
 changed = names['airdrop_visits'](source)
 assert changed != source and changed.count('g_awdl_arrive_ms') == 4
@@ -42,4 +47,57 @@ assert 37 <= mean <= 48
 share = (number['NW_AWDL_IDLE_DISCOVERY_DWELL'] + mean) / (number['NW_AWDL_IDLE_DISCOVERY_DWELL'] + mean + 480)
 assert 0.12 < share < 0.19 and 'peer_count == 0u ? 480u : NW_AWDL_STA_QUIET_ROC_GAP_MS' in changed
 assert changed[changed.index('if (coex->bulk_throughput)'):changed.index('if (coex->sta_active && !discovery_boost)')] == source[source.index('if (coex->bulk_throughput)'):source.index('if (coex->sta_active && !discovery_boost)')]
-print(f'PASS: AirDrop\'s visits: the time to arrive is added (now {mean} ms), a visit every half second while no device is known, {share:.0%} of the network\'s time')
+assert 'g_awdl_dp_mode = 4u;' in changed and changed.count('surface_awdl_near(') == 2 and changed.count('if (near_told != 0)') == 1
+# The lock is let go before anything is logged, and the rule is asked with it held, as every use of the neighbours is.
+body = changed[changed.index('  if (dp_mode == 4u && coex.connected) {\n    lx_shared_spin_lock'):changed.index('  bool hwdp_coex_ok = ')]
+assert body.index('spin_lock') < body.index('surface_awdl_near(') < body.index('spin_unlock') < body.index('lx_log')
+compiler = shutil.which('clang') or shutil.which('cc')
+rule = '''#include <stdbool.h>
+#include <stdint.h>
+#include <assert.h>
+#include <stdio.h>
+''' + names['AIRDROP_NEAR'] + '''
+int main(void) {
+  uint64_t hold = 0;
+  unsigned begun = 0, ended = 0;
+  /* Nobody near: nothing, for five minutes. */
+  for (uint64_t t = 1000; t < 300000; t += 8) { assert(surface_awdl_near(t, false, true, &hold) == 0); assert(hold == 0); }
+  /* One frame, the device known for five seconds after it (the component's own time): up at once, down ten seconds after those. */
+  for (uint64_t t = 300000; t < 330000; t += 8) {
+    const int told = surface_awdl_near(t, t < 305000, true, &hold);
+    if (told > 0) { begun++; assert(t == 300000); }
+    if (told < 0) { ended++; assert(t > 314900 && t < 315100); }
+  }
+  assert(begun == 1 && ended == 1);
+  /* Somebody's telephone, there all the time for ten minutes: never longer than 70 s at a stretch, and at rest for at least 40 s after each. */
+  uint64_t from = 0, longest = 0, least = ~0ull, last = 0;
+  for (uint64_t t = 400000; t < 1000000; t += 8) {
+    const int told = surface_awdl_near(t, true, true, &hold);
+    if (told > 0) { from = t; if (last && t - last < least) least = t - last; }
+    if (told < 0) { last = t; if (t - from > longest) longest = t - from; }
+  }
+  assert(longest > 60000 && longest < 71000 && least >= 40000 && least < 50000);
+  /* AirDrop off: never. The switch at 0: never. At 2: always while AirDrop is on, with nobody near. */
+  hold = 0;
+  for (uint64_t t = 2000000; t < 2100000; t += 8) { (void)surface_awdl_near(t, true, false, &hold); assert(hold == 0); }
+  surface_awdl_near_way = 0;
+  for (uint64_t t = 2100000; t < 2200000; t += 8) { (void)surface_awdl_near(t, true, true, &hold); assert(hold == 0); }
+  surface_awdl_near_way = 2;
+  for (uint64_t t = 2200000; t < 2500000; t += 8) { (void)surface_awdl_near(t, false, true, &hold); assert(t < hold); }
+  assert(surface_awdl_own_channel(5745) && surface_awdl_own_channel(2437) && surface_awdl_own_channel(5220) && !surface_awdl_own_channel(5260) && !surface_awdl_own_channel(0));
+  return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as folder:
+    file = Path(folder) / 'near.c'
+    file.write_text(rule)
+    subprocess.run([compiler, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(file), '-o', str(file.with_suffix(''))], check=True)
+    subprocess.run([str(file.with_suffix(''))], check=True)
+    # The whole changed file, when the component is prepared (tools/prepare.sh): compiled as its own test does.
+    if (module / 'out/cfg80211').is_dir():
+        changed_file = Path(folder) / 'nw_awdl_bridge.c'
+        changed_file.write_text(changed)
+        subprocess.run([compiler, '-c', '-std=gnu11', '-O1', '-Wall', '-Wno-incompatible-pointer-types', '-Wno-pointer-sign', '-Wno-macro-redefined', '-Wno-unused', '-Werror=implicit-function-declaration',
+                        '-Werror=return-type', '-DCONFIG_CFG80211=1', '-DCONFIG_MAC80211=1', '-include', 'lx_pci.h', *(f'-I{module / d}' for d in ('shim/include', 'include', 'src', 'out/pinned', 'out', 'out/cfg80211')),
+                        str(changed_file), '-o', str(Path(folder) / 'nw_awdl_bridge.o')], check=True)
+print(f'PASS: AirDrop\'s visits: the time to arrive is added (now {mean} ms), a visit every half second while no device is known, {share:.0%} of the network\'s time; a device near by has its channel beside the network\'s, at most a minute at a time')

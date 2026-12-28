@@ -62,9 +62,9 @@ int surface_exposure_next(struct surface_exposure *light, const uint32_t mean[4]
 /* The same picture as two planes, brightness and colour (BT.709, 16 to 235: what macOS calls 420v). `width` x `height`: of the picture
  * that comes out, from the raw one's part that begins at (left, top). `thirds` 0: pixel for pixel. 1: three pixels of the raw picture
  * become two, across and down (1920x1080 to 1280x720), each a third of the way mixed with its neighbour. Rows `from` to `to` alone are made, both
- * even, so that several threads can share a picture. 0, or 1 when something does not fit (nothing is written then). */
+ * even, so that several threads can share a picture. `mirror`: left and right change places. 0, or 1 when something does not fit (nothing is written then). */
 int surface_colour_420(const struct surface_colour *colour, const struct surface_colour_raw *raw, uint32_t left, uint32_t top, uint32_t width,
-                       uint32_t height, int thirds, uint32_t from, uint32_t to, uint8_t *light, uint32_t light_stride, uint8_t *tint, uint32_t tint_stride);
+                       uint32_t height, int thirds, int mirror, uint32_t from, uint32_t to, uint8_t *light, uint32_t light_stride, uint8_t *tint, uint32_t tint_stride);
 #endif
 
 #ifdef __cplusplus

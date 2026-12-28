@@ -35,6 +35,12 @@
  *                                                same pattern by name, 2 red green / green blue, 3 blue green / green red, 4 green
  *                                                blue / red green. For finding out by eye; close the program showing the camera and
  *                                                open it again.
+ *     sudo sysctl kern.surface_camera_mirror=1   the front camera's picture turned round left to right, for everything macOS does with it
+ *                                                (what is recorded and what others see too: writing reads backwards); 0 as the sensor
+ *                                                sees. Read with every picture.
+ *     sudo sysctl kern.surface_airdrop_near=N    AirDrop while the network is on a channel it does not use (scripts/build-surface-wifi.py):
+ *                                                1 its channel beside the network's while a device is near, a minute at the most; 0 short
+ *                                                visits alone, as before; 2 beside the network's all the time AirDrop is on (slower network).
  * Built with the BSD side's flags, as surface_cell_ctl.c is. */
 #include <sys/param.h>
 #include <sys/sysctl.h>
@@ -46,6 +52,8 @@ int surface_volume_swap = 0;
 int surface_dp_stage = 0;
 int surface_camera_way = 0;
 int surface_camera_pattern = 0;
+int surface_camera_mirror = 0;
+extern unsigned int surface_awdl_near_way;                     /* the Wi-Fi component's, 1 */
 extern int surface_inner_do(int);
 extern int surface_inner_percent(void);
 extern int surface_inner_running(void);
@@ -153,6 +161,8 @@ SYSCTL_PROC(_kern, OID_AUTO, surface_inner_percent, CTLTYPE_INT | CTLFLAG_RD | C
 SYSCTL_PROC(_kern, OID_AUTO, surface_windows, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_windows, "I", "The next start goes to Windows, once (1)");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_way, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_way, 0, "Cameras for macOS described as built in (0), as added cameras (1), or none (2)");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_pattern, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_pattern, 0, "The cameras' colour pattern for macOS: 0 the port's own, 1 to 4 by hand");
+SYSCTL_INT(_kern, OID_AUTO, surface_camera_mirror, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_mirror, 0, "The front camera's picture as the sensor sees it (0) or turned round left to right (1)");
+SYSCTL_INT(_kern, OID_AUTO, surface_airdrop_near, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_awdl_near_way, 0, "AirDrop's channel beside the network's: 1 while a device is near, 0 never, 2 always");
 SYSCTL_INT(_kern, OID_AUTO, surface_volume_swap, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_volume_swap, 0, "The two volume buttons turned round (1) or not (0)");
 SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_cpu_governor, 0, "Processor speed follows the load (1) or stays at its ceiling (0)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_temp_chip, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_temp, "I", "The chip's hottest temperature sensor, tenths of a degree C");
