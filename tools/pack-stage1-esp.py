@@ -158,9 +158,9 @@ def main():
     parser.add_argument('--secure-boot', type=Path, help='directory with shimaa64.efi, mmaa64.efi (tools/fetch-shim.py) and mok.cer '
                         '(tools/sign-boot.py): shim starts first, and --unixnu-efi and --darwinboot-efi are the signed programs')
     parser.add_argument('--output-dir', required=True, type=Path)
-    parser.add_argument('--unique-chip-id', default='0x1122334455667788')
-    parser.add_argument('--identity', type=Path, help="the owner's private file of tools/make-identity.py: its three values travel in the device "
-                        'tree under names of this port, and the kernel uses them only with the switch "id"')
+    parser.add_argument('--unique-chip-id', help='default: CHIP of the --identity file, else the number common to all builds')
+    parser.add_argument('--identity', type=Path, help="the owner's private file of tools/make-identity.py: serial number, board number and ROM travel "
+                        'in the device tree under names of this port, and the kernel uses them only with the switch "id"; CHIP is the chip number')
     args = parser.parse_args()
     usb_root = args.root_policies is not None
     if usb_root != (args.data_seed is not None) or usb_root != (args.trust_cache is not None):
@@ -215,17 +215,23 @@ def main():
     sys.path.insert(0, str(unixnu_root / 'scripts'))
     from unixnu import devicetree  # noqa: E402
 
+    import runpy
+    identity = runpy.run_path(str(Path(__file__).resolve().parent / 'make-identity.py'))
+    chip_id = args.unique_chip_id or identity['COMMON_CHIP']
     if args.identity is not None:
         # Under names nothing reads (patches/xnu/surface-own-identity.patch puts them in place, with the switch only). No value is printed.
-        import runpy
-        identity = runpy.run_path(str(Path(__file__).resolve().parent / 'make-identity.py'))
         try:
-            own = identity['properties'](identity['read'](args.identity))
+            values = identity['read'](args.identity)
         except (OSError, ValueError) as error:
             raise SystemExit(f'identity: {args.identity} is not usable ({error})')
+        own = identity['properties'](values)
+        if args.unique_chip_id is None:
+            chip_id = identity['chip_id'](values)
+        elif 'CHIP' in values:
+            parser.error('--unique-chip-id and an --identity file with its own CHIP: only one of them can be used')
         board_config.setdefault('adt', {}).setdefault('root', {}).setdefault('bytes', {}).update(own)
         print(f'identity: {len(own)} values of {args.identity} are in the device tree (used only with the switch "id")')
-    adt_bytes = devicetree.generate(dtb_path, board_config, unique_chip_id=args.unique_chip_id,
+    adt_bytes = devicetree.generate(dtb_path, board_config, unique_chip_id=chip_id,
                                    root_policies=usb_root, data=usb_root, trust=usb_root,
                                    addon=args.gpu_addon is not None)
 
@@ -379,7 +385,8 @@ def main():
         'usb_root_extent_required': usb_root,
         'build': json.loads(args.build_note) if args.build_note else {},
         'boot_logs': 1,          # the kernel takes surface-logs= (package/yoga-usb/YogaBootLog.cpp)
-        'unique_chip_id': args.unique_chip_id,
+        # Which kind, not the number: the manifest is printed into the build's log, and the number is this machine's own.
+        'unique_chip_id': 'common' if int(chip_id, 16) == int(identity['COMMON_CHIP'], 16) else 'own',
         'files': {p.relative_to(out_dir).as_posix(): p.stat().st_size for p in files},
         'sha256': hashes,
     }
