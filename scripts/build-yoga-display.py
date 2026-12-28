@@ -10,10 +10,14 @@ tree = Path(__file__).resolve().parents[1]
 device = Path(os.environ['UNIXNU_DEVICE']).resolve()
 ref = Path(os.environ['YOGA_DISPLAY_REFERENCE']).resolve() / 'scripts'
 builder = ref / 'build-gop-legacy-display-27.py'
-abi_path = ref / 'legacy-display-26C5035r.json'
+# Where Apple's kernel collection of this system has what these drivers bind to: sheng's tables of 26C5035r, carried over by
+# tools/read-new-system.py (abi/README.md).
+BUILD, KERNELCACHE = '26C91', '0c825660283362c6cfaf03a042f4d3e819d1c83d75b9d8fef980db0965157b87'
+tables = device / 'abi' / BUILD
+abi_path = tables / f'legacy-display-{BUILD}.json'
 probe = device / 'package/yoga-usb/YogaDisplay.cpp'
-if json.loads(abi_path.read_text())['kernelcache_sha256'] != 'd1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9':
-    raise SystemExit('Wrong 26C5035r display fixture')
+if json.loads(abi_path.read_text())['kernelcache_sha256'] != KERNELCACHE:
+    raise SystemExit(f'Wrong {BUILD} display fixture')
 # Keep the public GopFramebuffer build and fixed ABI bindings. The rest of
 # this board-specific script builds unrelated peripherals for SM8550.
 fixture = json.loads(abi_path.read_text())
@@ -25,6 +29,7 @@ recipe = recipe[:recipe.index('# The keystore state service')]
 for old, new in [
     ("Path(__file__).resolve().with_name(f'legacy-display-{BUILD}.json')", "yoga_abi"),
     ("ROOT / 'kits/sheng/LegacyDisplayProbe.cpp'", "yoga_probe"),
+    ("('26C5035r', True)", f"('{BUILD}', True)"),     # the recipe names the systems it was reviewed for; the class is the same here (abi/README.md)
 ]:
     if recipe.count(old) != 1:
         raise SystemExit('Unexpected display recipe ' + old)
@@ -554,10 +559,10 @@ def emit_collection_bindings(out_dir, prefix, used, bindings_map):
 extra_objects = []
 extra_sources = [scale_header]
 
-# SoftwareAES (IOAESAccelerator) for macOS 26C5035r: unblocks AppleImage4 on /defaults.
+# SoftwareAES (IOAESAccelerator) for macOS: unblocks AppleImage4 on /defaults.
 aes_out = out / 'software-aes'
 aes_out.mkdir(parents=True, exist_ok=True)
-aes_abi_path = ref / 'software-aes-26C5035r.json'
+aes_abi_path = tables / f'software-aes-{BUILD}.json'
 aes_abi = json.loads(aes_abi_path.read_text())
 require(aes_abi['kernelcache_sha256'] == ctx['abi']['kernelcache_sha256'], 'AES fixture of the same collection')
 require(int(aes_abi['instance_size'], 16) == 0x120, 'IOAESAccelerator instance size of OriginalAESABI.h')
@@ -598,10 +603,10 @@ extra_objects += [aes_late, *aes_bind_objs, aes_out / 'YogaSoftwareAes.o']
 extra_sources += [aes_abi_path, aes_src, tree / 'drivers/SoftwareAES/OriginalAESABI.h', aes_probe]
 print(f'Yoga SoftwareAES: {len(aes_used)} original bindings, {aes_vt} matches {len(aes_slots)} diversities')
 
-# Minimal en0 IOEthernetController for macOS 26C5035r: supplies MAC for IOTimeSyncFamily / clocksyncd / WindowServer.
+# Minimal en0 IOEthernetController for macOS: supplies MAC for IOTimeSyncFamily / clocksyncd / WindowServer.
 eth_out = out / 'ethernet'
 eth_out.mkdir(parents=True, exist_ok=True)
-eth_abi_path = ref / 'net-ether-26C5035r.json'
+eth_abi_path = tables / f'net-ether-{BUILD}.json'
 eth_abi = json.loads(eth_abi_path.read_text())
 require(eth_abi['kernelcache_sha256'] == ctx['abi']['kernelcache_sha256'], 'Ethernet fixture of the same collection')
 macsdk = run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
@@ -732,7 +737,7 @@ print(f'Yoga Ethernet: {len(eth_used)} original bindings, {eth_vt} matches {len(
 # family of the collection through the reference's fixture, as the reference does for its own keyboard cover.
 hid_out = out / 'usb-input'
 hid_out.mkdir(parents=True, exist_ok=True)
-hid_abi_path = ref / 'hid-device-26C5035r.json'
+hid_abi_path = tables / f'hid-device-{BUILD}.json'
 hid_abi = json.loads(hid_abi_path.read_text())
 require(hid_abi['kernelcache_sha256'] == ctx['abi']['kernelcache_sha256'], 'HID fixture of the same collection')
 hid_tag = 'IOHIDFamily-2238.120.5'

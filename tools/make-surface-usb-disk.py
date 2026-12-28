@@ -2,7 +2,7 @@
 """Prepare the external USB system disk for the Surface Pro 12-inch 2nd Edition port, on macOS.
 
     sudo python3 make-surface-usb-disk.py --list
-    sudo python3 make-surface-usb-disk.py --ipsw UniversalMac_27.3_26C5035r_Restore.ipsw \
+    sudo python3 make-surface-usb-disk.py --ipsw UniversalMac_27.3.1_26C91_Restore.ipsw \
         --bundle surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
     sudo python3 make-surface-usb-disk.py --update-loader --bundle surface-pro-12in-2nd-usb-root-esp.zip
     sudo python3 make-surface-usb-disk.py --update-loader --new-data --bundle surface-pro-12in-2nd-usb-root-esp.zip
@@ -68,13 +68,13 @@ HEADER_SIZE = 4096
 HASH_OFFSET = HEADER_SIZE - 32
 CHUNK = 8 * MIB
 
-# macOS 27.3 (26C5035r): image members of the IPSW with the digests of the decrypted images, as pinned
-# in UniXNU profiles/os/macos-27.3-26C5035r/profile.toml [root]. The root policies in the CI bundle are
+# macOS 27.3.1 (26C91): image members of the IPSW with the digests of the decrypted images, as pinned
+# in tools/add-os-profile.py. The root policies in the CI bundle are
 # built from the same digests.
 WINDOWS = (
-    ('OS', '141-22233-021', '40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70'),
-    ('SystemOS', '141-22145-021', '14330ed990fe7022114b10718f4defe3049d49b6e5d52fd3ac71a487541cd1f3'),
-    ('App', '141-22106-021', '797bb1e07e354e80e75d3be2658d8f586b343dbdc05cb93cb880e772ab0d23d1'),
+    ('OS', '141-78788-090', 'efda5932e82e16be774cc93f6fb75072dfc8033f44f2c4a7bcfd0ebc90679f02'),
+    ('SystemOS', '141-78703-092', 'fb1c25bc24936addb7dbf524db6d57fb552abf5fdb4598d2631bbd28d5d2c4fc'),
+    ('App', '141-78526-093', 'dce4486e4d8e380b32fff4500e10c60cd97ede2dccfa8a5e2b63f7a85d31a326'),
 )
 
 TYPE_ESP = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
@@ -303,7 +303,7 @@ def prepare_images(ipsw_path, work):
                 actual = sha256_file(plain)
                 if actual != pinned:
                     raise Refused(f'{name}: {plain.name} has SHA-256 {actual}, the pinned image is {pinned}. '
-                                  'This is not the 26C5035r image the kernel was built for.')
+                                  'This is not the 26C91 image the kernel was built for.')
                 stamp.write_text(f'{pinned} {plain.stat().st_size}\n')
             size = plain.stat().st_size
             if not size or size % SECTOR:
@@ -313,6 +313,18 @@ def prepare_images(ipsw_path, work):
         if archive is not None:
             archive.close()
     return images
+
+
+def check_system(header):
+    """The system on a disk against the one this version's kernel is built for, from the header in front of the system images. A kernel
+    does not start another release's system (the owner-signed policies name each image), and two disks with different ones are in use."""
+    there = {}
+    for index in range(min(int.from_bytes(header[12:16], 'little'), 8)):
+        name, _, _, _, _, digest = struct.unpack_from('<32sQQII32s40x', header, 24 + 128 * index)
+        there[name.rstrip(b'\0').decode(errors='replace')] = digest.hex()
+    if there != {name: digest for name, _, digest in WINDOWS}:
+        raise Refused('This disk has another macOS release on it than the one this version of the port is for. Nothing was changed. '
+                      'For the disk with the other release, use the branch it was made from; to put this release on it, make the disk anew (--ipsw).')
 
 
 # --- root window image ----------------------------------------------------------------------------
@@ -942,7 +954,7 @@ def storage_arguments(starts, total_bytes, log_id, archive=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--list', action='store_true', help='list external physical disks and exit')
-    parser.add_argument('--ipsw', type=Path, help='UniversalMac_27.3_26C5035r_Restore.ipsw')
+    parser.add_argument('--ipsw', type=Path, help='UniversalMac_27.3.1_26C91_Restore.ipsw')
     parser.add_argument('--bundle', type=Path, help='the usb-root-esp artifact of the CI run (zip or directory)')
     parser.add_argument('--disk', help='target whole disk, for example disk4 (optional with --update-loader and --dump-log)')
     parser.add_argument('--work', type=Path, help='directory for the extracted images (default: beside the IPSW)')
@@ -1024,6 +1036,7 @@ def main():
                 fd = open_disk(name, write=False)
                 try:
                     parts = inspect_disk(fd)[0]
+                    check_system(read_at(fd, parts[2][0] * SECTOR, HEADER_SIZE))
                     state = data_state(fd, parts, seed)
                     place = plan_data(fd, parts, seed[0]) if args.new_data else None
                 finally:

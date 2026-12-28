@@ -220,6 +220,8 @@ done < <(git -C UniXNU config -f .gitmodules --get-regexp '^submodule\..*\.path$
 
 # The one change to the framework itself (patches/unixnu/adt-apple-phandle.patch says what and why).
 git -C UniXNU apply "$DEVICE/patches/unixnu/adt-apple-phandle.patch"
+# The system this port runs, which the framework does not describe at this revision: macOS 27.3.1 (tools/add-os-profile.py).
+python3 "$DEVICE/tools/add-os-profile.py" UniXNU
 
 # Wi-Fi: the radio's driver, and the project whose network side presents it to this macOS (scripts/build-yoga-display.py, tools/build-wifi-service.py).
 while read -r repository revision directory; do

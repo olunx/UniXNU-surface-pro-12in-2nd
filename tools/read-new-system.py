@@ -5,7 +5,7 @@
     read-new-system.py --ipsw UniversalMac_27.3.1_26C91_Restore.ipsw --work ~/surface-macos-build --out ~/surface-macos-build/logs/system-26C91
 
 It reads only the image and the framework's checkout, writes to OUT and to the framework's cache for this system
-(UniXNU/out/ipsw/<build>, where the build looks later, about 17 GB), attaches the unpacked system image read-only for one file, and
+(UniXNU/out/ipsw/<build>, where the build looks later, about 32 GB), attaches the unpacked system image read-only for one file, and
 touches no disk. OUT gets:
 
     pins.json        checksums of the trust caches, the kernel collection and the three system images, and the images' APFS volume numbers
@@ -43,8 +43,11 @@ class Stop(Exception):
 
 
 def digest(path):
+    result = hashlib.sha256()
     with open(path, 'rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        while block := stream.read(8 << 20):
+            result.update(block)
+    return result.hexdigest()
 
 
 class Collection:
@@ -260,6 +263,9 @@ def read_image(ipsw, work, out):
     context = Context(ipsw, framework, version, build)
     source = reader.Ipsw(context)
     pins = {'version': version, 'build': build, 'trust': {}, 'members': {}}
+    needed, free = sum(source.info(c)[1] * (2 if source.member(c).endswith('.aea') else 1) for _, c in IMAGES), shutil.disk_usage(framework).free
+    if not (source.cache / 'images-read').is_file() and free < needed + (8 << 30):
+        raise Stop(f'{needed / 1e9:.0f} GB are needed for the unpacked system images and some to spare; {free / 1e9:.0f} GB are free')
 
     # The kernel collections, and the tables: the quick part, and the one that may end the run.
     old_path = framework / f'out/ipsw/{OLD}/kernelcache.decompressed'
@@ -295,18 +301,22 @@ def read_image(ipsw, work, out):
         if key == 'os':
             system = plain
     (out / 'pins.json').write_text(json.dumps(pins, indent=2) + '\n')
+    (source.cache / 'images-read').write_text('')
 
-    # The Bluetooth service: one file of the system image, attached read-only.
+    # The Bluetooth service: one file of the system image, attached read-only (with the administrator's password if it does not work without).
     with tempfile.TemporaryDirectory() as mount:
-        attached = subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, '-plist', system], capture_output=True)
+        for admin in ([], ['sudo']):
+            attached = subprocess.run([*admin, 'hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, '-plist', system], stdout=subprocess.PIPE, stderr=subprocess.PIPE if not admin else None)
+            if not attached.returncode:
+                break
         if attached.returncode:
-            print('the system image cannot be attached as this user; the Bluetooth service is left out:', attached.stderr.decode(errors='replace').strip()[-200:])
+            print('the system image cannot be attached; the Bluetooth service is left out')
         else:
             try:
                 shutil.copyfile(Path(mount) / 'usr/sbin/bluetoothd', out / 'bluetoothd')
                 pins['bluetoothd_sha256'] = digest(out / 'bluetoothd')
             finally:
-                subprocess.run(['hdiutil', 'detach', mount], capture_output=True)
+                subprocess.run([*admin, 'hdiutil', 'detach', mount], capture_output=True)
     (out / 'pins.json').write_text(json.dumps(pins, indent=2) + '\n')
     return pins
 

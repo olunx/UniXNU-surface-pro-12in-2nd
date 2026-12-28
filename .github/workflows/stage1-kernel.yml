@@ -89,6 +89,7 @@ jobs:
           set -euo pipefail
           # The one change to the framework itself (the patch file says what and why).
           git apply ../UniXNU-surface-pro-12in-2nd/patches/unixnu/adt-apple-phandle.patch
+          python3 ../UniXNU-surface-pro-12in-2nd/tools/add-os-profile.py .
           ./unixnu defconfig surface_pro_12in_2nd_macos_defconfig -D ../UniXNU-surface-pro-12in-2nd
           ./unixnu status --json
           ./unixnu fetch
@@ -136,8 +137,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/m2v-target
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3.1-26C91/surface_pro_12in_2nd_macos/tree/build/m2v-target
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3.1-26C91/surface_pro_12in_2nd_macos/tree/build/mesa-tu-macos27
           key: surface-turnip-macos27-${{ hashFiles('UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py', 'UniXNU-surface-pro-12in-2nd/patches/mesa-surface/*.patch') }}
           restore-keys: |
             surface-turnip-macos27-
@@ -155,11 +156,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/xnu/ios-obj
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/build/xnu/obj
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/.cache/fakeroot
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/tree/.cache/xnu-work
-            UniXNU/out/surface-pro-12in-2nd/macos-27.3-26C5035r/surface_pro_12in_2nd_macos/xnu-inputs.json
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3.1-26C91/surface_pro_12in_2nd_macos/tree/build/xnu/ios-obj
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3.1-26C91/surface_pro_12in_2nd_macos/tree/build/xnu/obj
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3.1-26C91/surface_pro_12in_2nd_macos/tree/.cache/fakeroot
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3.1-26C91/surface_pro_12in_2nd_macos/tree/.cache/xnu-work
+            UniXNU/out/surface-pro-12in-2nd/macos-27.3.1-26C91/surface_pro_12in_2nd_macos/xnu-inputs.json
           key: yoga-xnu-v2-4a9aab7-${{ hashFiles('UniXNU-surface-pro-12in-2nd/feeds.toml', 'UniXNU-surface-pro-12in-2nd/configs/surface_pro_12in_2nd_macos_defconfig', 'UniXNU-surface-pro-12in-2nd/patches/**') }}
           restore-keys: |
             yoga-xnu-v2-4a9aab7-
