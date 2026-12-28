@@ -11,7 +11,7 @@ FILE       abi/<build>/bluetooth-adapter.json: every place's new address, the ne
 The owner's one exception to "no program of Apple's is changed" is this daemon (AGENTS.md), and the component pins it by checksum, so
 a new release needs its places again. Nothing is judged here: the two files are laid side by side by machine. Functions whose
 instructions are the same but for the addresses in them are pairs; between two pairs the rest is aligned instruction by instruction. An
-address in the code is carried over only with its surroundings unchanged; an address in the data is where the paired instructions
+address in the code is carried over only with its surroundings in the same function unchanged; an address in the data is where the paired instructions
 that name it point in the new file, and all of them must agree, or, if none names it, where both of its nearest named neighbours of the
 same section moved by the same distance and the bytes there are the same. Whatever does not come out so ends the tool, by name.
 """
@@ -144,6 +144,7 @@ def carry(component, old_path, new_path):
     def section(image, address):
         return next((s for s in image.sections if s['address'] <= address < s['address'] + s['size']), None)
     known = sorted(x for x, y in votes.items() if len(y) == 1 and not old.start <= x < old.end)
+    starts, whole = [a for a, _ in old.functions], {a for a, _ in same}
     names = {address: name for name, address in old.image.stubs.items()}
 
     def moved(address):
@@ -151,11 +152,12 @@ def carry(component, old_path, new_path):
         if old.start <= address < old.end:
             if address not in code:
                 return None, 'its instruction has no counterpart'
+            home = bisect.bisect_right(starts, address) - 1
             for step in range(-AROUND, AROUND + 1):
                 near = address + 4 * step
-                if old.start <= near < old.end and code.get(near) != code[address] + 4 * step:
+                if old.functions[home][0] <= near < old.functions[home][1] and code.get(near) != code[address] + 4 * step:
                     return None, f'the instruction {step:+d} from it is another one'
-            return code[address], 'code, its surroundings the same'
+            return code[address], 'code, its function the same' if home in whole else 'code, its surroundings the same, ITS FUNCTION CHANGED ELSEWHERE'
         if address in names:
             return (new.image.stubs[names[address]], f'the import {names[address]}') if names[address] in new.image.stubs else (None, 'the import is gone')
         home = section(old.image, address)
