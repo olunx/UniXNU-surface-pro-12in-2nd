@@ -3,6 +3,7 @@
 """Give the framework's checkout the description of macOS 27.3.1 (26C91), which it does not have at the revision this port pins.
 
     add-os-profile.py UNIXNU [--tables DIR]
+    add-os-profile.py UNIXNU --pointers        once the framework has fetched its components: the prelink step's reviewed pointers
 
 Apple's kernel of 27.3.1 is the one of 27.3 (26C62), and that differs from the beta this port started with (26C5035r) in where things
 are, not in what they are. So the framework's own description of 26C5035r is taken as it stands in the checkout, its kernel patches with
@@ -61,11 +62,37 @@ def convert(text):
     return text
 
 
+def pointers(framework, tables):
+    """XnuPrelink pairs an extension's pointers into the kernel by name. Three are reviewed one by one, per release: two of FairPlay's that
+    point into the middle of a variable, without which the step ends (2026-12-28), and AMFI's page shift, without which it does not end:
+    the system then panics when it starts launchd. So the list for the release must be there, and have what the old one has."""
+    fixtures = framework / 'kits/XnuPrelink/fixtures'
+    old, table = fixtures / f'fileset-{OLD.rsplit("-", 1)[1]}-symbols.json', tables / f'fileset-{BUILD}-symbols.json'
+    if not old.is_file():
+        raise SystemExit(f'{old} is missing: the framework has not fetched its components, or keeps the reviewed pointers elsewhere')
+    was, now = json.loads(old.read_text()), json.loads(table.read_text())
+
+    def kinds(record):
+        return sorted((s['native_symbol'], s.get('addend', 0)) for s in record['sites'])
+    if now['inputs'] != {'kernelcache_sha256': KERNELCACHE, 'entry': 'com.apple.kernel'}:
+        raise SystemExit(f'{table} is of another kernel collection')
+    if kinds(was) != kinds(now) or set(was) != set(now):
+        raise SystemExit(f'the framework has other reviewed pointers for {OLD} than {table.name}: tools/read-new-system.py has to run again')
+    target = fixtures / table.name
+    if target.exists() and json.loads(target.read_text())['inputs'] != now['inputs']:
+        raise SystemExit(f'{target} is of another kernel collection')
+    shutil.copyfile(table, target)
+    print(f'{NEW}: {len(now["sites"])} reviewed pointers for the prelink step')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('unixnu', type=Path)
     parser.add_argument('--tables', type=Path, default=Path(__file__).resolve().parents[1] / 'abi' / BUILD)
+    parser.add_argument('--pointers', action='store_true', help='only the prelink step\'s reviewed pointers')
     args = parser.parse_args()
+    if args.pointers:
+        return pointers(args.unixnu, args.tables)
     missing = [key for key, value in ROOT.items() if not value]
     if missing:
         raise SystemExit(f'not known yet: {", ".join(missing)} (tools/read-new-system.py)')

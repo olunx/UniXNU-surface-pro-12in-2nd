@@ -223,7 +223,50 @@ def carry(old, new, sheng, framework, build, out):
     table = move.accelerator(json.loads((framework / f'scripts/data/ioaccelerator-base-abi-{OLD}.json').read_text()), build)
     (out / f'ioaccelerator-base-abi-{build}.json').write_text(json.dumps(table, indent=2) + '\n')
     counts['ioaccelerator-base-abi'] = move.done
+    table = sites(old, new, json.loads((framework / f'kits/XnuPrelink/fixtures/fileset-{OLD}-symbols.json').read_text()), build)
+    (out / f'fileset-{build}-symbols.json').write_text(json.dumps(table, indent=1) + '\n')
+    counts['reviewed pointers'] = len(table['sites'])
     return counts
+
+
+def sites(old, new, source, build):
+    """The prelink step's reviewed pointers (XnuPrelink fixtures/fileset-<build>-symbols.json): single pointers of an extension that names
+    alone do not pair, or pair with the wrong object. A pointer has no name of its own, so it is found by what it points to: the same
+    extension's one pointer to the same place (a kernel name and the bytes behind it)."""
+    if source['inputs']['kernelcache_sha256'] != old.sha256:
+        raise Stop('the reviewed pointers are of another collection')
+    kernel = source['inputs']['entry']
+
+    def owner(collection, address):
+        return [part for part, image in collection.parts.items() if part != kernel
+                and any(s['size'] and s['name'] != '__LINKEDIT' and s['va'] <= address < s['va'] + s['size'] for s in image.segments)]
+
+    def place(collection, address, name):
+        """The section an address is in."""
+        section = collection.parts[name].section(address)
+        return section['segment'], section['name']
+
+    result = json.loads(json.dumps(source))
+    result['inputs']['kernelcache_sha256'] = new.sha256
+    for entry in result['sites']:
+        at = int(entry['site'], 16)
+        target, (part,) = old.pointers[at][0], owner(old, at)
+        starts = [(a, n) for a in range(target, target - 8, -1) for p, n in old.names.get(a, ()) if p == kernel]
+        if not starts:
+            raise Stop(f'{entry["site"]} points to {target:#x}, at or behind no name of the kernel')
+        start, name = starts[0]
+        there = new.places[kernel].get(name, set())
+        if len(there) != 1:
+            raise Stop(f'{name}: {len(there)} places in the new collection')
+        wanted = there.pop() + target - start
+        was = [a for a, p in old.pointers.items() if p[0] == target and owner(old, a) == [part]]
+        now = [a for a, p in new.pointers.items() if p[0] == wanted and owner(new, a) == [part]]
+        if was != [at] or len(now) != 1 or place(old, at, part) != place(new, now[0], part):
+            raise Stop(f'{part}: {len(was)} pointers to {name}+{target - start} in the old collection, {len(now)} in the new one')
+        entry['site'] = f'{now[0]:#x}'
+        entry['evidence'] = (f'{build}: carried over from {OLD} (site {at:#x}) by tools/read-new-system.py of the Surface Pro 12-inch port: the only '
+                             f'pointer of {part} to {name}+{target - start}, in the same section. What was reviewed for {OLD}: ' + entry['evidence'])
+    return result
 
 
 def volume_numbers(path):

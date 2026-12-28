@@ -42,6 +42,14 @@ if pending or bundles == {'002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e19
     raise SystemExit(f'NOT READY TO BUILD: tools/read-new-system.py has not been run for {profile["BUILD"]} yet (volume numbers {pending}, trust bundle, tables)')
 for name in ('legacy-display', 'software-aes', 'net-ether', 'hid-device', 'ioaccelerator-base-abi'):
     assert json.loads((tables / f'{name}-{profile["BUILD"]}.json').read_text())['kernelcache_sha256'] == profile['KERNELCACHE'], name
+# The prelink step's reviewed pointers. Without FairPlay's two the step ends; without AMFI's it does not, and the system panics as launchd starts.
+pointers = json.loads((tables / f'fileset-{profile["BUILD"]}-symbols.json').read_text())
+assert pointers['inputs'] == {'kernelcache_sha256': profile['KERNELCACHE'], 'entry': 'com.apple.kernel'}
+assert sorted((s['native_symbol'], s.get('addend', 0)) for s in pointers['sites']) == [('_ipc_kernel_map', 4), ('_kernel_map', 4), ('_unixnu_kernel_stack_shift', 0)]
+assert len({s['site'] for s in pointers['sites']}) == 3 and all(s['evidence'] for s in pointers['sites'])
+for recipe in ('tools/build-local.sh', '.github/workflows/stage1-kernel.yml'):
+    lines = (root / recipe).read_text()
+    assert 0 < lines.index('./unixnu fetch\n') < lines.index('--pointers\n') < lines.index('./unixnu build prelink'), recipe
 if len(sys.argv) > 1:
     source = (Path(sys.argv[1]) / 'profiles/os' / profile['OLD'] / 'profile.toml').read_text()
     assert tomllib.loads(profile['convert'](source))['payload']['adt']['root_match_volume_uuid'] == profile['ROOT']['os_volume_uuid']

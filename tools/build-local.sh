@@ -282,6 +282,7 @@ say "Resolve the configuration, fetch components and system image members, assem
     ./unixnu defconfig surface_pro_12in_2nd_macos_defconfig -D ../UniXNU-surface-pro-12in-2nd
     ./unixnu status --json
     ./unixnu fetch
+    python3 "$DEVICE/tools/add-os-profile.py" . --pointers
     ./unixnu ipsw info
     ./unixnu ipsw fetch
     ./unixnu tree
