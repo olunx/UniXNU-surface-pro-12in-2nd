@@ -36,6 +36,13 @@ struct surface_dp_identity {
 /* block: the 128 bytes of the base block. */
 void surface_dp_identity(const uint8_t block[128], struct surface_dp_identity *out);
 
+/* Every picture a block names in detail, not the preferred one alone: the base block's detailed timings, those of a CTA extension
+ * (tag 0x02) and of a DisplayID one (tag 0x70: timings of type I and VII). A laptop's panel names its faster refresh rate there.
+ * extension: 0 for the base block, 1 for a later one. Returns how many were put into out (`room` at most); 0 for a wrong checksum. */
+unsigned surface_dp_pictures(const uint8_t block[128], int extension, struct surface_dp_picture *out, unsigned room);
+/* The base block's range of vertical rates in hertz (its limits descriptor). 1 if it has one. */
+int surface_dp_rates(const uint8_t block[128], uint32_t *lowest, uint32_t *highest);
+
 #ifdef __cplusplus
 }
 #endif

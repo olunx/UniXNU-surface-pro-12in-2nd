@@ -51,6 +51,7 @@ extern "C" {
 #include "QcomMdt.h"
 #include "QcomQmp.h"
 #include "QcomQrtr.h"
+#include "SurfaceSensors.h"
 #include "QcomRpmh.h"
 #include "QcomScm.h"
 #include "QcomSmem.h"
@@ -125,6 +126,7 @@ struct Audio {
     volatile uint32_t answerBytes;
     uint32_t bits, asked, answered;
     bool bridges, routerUp, packetsUp;
+    surfaceSensors::Look sensors;                           // switch peek, bit 4
 };
 Audio *g;
 volatile int gState;
@@ -417,6 +419,7 @@ void routerState(void *, QcomGlinkChannel *, int up)
     g->names.hello_sent = g->names.hello_received = 0;
     g->names.remote_count = 0;
     g->names.remote_node = QCOM_QRTR_NODE_BROADCAST;
+    if (!up) g->sensors.port = 0;
     if (up) qcom_qrtr_start(&g->names);
 }
 void routerIn(void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length) { (void)qcom_qrtr_receive(&g->names, bytes, length); }
@@ -462,6 +465,9 @@ bool turn()                                                 // false: the proces
         g->first = (g->first + 1) % 16;
         --g->count;
     }
+    if (g->routerUp) g->sensors.turn(milliseconds(), [](uint32_t node, uint32_t port, const uint8_t *bytes, uint32_t length) {
+        return g->count < 8 ? qcom_qrtr_send_data(&g->names, surfaceSensors::kPort, node, port, bytes, length) : -1;     // half the queue stays free for the sound's own messages
+    });
     return true;
 }
 template <typename F> bool until(uint32_t ms, F done)
@@ -841,6 +847,13 @@ int start(unsigned level)
     qcom_glink_init(&g->link, tx, rx, [](void *) { ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP); }, nullptr);
     qcom_qrtr_init(&g->names, 1, routerOut, nullptr);
     (void)qcom_qrtr_add_service(&g->names, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, 1, whereIs, nullptr);
+    if (surfaceSwitch("peek") & 4) {
+        g->sensors.begin(milliseconds());
+        qcom_qrtr_set_service_hook(&g->names, [](void *, QcomQrtr *, uint32_t service, uint32_t instance, uint32_t node, uint32_t port, int added) { g->sensors.service(service, instance, node, port, added != 0); }, nullptr);
+        qcom_qrtr_set_data_hook(&g->names, [](void *, QcomQrtr *, uint32_t port, uint32_t, uint32_t, const uint8_t *bytes, uint32_t length) {
+            if (port == surfaceSensors::kPort) g->sensors.packet(milliseconds(), bytes, length);
+        }, nullptr);
+    }
     gpr_spf_init(&g->framework, 0x2001, 40);
     static const QcomGlinkClient routerClient = {routerState, routerIn}, packetClient = {packetState, packetIn};
     g->router = qcom_glink_channel(&g->link, "IPCRTR", 1200, 8, g->routerStore, &routerClient, nullptr, 0);

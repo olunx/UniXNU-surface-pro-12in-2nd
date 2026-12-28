@@ -222,6 +222,14 @@ int main()
     std::vector<uint32_t> sent; for (auto &w : written) for (unsigned c = 0; c < 3; ++c) if (w.first == sets + 672 + 24 * c + 0x38 || w.first == sets + 672 + 24 * c + 0x3c) sent.push_back(w.second);
     assert((sent == std::vector<uint32_t>{0x40304, 1, 0x40300, 936, 0x40308, 7}) && !(regs[sets + 4] & 2));
 
+    // A shared supply's level, asked for and taken back: one request for all drivers, so it stays when a second one has asked.
+    put16(14, 2); put16(12, 0x200); memcpy(&regs[0x81c60000 + 168], "mxc.", 4); memcpy(&regs[0x81c60000 + 172], "lvl\0", 4); regs[0x81c60000 + 168 + 16] = 0x30050; regs[0x81c60000 + 168 + 20] = 8;
+    regs[0x81c60000 + 144 + 0x200] = 64u << 16; regs[0x81c60000 + 148 + 0x200] = 256u << 16 | 128;       // levels 0 (off), 64, 128, 256
+    auto word = [&] { uint32_t v = 99; for (auto &w : written) if (w.first == sets + 672 + 0x3c) v = w.second; written.clear(); return v; };
+    written.clear(); assert(surface_level_off("mxc.lvl") == 1 && written.empty() && surface_level_off("none.lvl") == -2);        // never asked for
+    assert(surface_level_on("mxc.lvl", 256) == 0 && word() == 3 && surface_level_off("mxc.lvl") == 0 && word() == 0 && surface_level_off("mxc.lvl") == 1 && word() == 99);
+    assert(surface_level_on("mxc.lvl", 256) == 0 && surface_level_on("mxc.lvl", 256) == 0 && word() == 3 && surface_level_off("mxc.lvl") == 1 && word() == 99);
+
     regs[box] = 0x4d41494c; regs[box + 4] = 1; regs[box + 52] = 0x100; regs[box + 56] = 0x200; claims.clear();
     assert(surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && surface_aoss_send("{class: gpu, res: acd, val: 1}") == 0 && claims.size() == 2);
 
