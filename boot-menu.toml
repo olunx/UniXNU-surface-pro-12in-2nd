@@ -69,7 +69,9 @@ windows = "4  Windows, this once"
 id = "day"
 title = "2  Every day, and the way back: 5G, Wi-Fi, sound, sleep (uses your data plan, not when roaming)"
 remove = ["surface-on", "awdl"]
-add = ["surface-on=wifi:4,5g:3,audio:9"]
+# 2026-12-28, after build aa133c7 on the device: 5gx and id are every day's too (5G called 5G; this machine's own serial number, so
+# that the Apple account signed in to under test meets the same machine here).
+add = ["surface-on=wifi:4,5g:3,audio:9,5gx,id"]
 
 # Branch native-metal (2026-12-27): the everyday start with the other Metal plugin. metal:1 makes the kernel name
 # NMAdrenoMetal.bundle (NativeMetal built for the X2-45, tools/build-native-metal.py) to macOS where every other entry names
@@ -79,5 +81,5 @@ add = ["surface-on=wifi:4,5g:3,audio:9"]
 [[variant]]
 id = "metal"
 title = "3  Under test: native Metal (NativeMetal for the X2-45 in place of Turnip), on the everyday start"
-add = ["surface-on=wifi:4,5g:3,audio:9,metal:1"]
+add = ["surface-on=wifi:4,5g:3,audio:9,5gx,id,metal:1"]
 remove = ["surface-on", "awdl"]

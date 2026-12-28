@@ -73,7 +73,7 @@ REPORT = '{"app_name":"usermanagerd","timestamp":"2026-12-23 13:10:55.00 +0800"}
          '  "termination" : {"code":6,"indicator":"Abort trap: 6"},\n  "asi" : {"libsystem_c.dylib":["abort() called"]},\n  "threads" : []\n}\n'
 
 
-def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False):
+def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False, old=False):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / 'log.txt').write_text(LOG)
@@ -118,6 +118,10 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         (work / 'reason.txt').write_text("2026-12-28 10:09:17.100 E  Photo Booth[1340:5e2] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '*** -[__NSCFString hasSuffix:]: nil argument', name=Somebody\n")
         tools['log'] = tools['log'].replace('config*) ;;', 'config*) ;; *"uncaught exception"*) cat "%s";;' % (work / 'reason.txt'), 1)
         tools['sysctl'] = tools['sysctl'].replace('case "$*" in ', 'case "$*" in *camera_way=1*) echo 1 > "%s";; *camera_way*) cat "%s" 2>/dev/null || echo 0;; ' % (work / 'way', work / 'way'), 1)
+        # The start's own time, and a report's: written since this start, or (old) left by the one before.
+        tools['sysctl'] = tools['sysctl'].replace('case "$*" in ', 'case "$*" in *boottime*) echo "{ sec = 1798450000, usec = 12 } Mon Dec 28 11:41:47 2026";; ', 1)
+        tools['stat'] = 'echo %d' % (1798449000 if old else 1798450300)
+        tools['system_profiler'] = 'echo "      Model ID: one"; echo "      Model ID: two"'
         tools['log'] = tools['log'].replace('config*) ;;', 'config*) ;; *\'--predicate process == "wifip2pd"\'*) cat "%s";;' % (work / 'p2p.txt'), 1)
         for name, body in tools.items():
             (work / name).write_text('#!/bin/sh\n' + body + '\n')
@@ -224,22 +228,28 @@ out, slept, did = run(script, 'surface-on=wifi:4', portal='connection 1: an addr
 login = [l for l in out.splitlines() if l.startswith('Surface login')]
 assert login[:2] == ['Surface login page: connection 1: an address', 'Surface login page: connection 1, question 1: a login page answers (302)'] and len(login) == 4, login      # told once
 assert 'probing http://<page>' in login[2] and 'result captive' in login[3] and not any(w in out for w in ('CafeGuest', 'example.net', '12:34', '10.1.2.3')), login
-# 2026-12-28, AirDrop: with awdl=1 and the interface there, the peer-to-peer service's words about Wi-Fi so far, then launchd is asked
-# once to start it anew, by its label, and its state and words after that; without awdl=1 none of it (the runs above: 'anew' is empty).
+# 2026-12-28, AirDrop: with awdl=1 and the interface there, the peer-to-peer service's words about Wi-Fi so far, then the service is
+# ended by a signal, once (launchd refused to start it anew on the device, build aa133c7, and is not asked any more), and its state
+# and words after that; without awdl=1 none of it.
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True)
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
-assert did['anew'] == ['kickstart -k system/com.apple.wifip2pd'] and slept.count('25') == 1 and slept.count('2') == 0, (did, slept)
+assert did['anew'] == [] and did['killed'].count('wifip2pd') == 1 and slept.count('22') == 1 and slept.count('3') == 1 and slept.count('2') == 0, (did, slept)
 assert air[0] == 'Surface AirDrop before: wifip2pd[N] [com.apple.wifip2pd:xpc] Rejecting XPC connection from XPCSession[BID: com.apple.airport.airportd] because there is no Wi-Fi, peer <mac>', air
-assert air[1] == 'Surface AirDrop: awdl0 is there after 0 waits of 2 s; 20 s later the peer-to-peer service is started anew, launchctl says 0', air
+assert air[1] == 'Surface AirDrop: awdl0 is there after 0 waits of 2 s; 20 s later the peer-to-peer service was ended (pkill says 1); it was process none and is not running 25 s on', air
 assert 'state = ' in air[2] and air[-1].endswith('because there is no Wi-Fi, peer <mac>') and len(air) <= 7 and not any('routine' in l or '12:34' in l for l in air), air
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9 awdl=1')
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
-assert did['anew'] == [] and slept.count('2') == 60 and air == ['Surface AirDrop: no awdl0 after two minutes: the peer-to-peer service is left as it started'], (did, air)
-assert 'kickstart' in script and script.count('kickstart') == 1
-# 2026-12-28, Photo Booth ended by itself: how, the exception's own sentence, and the cameras are described the second way from then on
-# (once: with the second way in use nothing more is changed); this port's own extension is ended, nothing else.
+assert did['anew'] == [] and 'wifip2pd' not in did['killed'] and slept.count('2') == 60 and air == ['Surface AirDrop: no awdl0 after two minutes: the peer-to-peer service is left as it started'], (did, air)
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera -v')
+assert 'wifip2pd' not in did['killed'] and 'Surface AirDrop' not in out
+assert 'kickstart' not in script and script.count('pkill -x wifip2pd') == 1 and script.count('pkill -9 -x wifip2pd') == 1
+# 2026-12-28, Photo Booth ended by itself: how, the exception's own sentence, and how many cameras macOS lists. Nothing is switched
+# and nothing of this port's is ended (build aa133c7: the second way of describing the cameras did not help, and the report it went
+# by was the start before's). A report older than this start is left out.
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera', booth=True)
 crash = [l[len('Surface crash: '):] for l in out.splitlines() if l.startswith('Surface crash: ')]
-assert crash[0] == 'Photo Booth' and '"exception"' in crash[1] and crash[-1] == "Photo Booth[N] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '*** -[__NSCFString hasSuffix:]: nil argument', name=<name>", crash
-assert out.count('Surface camera: Photo Booth ended by itself') == 1 and did['killed'] == ['SurfaceCamera'] and did['way'] == ['1'], (did, out)
+assert crash[0] == 'Photo Booth' and '"exception"' in crash[1] and crash[-2] == "Photo Booth[N] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '*** -[__NSCFString hasSuffix:]: nil argument', name=<name>", crash
+assert crash[-1] == 'cameras macOS lists now: 2' and 'SurfaceCamera' not in did['killed'] and did['way'] == [] and 'Surface camera:' not in out, (did, crash)
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera', booth=True, old=True)
+assert 'Surface crash:' not in out and 'surface_camera_way' not in script, out
 print('PASS: Wi-Fi service log job: who runs, how crashes ended, the peer-to-peer service\'s state, the later lines, the sample\'s call graph; the audio service\'s lines when the sound device is asked for; the Wi-Fi page\'s sample; the power service\'s lines after a wake; the store of app pictures and its services; the location service; names and addresses out; nothing without Wi-Fi')

@@ -22,6 +22,16 @@
 // start-up job sets it when Photo Booth has ended by itself with the first way, tools/build-wifi-log.py). And this program
 // counts where a picture's time goes (the copy, the colour, the handing on, the longest time between two) and gives the
 // kernel the numbers before it stops a stream; the kernel's log has them at the stream's end.
+//
+// Later that day, after its second run (build aa133c7, boot 44): 271 of 334 pictures reached QuickTime Player, and the count
+// said where the time goes: a picture's copy out of the kernel's memory took 36 ms, its colour 5 ms. That memory is mapped
+// without the processor's cache (the camera's hardware writes it), and one core reads such memory at about 70 MB a second; a
+// picture every 33 ms cannot be kept up with so. The copy is now made by six threads at once, a sixth of the picture each
+// (the six cores read independently of each other), as the colour already was by four. The owner also saw wrong colours all
+// along. The sensor's window was not set as Linux sets it (surface_camera.c has that now); to find out by eye if it is still
+// wrong, the pattern can be given by hand (kern.surface_camera_pattern, read as a stream starts), and the kernel's log gets
+// what the last picture's colour was made from (the four places' means, the weights, the pattern). And the second way of
+// describing the cameras did not keep Photo Booth from ending by itself: it stays, by hand only.
 #import <CoreMedia/CoreMedia.h>
 #import <CoreMediaIO/CoreMediaIO.h>
 #import <CoreVideo/CoreVideo.h>
@@ -48,6 +58,9 @@ namespace {
 constexpr uint32_t kWidth = 1920, kHeight = 1080;           // what is offered, cut from the middle of the sensor's picture
 constexpr uint16_t kNoLight = 64;                           // of 1023: this machine's dark pictures (the kernel's colour line shows it)
 constexpr size_t kSlices = 4;
+constexpr size_t kCopies = 6;                               // threads copying a picture: one for each core
+
+surface_colour_pattern pattern();                           // below: the port's own reading, or one given by hand
 
 // The kernel's service (SurfaceCameraService.cpp): calls with numbers alone, and the pictures' memory.
 class Kernel {
@@ -99,7 +112,7 @@ public:
         shape->width = static_cast<uint32_t>(out[0]);
         shape->height = static_cast<uint32_t>(out[1]);
         shape->stride = static_cast<uint32_t>(out[2]);
-        shape->pattern = SURFACE_COLOUR_GRBG;               // both sensors, as the kernel's colour line says
+        shape->pattern = pattern();                         // both sensors green red / blue green, unless given by hand
         *pictureBytes = static_cast<uint32_t>(out[3]);
         const bool fits = shape->width >= kWidth && shape->height >= kHeight && *pictureBytes && *pictureBytes <= bytes_ &&
             static_cast<uint64_t>(shape->stride) * shape->height <= *pictureBytes;
@@ -124,7 +137,13 @@ public:
         *last = out[0];
         if (out[1] > bytes_ || pictureBytes > bytes_ - out[1]) return 1;
         const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        memcpy(to, memory_ + out[1], pictureBytes);
+        const uint8_t *picture = memory_ + out[1];
+        // Whole cache lines to each thread; the last takes what is left.
+        dispatch_apply(kCopies, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t part) {
+            const size_t begin = (static_cast<size_t>(pictureBytes) * part / kCopies) & ~static_cast<size_t>(63);
+            const size_t end = part + 1 == kCopies ? pictureBytes : (static_cast<size_t>(pictureBytes) * (part + 1) / kCopies) & ~static_cast<size_t>(63);
+            memcpy(to + begin, picture + begin, end - begin);
+        });
         *copyNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from;
         return 0;
     }
@@ -133,6 +152,12 @@ public:
     void tell(const uint64_t said[8])
     {
         if (connection_ != IO_OBJECT_NULL) IOConnectCallScalarMethod(connection_, 4, said, 8, nullptr, nullptr);
+    }
+
+    // And what the last picture's colour was made from (call 5): the four places' means, the three weights, the pattern.
+    void show(const uint64_t seen[8])
+    {
+        if (connection_ != IO_OBJECT_NULL) IOConnectCallScalarMethod(connection_, 5, seen, 8, nullptr, nullptr);
     }
 };
 
@@ -151,6 +176,16 @@ int way()
     }
     return value;
 }
+
+// Which colour the sensor's first pixel sees: the port's own reading (green red / blue green, with the window Linux sets), or one
+// given by hand for finding out by eye (kern.surface_camera_pattern 1 to 4). Read as a stream starts.
+surface_colour_pattern pattern()
+{
+    int read = 0;
+    size_t size = sizeof(read);
+    if (sysctlbyname("kern.surface_camera_pattern", &read, &size, nullptr, 0) != 0 || read < 1 || read > 4) return SURFACE_COLOUR_GRBG;
+    return static_cast<surface_colour_pattern>(read - 1);
+}
 }  // namespace
 
 @interface SurfaceCameraStream : NSObject <CMIOExtensionStreamSource>
@@ -166,6 +201,7 @@ int way()
     std::atomic<bool> _running, _over;                      // started; and its thread has ended by itself
     std::mutex _control;
     uint64_t _said[8];                                      // the worker's count of its work, read when it has ended
+    uint64_t _seen[8];                                      // and what the last picture's colour was made from
 }
 
 - (instancetype)initWithCamera:(uint32_t)which name:(NSString *)name streamID:(NSUUID *)streamID {
@@ -235,6 +271,7 @@ int way()
     const uint32_t left = ((shape.width - kWidth) / 2) & ~1u, top = ((shape.height - kHeight) / 2) & ~1u;
     surface_colour colour;
     surface_colour_begin(&colour, kNoLight);
+    uint32_t lastMean[4] = {};
     uint64_t last = 0, sent = 0, lost = 0, copyNs = 0, copies = 0, colours = 0, longestColour = 0, sends = 0, longestSend = 0, before = 0, longestGap = 0;
     const surface_colour_raw *rawShape = &shape;
     const surface_colour *weights = &colour;
@@ -248,6 +285,7 @@ int way()
         uint32_t mean[4] = {};
         surface_colour_sites(&shape, 8, mean);
         surface_colour_balance(&colour, shape.pattern, mean);
+        memcpy(lastMean, mean, sizeof(lastMean));
         CVPixelBufferRef buffer = nullptr;
         if (!_pool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &buffer) != kCVReturnSuccess || !buffer) {
             ++lost;
@@ -297,6 +335,8 @@ int way()
     // Microseconds; the kernel divides the sums by the pictures handed on.
     const uint64_t said[8] = { sent, lost, copies / 1000, colours / 1000, longestColour / 1000, sends / 1000, longestSend / 1000, longestGap / 1000 };
     memcpy(_said, said, sizeof(_said));
+    const uint64_t seen[8] = { lastMean[0], lastMean[1], lastMean[2], lastMean[3], colour.gain[0], colour.gain[1], colour.gain[2], static_cast<uint64_t>(shape.pattern) };
+    memcpy(_seen, seen, sizeof(_seen));
     _over = true;
 }
 
@@ -305,6 +345,7 @@ int way()
     if (!_running.exchange(false)) return;
     if (_worker.joinable()) _worker.join();
     gKernel.tell(_said);                                    // before the stop: the kernel logs it with the stream's end
+    gKernel.show(_seen);
     gKernel.stop();
     gTaken = false;
 }
@@ -335,6 +376,7 @@ int way()
     _over = false;
     _running = true;
     memset(_said, 0, sizeof(_said));
+    memset(_seen, 0, sizeof(_seen));
     SurfaceCameraStream *me = self;
     _worker = std::thread([me, shape, pictureBytes]() {
         @autoreleasepool {

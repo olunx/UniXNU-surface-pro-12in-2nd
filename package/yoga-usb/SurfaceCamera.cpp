@@ -318,8 +318,8 @@ struct Stream {
     cam_picture picture;
     // 2026-12-28 (boot 43: QuickTime Player showed and recorded the front camera, in jerks): what the one client took of the pictures
     // and how many passed it by, and its own count of its work, which it gives before it stops (numbers alone).
-    uint64_t taken, missed, said[8];
-    uint32_t told;
+    uint64_t taken, missed, said[8], seen[8];
+    uint32_t told, shown;
 } gStream;
 constexpr int kPending = 0x7fffffff;
 
@@ -410,8 +410,9 @@ void streamBody(void *, wait_result_t)
     IOLockLock(gStream.lock);
     const uint64_t taken = gStream.taken, missed = gStream.missed;
     const uint32_t told = gStream.told;
-    uint64_t said[8];
-    for (unsigned i = 0; i < 8; ++i) said[i] = gStream.said[i];
+    const uint32_t shown = gStream.shown;
+    uint64_t said[8], seen[8];
+    for (unsigned i = 0; i < 8; ++i) { said[i] = gStream.said[i]; seen[i] = gStream.seen[i]; }
     IOLockUnlock(gStream.lock);
     // Where the time of a picture goes on its way to a program: the extension took `taken` and `missed` passed it by while it was
     // busy; by its own count it handed on said[0] and could not hand on said[1]; a picture's copy out of the pictures' memory,
@@ -422,6 +423,13 @@ void streamBody(void *, wait_result_t)
         const uint64_t n = said[0] ? said[0] : 1;
         IOLog("Surface camera: by its own count: %llu handed on, %llu not; a picture's copy %llu us, colour %llu us (longest %llu), handing on %llu us (longest %llu); longest between two %llu us\n",
               said[0], said[1], said[2] / n, said[3] / n, said[4], said[5] / n, said[6], said[7]);
+    }
+    // 2026-12-28: what the extension made of the last picture's colour, in numbers alone: the means of the pattern's four places,
+    // of 1023 (two of them are green and agree when the pattern is read right, and in a lit room they are the largest), the
+    // weights it settled on, and which pattern it read by (0 green red / blue green ... 3 green blue / red green).
+    if (shown) {
+        IOLog("Surface camera: by its own count: colour: the pattern's four places %llu %llu / %llu %llu of 1023, read as pattern %llu; weights red %llu green %llu blue %llu of 256\n",
+              seen[0], seen[1], seen[2], seen[3], seen[7], seen[4], seen[5], seen[6]);
     }
     IOLockLock(gStream.lock);
     if (gStream.result == kPending) gStream.result = r ? r : CAM_POWER;
@@ -478,6 +486,7 @@ extern "C" int surface_camera_stream_start(unsigned which, uint32_t out[4])
     gStream.offset = gStream.live = 0;
     gStream.taken = gStream.missed = 0;
     gStream.told = 0;
+    gStream.shown = 0;
     gStream.wanted = gStream.running = 1;
     thread_t thread = nullptr;
     if (kernel_thread_start(streamBody, nullptr, &thread) != KERN_SUCCESS) {
@@ -525,6 +534,16 @@ extern "C" void surface_camera_stream_told(const uint64_t said[8])
     IOLockLock(gStream.lock);
     for (unsigned i = 0; i < 8; ++i) gStream.said[i] = said[i];
     gStream.told = 1;
+    IOLockUnlock(gStream.lock);
+}
+
+// And what it made of the last picture's colour (call 5): the four places' means, the three weights, the pattern.
+extern "C" void surface_camera_stream_seen(const uint64_t seen[8])
+{
+    if (!gStream.lock) return;
+    IOLockLock(gStream.lock);
+    for (unsigned i = 0; i < 8; ++i) gStream.seen[i] = seen[i];
+    gStream.shown = 1;
     IOLockUnlock(gStream.lock);
 }
 

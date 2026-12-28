@@ -570,6 +570,14 @@ int cam_sensor_start(struct cam_io *io, unsigned which, const struct cam_wiring 
     if (which == CAM_FRONT) {
         r = table(io, w, cam_ov02c10_mode, COUNT(cam_ov02c10_mode));
         if (!r) r = w->lanes == 1 ? table(io, w, cam_ov02c10_1lane, COUNT(cam_ov02c10_1lane)) : table(io, w, cam_ov02c10_2lane, COUNT(cam_ov02c10_2lane));
+        /* 2026-12-28, after the owner saw wrong colours from the first run on (build aa133c7): where the picture begins on the sensor.
+         * Linux's driver writes these two as a stream starts, with its flip controls at rest (ov02c10.c: ISP_X_WIN_CONTROL and
+         * ISP_Y_WIN_CONTROL, both 1), and not in its mode table, which is all this port had taken; its own history says why they
+         * matter ("Fix bayer-pattern change after default vflip change": the window's first column and row decide which colour the
+         * first pixel sees). Without them the window began where the sensor's reset leaves it, and the pattern this port reads the
+         * pictures by (green red / blue green, with these values) need not have been the sensor's. */
+        if (!r) r = cam_bus_write(io, w->bus, w->master, (uint8_t)w->address, 0x3810, 1, 2);
+        if (!r) r = cam_bus_write(io, w->bus, w->master, (uint8_t)w->address, 0x3812, 1, 2);
     } else {
         r = cam_bus_write(io, w->bus, w->master, (uint8_t)w->address, 0x0103, 1, 1);
         io->wait_us(io->context, 5000);

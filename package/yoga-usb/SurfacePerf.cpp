@@ -4,9 +4,12 @@
 // fast channel. The temperature sensors are read every two seconds; above 90 degrees the level goes back until they are under 80.
 // surface-perf=2 only looks and measures.
 // surface-perf=3 (branch optim): the speed follows the load, by the cluster's own fast channel; see "the governor" below.
+// surface-perf=5 (2026-12-28): the speed controller looked for where Linux has it for this very chip (kalambo.dtsi), not for the
+// reference board; see "this chip's own places" below.
 #include "SurfaceSwitch.h"
 #include "surface_scmi.h"
 #include "SurfaceGovernor.h"
+#include "SurfacePerfLook.h"
 #include <kern/clock.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -250,6 +253,95 @@ void govern()
     gState = -3;
 }
 
+// ---- surface-perf=5: this chip's own places (2026-12-28, written without a device run between) ----------------------------------------
+// Everything above took the speed controller's places from Linux's glymur.dtsi, the description of the reference board's chip. This
+// machine's chip is the smaller one of the family, and mainline Linux has a description of its own for it: kalambo.dtsi (on top of
+// mahua.dtsi and glymur.dtsi) takes the first six cores and their cluster out and changes three things for the speed controller:
+//   the mailbox's transmit block   0x1a980000   (glymur: 0x19980000, the block of the cluster this chip does not have)
+//   the shared section for sending 0x81e08800   (glymur: 0x81e08780; the section for hearing stays at 0x81e08600)
+//   the cores' performance domain  0, for all six
+// That fits what this machine did with the reference board's places: the section at 0x81e08780 held bytes that differ from start to
+// start (it lies between this chip's two sections), and the machine restarted where 0x19980100 was to be read (build 7e8f5b8).
+// The look, each step named in the log five seconds before it is made:
+//   1  the section at 0x81e08800 is read, twice five seconds apart: plain memory, in the page read before without trouble;
+//   2  only if it looks like a message channel that is free (state 1, flags 0 or 1, a length that fits): the speed controller is asked
+//      what it has (the same messages as before, now through this section and the doorbell 0x1a980104; that block was written by the
+//      governor of build cad920f without trouble, and is never read);
+//   3  only if it answered: the lowest level it allows is asked for, the clock is measured, the level found is asked for again and
+//      the clock measured once more. A tenth of a second at the lowest level; nothing stays changed.
+// Nothing follows the load yet: that is the governor's work, once this look has shown the way to the controller.
+constexpr uint64_t kOwnBell = 0x1a980000;
+constexpr uint32_t kSend = 0x800, kHear = 0x600;            // in the page at kShared
+void ownPlaces()
+{
+    IOSleep(145000);                                        // after the start's other work, as the look perf:2 waits
+    Page &m = gFirst.shared;
+    if (!m.open(kShared, 0x1000) || !gFirst.bell.open(kOwnBell, 0x1000)) {
+        gState = -2;
+        IOLog("Surface CPU: this chip's places: the shared memory or the doorbell's block cannot be mapped\n");
+        return;
+    }
+    gFirst.offset = kSend;
+    IOLog("Surface CPU: next: reading the shared memory at this chip's own places (0x81e08800 for sending, 0x81e08600 for hearing; plain memory)\n");
+    IOSleep(5000);
+    IOLog("Surface CPU: this chip's places: sending: %x %x %x %x %x %x %x %x; hearing: %x %x %x %x %x %x %x %x (fault %u)\n", readAt(m, kSend), readAt(m, kSend + 4),
+          readAt(m, kSend + 8), readAt(m, kSend + 12), readAt(m, kSend + 16), readAt(m, kSend + 20), readAt(m, kSend + 24), readAt(m, kSend + 28), readAt(m, kHear),
+          readAt(m, kHear + 4), readAt(m, kHear + 8), readAt(m, kHear + 12), readAt(m, kHear + 16), readAt(m, kHear + 20), readAt(m, kHear + 24), readAt(m, kHear + 28),
+          unsigned(gFault));
+    IOSleep(5000);
+    const uint32_t state = readAt(m, kSend + 4), flags = readAt(m, kSend + 16), length = readAt(m, kSend + 20);
+    IOLog("Surface CPU: this chip's places: five seconds on: sending: %x %x %x %x %x %x (fault %u)\n", readAt(m, kSend), state, readAt(m, kSend + 8), readAt(m, kSend + 12), flags,
+          length, unsigned(gFault));
+    // NOTHING IS WRITTEN unless the section is a free message channel: state exactly 1, flags 0 or 1, a length inside the section.
+    if (!surfacePerf::channelFree(state, flags, length) || gFault) {
+        gState = -5;
+        IOLog("Surface CPU: this chip's places: the section for sending is no free message channel (state %x, flags %x, length %x): nothing is written, no message is sent\n",
+              state, flags, length);
+        return;
+    }
+    IOLog("Surface CPU: next: the first message to the speed controller (section 0x81e08800, doorbell 0x1a980104)\n");
+    IOSleep(5000);
+    scmi_channel c = channel(&gFirst);
+    const int asked = scmi_perf_query(&c, &gPerf);
+    IOLog("Surface CPU: this chip's places: query=%d version=%x domains=%u failures=%u last=%d fault=%u\n", asked, gPerf.version, gPerf.count, c.failures, int(c.last),
+          unsigned(gFault));
+    for (uint32_t d = 0; d < gPerf.count && d < SCMI_DOMAINS; ++d) {
+        const scmi_domain &o = gPerf.domain[d];
+        IOLog("Surface CPU: domain %u \"%s\" flags=%x levels=%u top=%u MHz sustained=%u (%u MHz) limits=%u..%u level=%u fast=%llx/%llx %x %x\n", d, o.name, o.flags,
+              o.levels, o.top_mhz, o.sustained_level, o.sustained_mhz, o.limit_low, o.limit_high, o.level, o.fast.level, o.fast.bell, o.fast.attributes, o.fast.bell_set);
+    }
+    if (asked || gFault || !gPerf.count) {
+        gState = asked ? asked : gFault ? -3 : -5;
+        return;
+    }
+    // All six cores are in domain 0 (kalambo.dtsi). The lowest level the controller allows, for a tenth of a second, and back.
+    const scmi_domain &o = gPerf.domain[0];
+    const uint32_t back = surfacePerf::levelBack(o.level, o.limit_low, o.limit_high);
+    if (!back) {
+        gState = 2;
+        IOLog("Surface CPU: this chip's places: the controller answers; it names no level to go back to (level %u, limits %u..%u), so none is asked for\n", o.level,
+              o.limit_low, o.limit_high);
+        return;
+    }
+    IOLog("Surface CPU: next: the lowest level (%u) for a tenth of a second, then level %u again\n", o.limit_low, back);
+    IOSleep(5000);
+    const uint32_t before = megahertz();
+    const int down = scmi_perf_set(&c, 0, o.limit_low);
+    IOSleep(60);
+    const uint32_t low = megahertz();
+    const int up = scmi_perf_set(&c, 0, back);
+    IOSleep(60);
+    gNow = megahertz();
+    uint32_t level = 0;
+    const int answered = scmi_perf_get(&c, 0, &level);
+    gDomain = 0;
+    gLevel = back;
+    gWay = surfacePerf::followed(before, low, gNow) ? 1 : 0;
+    gState = 2;
+    IOLog("Surface CPU: this chip's places: %u MHz before; level %u asked (%d): %u MHz; level %u asked (%d): %u MHz; the controller says level %u now (%d); the clock %s\n",
+          before, o.limit_low, down, low, back, up, gNow, level, answered, gWay ? "follows the messages: this is the way to the speed controller" : "did not follow");
+}
+
 void body(void *, wait_result_t)
 {
     const unsigned wanted = surfaceSwitch("perf");
@@ -303,6 +395,10 @@ void body(void *, wait_result_t)
         surface_llcc_report();
         IOLog("Surface CPU: the look is over (%d: the tone that says so was asked for)\n", surface_tone_ask(10));
         gState = -7;
+        thread_terminate(current_thread());
+    }
+    if (wanted == 5) {
+        ownPlaces();
         thread_terminate(current_thread());
     }
     if (wanted == 3) {
@@ -423,7 +519,7 @@ void body(void *, wait_result_t)
 extern "C" void surface_perf_probe(void)
 {
     const unsigned wanted = surfaceSwitch("perf");
-    if (!wanted || wanted > 4) return;
+    if (!wanted || wanted > 5) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else gState = -1;
