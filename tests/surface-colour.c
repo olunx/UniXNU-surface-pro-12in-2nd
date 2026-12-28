@@ -160,7 +160,7 @@ main(void)
             const uint32_t w = thirds ? 40 : 60, h = thirds ? 28 : 44;
             flat(bytes, raw.pattern, lights[n], 64);
             memset(light, 0x5a, sizeof light); memset(tint, 0x5a, sizeof tint);
-            assert(!surface_colour_420(&colour, &raw, 2, 2, w, h, thirds, 0, h, light[0], sizeof light[0], tint[0], sizeof tint[0]));
+            assert(!surface_colour_420(&colour, &raw, 2, 2, w, h, thirds, 0, 0, h, light[0], sizeof light[0], tint[0], sizeof tint[0]));
             double v[3];
             for (unsigned c = 0; c < 3; ++c) v[c] = colour.curve[lights[n][c] * 1023 / 959];
             const double y = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2], cb = 128 + 224.0 / 255 * (v[2] - y) / 1.8556, cr = 128 + 224.0 / 255 * (v[0] - y) / 1.5748;
@@ -175,15 +175,24 @@ main(void)
         surface_colour_rich(&colour);
         for (int thirds = 0; thirds < 2; ++thirds) {
             const uint32_t h = thirds ? 32 : 48, w = thirds ? 42 : 64;
-            assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, 0, h, light[0], sizeof light[0], tint[0], sizeof tint[0]));
-            for (uint32_t f = 0; f < h; f += 8) assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, f, f + 8, again[0], sizeof again[0], tintAgain[0], sizeof tintAgain[0]));
+            assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, 0, 0, h, light[0], sizeof light[0], tint[0], sizeof tint[0]));
+            for (uint32_t f = 0; f < h; f += 8) assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, 0, f, f + 8, again[0], sizeof again[0], tintAgain[0], sizeof tintAgain[0]));
             for (uint32_t r = 0; r < h; ++r) assert(!memcmp(light[r], again[r], w) && !memcmp(tint[r / 2], tintAgain[r / 2], w));
         }
+        /* Turned round: every row from right to left, the two colours of a pair still in their order. */
+        for (int thirds = 0; thirds < 2; ++thirds) {
+            const uint32_t h = thirds ? 32 : 48, w = thirds ? 42 : 64;
+            memset(again, 0x5a, sizeof again);
+            assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, 0, 0, h, light[0], sizeof light[0], tint[0], sizeof tint[0]));
+            assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, 1, 0, h, again[0], sizeof again[0], tintAgain[0], sizeof tintAgain[0]));
+            for (uint32_t r = 0; r < h; ++r) for (uint32_t x = 0; x < w; ++x) assert(again[r][x] == light[r][w - 1 - x] && tintAgain[r / 2][x] == tint[r / 2][(w - 2 - (x & ~1u)) + (x & 1u)]);
+            assert(again[0][w] == 0x5a && again[h - 1][w] == 0x5a);
+        }
         memset(light, 0x5a, sizeof light);
-        assert(surface_colour_420(&colour, &raw, 1, 0, 40, 28, 0, 0, 28, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);
-        assert(surface_colour_420(&colour, &raw, 0, 0, 44, 28, 1, 0, 28, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);         /* 66 raw pixels of 64 */
-        assert(surface_colour_420(&colour, &raw, 0, 0, 40, 28, 0, 0, 30, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);
-        assert(surface_colour_420(&colour, &raw, 0, 0, 40, 28, 0, 0, 28, light[0], 39, tint[0], sizeof tint[0]) == 1 && light[0][0] == 0x5a);
+        assert(surface_colour_420(&colour, &raw, 1, 0, 40, 28, 0, 0, 0, 28, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);
+        assert(surface_colour_420(&colour, &raw, 0, 0, 44, 28, 1, 0, 0, 28, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);         /* 66 raw pixels of 64 */
+        assert(surface_colour_420(&colour, &raw, 0, 0, 40, 28, 0, 0, 0, 30, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);
+        assert(surface_colour_420(&colour, &raw, 0, 0, 40, 28, 0, 0, 0, 28, light[0], 39, tint[0], sizeof tint[0]) == 1 && light[0][0] == 0x5a);
     }
 
     /* The exposure, on a sensor whose numbers follow it four pictures late: boot 46's room (23 above no light at a quarter of the time and

@@ -89,6 +89,10 @@ assert extension.count('CMIOExtensionPropertyDeviceIsSuspended') == 2 and 'answe
 assert extension.count('CMIOExtensionPropertyStreamMaxFrameDuration') == 2 and 'answer.maxFrameDuration = ' in extension
 assert 'manufacturer = @"UniXNU Surface Pro 12-inch"' in extension and 'Apple Inc' not in extension
 assert 'int surface_camera_way = 0;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text()
+# 2026-12-28, after build e40043d (a recording stopped as it began): an encoder may keep more pictures than are made at the start; and the
+# front camera's picture is turned round only for who asks for it.
+assert 'constexpr int kMostBuffers = 48;' in extension and 'AllocationThresholdKey : @(kMostBuffers)' in extension and 'MinimumBufferCountKey : @(kBuffers)' in extension
+assert 'const int turned = _which == 0 && mirror();' in extension and '&& read == 1;' in extension and 'int surface_camera_mirror = 0;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text()
 # The extension keeps no picture: no file, no picture in a log line, and its copy is cleared.
 assert not re.search(r'fopen|NSFileHandle|NSFileManager|writeToFile|writeToURL|NSData|ofstream', extension) and 'memset(raw.data(), 0, raw.size());' in extension
 assert all('%{public}@' in line or 'camera %u' in line or 'cameras from' in line or 'a camera was' in line for line in extension.splitlines() if 'os_log' in line and 'os_log_create' not in line and 'os_log_t' not in line and '#import' not in line)
