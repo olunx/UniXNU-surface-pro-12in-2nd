@@ -182,7 +182,7 @@ def main(tree, work):
         manifest = tree / f'build/verified-root-{name}/manifest.bin'
         shutil.copyfile(manifest, policies / name / manifest.name)
 
-    subprocess.run(['sudo', sys.executable, yoga_seed_builder(), str(system),
+    subprocess.run(['sudo', 'env', 'PYTHONDONTWRITEBYTECODE=1', sys.executable, yoga_seed_builder(), str(system),
                     str(work / 'yoga-data.dbr'), '--gib', '64',
                     '--volume-uuid', 'D6B9737F-DDF2-4D54-B58C-0C465914AA11'], check=True)
 

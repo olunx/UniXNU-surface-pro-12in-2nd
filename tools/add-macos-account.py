@@ -149,7 +149,7 @@ def main():
     script = seed_builder(args.language, args.locale)
     print('\nTwo passwords are asked for: first this Mac\'s administrator password (sudo, to keep file owners on a disk image\n'
           'file), then name and password of the NEW account on the Surface. Use a password you use nowhere else.\n', flush=True)
-    command = ['sudo', sys.executable, str(script), str(system), str(fresh), '--gib', GIB, '--volume-uuid', VOLUME_UUID,
+    command = ['sudo', 'env', 'PYTHONDONTWRITEBYTECODE=1', sys.executable, str(script), str(system), str(fresh), '--gib', GIB, '--volume-uuid', VOLUME_UUID,
                '--skip-setup', '--interactive-user', *([] if args.no_auto_login else ['--auto-login'])]
     result = subprocess.run(command)
     if result.returncode or not fresh.is_file():

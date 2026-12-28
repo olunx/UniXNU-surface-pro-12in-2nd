@@ -217,6 +217,9 @@ done <<<"$checkouts"
 # ("has local changes, not updated"). The build before this one left this repository's patches in several of them; with those in
 # place a new framework revision would keep building the old components.
 say "Put the framework's components back as their revisions have them, so that the framework can move them"
+# The Data volume's maker runs as the administrator, and Python left its compiled files in a component's directory under that name, where
+# this user cannot remove them (the build of 2026-12-29 stopped here). It leaves none any more; what is there goes, and only that.
+sudo -n find UniXNU -xdev -type d -name __pycache__ ! -user "$(id -u)" -prune -exec rm -rf {} +
 while read -r component; do
     if [[ -e "UniXNU/$component/.git" ]]; then as_pinned "UniXNU/$component"; fi
 done < <(git -C UniXNU config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}')
