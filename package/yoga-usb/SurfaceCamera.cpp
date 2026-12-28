@@ -320,6 +320,9 @@ struct Stream {
     // and how many passed it by, and its own count of its work, which it gives before it stops (numbers alone).
     uint64_t taken, missed, said[8], seen[8];
     uint32_t told, shown;
+    // How long the sensor gathers light (thousandths of a picture's time) and its gain (sixteenths), as the client wants them (call 6);
+    // `wants` counts its wishes. The stream's thread tells the sensor, between two pictures.
+    uint32_t permille, gain16, wants;
 } gStream;
 constexpr int kPending = 0x7fffffff;
 
@@ -355,7 +358,7 @@ void streamBody(void *, wait_result_t)
     }
     if (!gMemory) gMemory = map(CAM_MEMORY, CAM_MEMORY_BYTES, kIOMapWriteCombineCache);
     int r = mapped && gMemory && places && usable() && !surface_level_on("mxc.lvl", 256) ? CAM_OK : CAM_POWER;
-    uint32_t had = 0, frames = 0, errors = 0, complaints = 0;
+    uint32_t had = 0, frames = 0, errors = 0, complaints = 0, lights = 0, lightsRefused = 0;
     const uint64_t began = milliseconds();
     if (!r) {
         r = cam_up(&io, &had);
@@ -374,6 +377,7 @@ void streamBody(void *, wait_result_t)
             if (!r) r = cam_sensor_start(&io, which, wiring);
             streamSay(r, !r);
             uint64_t last = milliseconds();
+            uint32_t seenWants = 0;
             while (!r && __atomic_load_n(&gStream.wanted, __ATOMIC_ACQUIRE)) {
                 const int done = cam_poll(&io, &run);
                 if (done < 0) {
@@ -391,8 +395,14 @@ void streamBody(void *, wait_result_t)
                 gStream.offset = static_cast<uint32_t>(done) % places * step;
                 gStream.at = now;
                 ++gStream.sequence;
+                const uint32_t wants = gStream.wants, permille = gStream.permille, gain16 = gStream.gain16;
                 IOLockWakeup(gStream.lock, &gStream.sequence, false);
                 IOLockUnlock(gStream.lock);
+                if (wants != seenWants) {                   // right after a picture: the next one is being gathered, the change is whole in the one after
+                    seenWants = wants;
+                    ++lights;
+                    if (cam_sensor_light(&io, which, wiring, cam_light_lines(which, wiring, permille), gain16)) ++lightsRefused;
+                }
             }
             // Everything that writes to the memory is stopped, as after a try.
             cam_sensor_off(&io, which, wiring);
@@ -413,7 +423,9 @@ void streamBody(void *, wait_result_t)
     const uint32_t shown = gStream.shown;
     uint64_t said[8], seen[8];
     for (unsigned i = 0; i < 8; ++i) { said[i] = gStream.said[i]; seen[i] = gStream.seen[i]; }
+    const uint32_t permille = gStream.permille, gain16 = gStream.gain16;
     IOLockUnlock(gStream.lock);
+    IOLog("Surface camera: the light: told to the sensor %u times (%u refused), last %u thousandths of a picture's time, gain %u/16\n", lights, lightsRefused, permille, gain16);
     // Where the time of a picture goes on its way to a program: the extension took `taken` and `missed` passed it by while it was
     // busy; by its own count it handed on said[0] and could not hand on said[1]; a picture's copy out of the pictures' memory,
     // its making into colour and its handing on took so long on average (and at the longest); and the longest time between two
@@ -487,6 +499,7 @@ extern "C" int surface_camera_stream_start(unsigned which, uint32_t out[4])
     gStream.taken = gStream.missed = 0;
     gStream.told = 0;
     gStream.shown = 0;
+    gStream.permille = gStream.gain16 = gStream.wants = 0;
     gStream.wanted = gStream.running = 1;
     thread_t thread = nullptr;
     if (kernel_thread_start(streamBody, nullptr, &thread) != KERN_SUCCESS) {
@@ -535,6 +548,19 @@ extern "C" void surface_camera_stream_told(const uint64_t said[8])
     for (unsigned i = 0; i < 8; ++i) gStream.said[i] = said[i];
     gStream.told = 1;
     IOLockUnlock(gStream.lock);
+}
+
+// How long the sensor is to gather light and how much it is to amplify (call 6), from the client, which sees the pictures. 0: noted; 1: no
+// such values.
+extern "C" int surface_camera_stream_light(uint32_t permille, uint32_t gain16)
+{
+    if (!gStream.lock || permille < 1 || permille > 1000 || gain16 < 16 || gain16 > 248) return 1;
+    IOLockLock(gStream.lock);
+    gStream.permille = permille;
+    gStream.gain16 = gain16;
+    ++gStream.wants;
+    IOLockUnlock(gStream.lock);
+    return 0;
 }
 
 // And what it made of the last picture's colour (call 5): the four places' means, the three weights, the pattern.

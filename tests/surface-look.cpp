@@ -45,6 +45,7 @@ extern "C" int surface_level_off(const char *n) { assert(!strcmp(n, "mxc.lvl"));
 #include "SurfaceLookTables.h"
 using namespace surfaceLook;
 static std::map<uint64_t, uint32_t> regs;                          // everything not computed below
+static bool ahbOurs;                                               // the video clock block's bus clock can be switched from here; on the device it cannot: 8000000 whatever is written (boot 46)
 static bool deadPower, deadClock, frozen;                          // the unit's power never comes; its clock never runs; the frames are not counted
 static struct { uint32_t status, enables, control, out_n, in_n, in_at, edid_at; bool first; uint8_t out[20], in[20]; } aux;
 static uint8_t dpcd[0x3000], edid[256];
@@ -85,9 +86,10 @@ extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *p, uint32_t *out, u
         need(ticks(kGccAhb), at); first(2);
         const uint32_t r = uint32_t(at - kVideocc);
         *out = r == kVideoCtlPower + 4 ? uint32_t(up(at - 4)) << 16 : r == kVideoCtlPower || r == kVideoSource + 4 ? regs[at] : clockWord(at);
+        if (r == kVideoAhb && !ahbOurs) *out = 0x8000000u;
         if ((r == kVideoCtl || r == kVideoCtlFree) && (deadClock || !up(kVideocc + kVideoCtlPower))) *out |= 0x80000000u;
     } else if (at >= kUnit + kVideoWrapper && at < kUnit + kVideoWrapper + 0x1000) {
-        need(ticks(kGccAhb) && up(kVideocc + kVideoCtlPower) && ticks(kVideocc + kVideoCtl) && ticks(kVideocc + kVideoCtlFree) && ticks(kVideocc + kVideoAhb), at); first(3);
+        need(ticks(kGccAhb) && up(kVideocc + kVideoCtlPower) && ticks(kVideocc + kVideoCtl) && ticks(kVideocc + kVideoCtlFree) && (!ahbOurs || ticks(kVideocc + kVideoAhb)), at); first(3);
         *out = at == kUnit + kVideoWrapper ? 0x33010002u : 0x55;
     } else { fprintf(stderr, "read of %llx\n", (unsigned long long)at); assert(!"a read of something the look has no business with"); }
     return true;
@@ -99,7 +101,7 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
     if (at >= kVideocc && at < kVideocc + 0x10000) {
         const uint32_t r = uint32_t(at - kVideocc);
         need(ticks(kGccAhb), at);
-        assert(r == kVideoAhb || r == kVideoXo || r == kVideoCtlPower || r == kVideoCtlFree || r == kVideoCtl);
+        assert((r == kVideoAhb && ahbOurs) || r == kVideoXo || r == kVideoCtlPower || r == kVideoCtlFree || r == kVideoCtl);
         regs[at] = v & 0x7fffffffu; return true;
     }
     assert(at >= kDp3 && at < kDp3 + 0x400);
@@ -178,6 +180,10 @@ int main()
     // The unit's power or its clock does not come: it is not read, and all is as it was.
     begin(); lookSwitch = 2; deadPower = true; go(); assert(said("does not come up") && !firstAt[3] && said("stopped") && withdrawn == 1); asFound();
     begin(); lookSwitch = 2; deadClock = true; go(); assert(said("it does not run") && !firstAt[3] && said("stopped")); asFound();
+    // A clock block whose bus clock can be switched from here, and is off: switched on, and off again.
+    ahbOurs = true;
+    begin(); lookSwitch = 2; regs[kVideocc + kVideoAhb] = 0x80000000; go(); assert(said("THE UNIT") && said("clock block's bus clock: was 80000000, is 1")); assert(!(regs[kVideocc + kVideoAhb] & 1));
+    ahbOurs = false;
     // Already on when it is looked at (some firmware's doing): left on.
     begin(); lookSwitch = 2; for (uint64_t r : {kGccAhb, uint64_t(kGcc + kGccVideoXo), uint64_t(kVideocc + kVideoCtl)}) regs[r] = 1; regs[kVideocc + kVideoCtlPower] = 0x0282f000; go();
     assert(said("THE UNIT")); asFound();

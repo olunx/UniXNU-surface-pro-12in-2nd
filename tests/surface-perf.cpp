@@ -37,7 +37,7 @@ static void thread_deallocate(thread_t) {}
 static thread_t current_thread() { return nullptr; }
 [[noreturn]] static void thread_terminate(thread_t) { throw Done(); }
 static kern_return_t kernel_thread_start(void (*f)(void *, wait_result_t), void *a, thread_t *) { try { f(a, 0); } catch (Done &) {} return KERN_SUCCESS; }
-static uint32_t modelMegahertz() { return touched ? kMhz[level] : clockLeft; }
+static uint32_t modelMegahertz() { return touched ? kMhz[level] * 1135 / 1000 : clockLeft; }     // the clock runs faster than the table says (boot 46)
 unsigned surfaceSwitch(const char *n, unsigned otherwise = 0) { return strcmp(n, "perf") ? otherwise : perfSwitch; }
 
 struct IOMemoryMap { uint64_t at; uint64_t getVirtualAddress() { return at; } void release() {} };
@@ -129,14 +129,14 @@ int main()
     };
     surface_perf_probe();
     assert(said("domain 0 \"PDP0\"") && said("levels (what is asked for:MHz): 0:355 1:883") && said("15:3801") && said("the levels' own numbers 1..16, 0 left unread"));
-    assert(said("level 0 asked (0): 355 MHz; level 15 asked (0): 3801 MHz; the controller says level 15 (0); the clock follows"));
-    assert(said("governor: begins: floor 1132 MHz, middle 2400 MHz, ceiling 3801 MHz"));
-    assert(asked[0].second == 0 && asked[1].second == 15 && asked[0].first >= 160000);         // nothing before the look's five-second notices
+    assert(said("level 0 asked (0): 402 MHz; level 13 asked (0): 3899 MHz; the controller says level 13 (0); the clock follows"));
+    assert(said("governor: begins: floor 1132 MHz, middle 2188 MHz, ceiling 3436 MHz by the controller's table (level 13, the clock measured there 3899 MHz, as the firmware left it 3900 MHz)"));
+    assert(asked[0].second == 0 && asked[1].second == 13 && asked[0].first >= 160000);         // nothing before the look's five-second notices
     assert(idleAt <= 3 && kMhz[idleAt] >= 1000);                   // at rest: the floor or one above it
-    assert(busyAt == 15 && hotAt == 8 && hotterAt == 2);           // one busy core: the ceiling; hot: the middle; too hot: the floor
-    assert(asleepAt == 15 && awakeAt <= 3 && offAt == 15 && onAt <= 3 && personAt == 8);
+    assert(busyAt == 13 && hotAt == 7 && hotterAt == 2);           // one busy core: the ceiling; hot: the middle; too hot: the floor
+    assert(asleepAt == 13 && awakeAt <= 3 && offAt == 13 && onAt <= 3 && personAt == 7);
     assert(said("governor: off, at the ceiling") && said("governor: on again") && said("by the fast channel") && gSetting.unlike == 0 && !gSetting.messages);
-    for (auto &a : asked) assert(a.second <= 15);
+    for (auto &a : asked) assert(a.second <= 13);
     assert(gState == 1);
 
     // The fast channel is not followed: messages take over, and it goes on.
@@ -161,7 +161,7 @@ int main()
     begin(300000);
     world = [] { if (now_ms > 220000) silent = true; };
     surface_perf_probe();
-    assert(gState == -3 && said("governor: ended") && level == 15);
+    assert(gState == -3 && said("governor: ended") && level == 13);
 
     // perf:5 is as it was: one step down and back, no governor.
     begin(300000);

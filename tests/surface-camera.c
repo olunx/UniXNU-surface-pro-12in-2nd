@@ -277,6 +277,8 @@ int main(void)
     assert(cam_sensor_start(&io, CAM_FRONT, &w) == CAM_OK && m.streaming && m.sensor[0x3016] == 0x32 && m.sensor[0x3808] == 0x07 && m.sensor[0x3502] == 0x46 && m.sensor[0x3508] == 0x04);
     frame();
     assert(cam_poll(&io, &r) == 0);
+    /* a share of a picture's time as lines: half of it is what a stream starts with on one lane, all of it is cut to the most there is */
+    { const uint32_t all = cam_light_lines(CAM_FRONT, &w, 1000); assert(all == cam_sensors[CAM_FRONT].frame_lines * w.lanes && cam_light_lines(CAM_FRONT, &w, 500) == all / 2 && cam_light_lines(CAM_REAR, &w, 900) == cam_sensors[CAM_REAR].frame_lines * 9 / 10); }
     assert(cam_sensor_light(&io, CAM_FRONT, &w, 100000, 1000) == CAM_OK && (m.sensor[0x3501] << 8 | m.sensor[0x3502]) == 2320 && m.sensor[0x3508] == 0x0f && m.sensor[0x3509] == 0x80);
     cam_sensor_off(&io, CAM_FRONT, &w);
     assert(!m.streaming && !m.rails_on && m.shared_on == 1 && !(m.chip[0x4046] >> 7) && !(m.chip[0x4446] >> 7) && !m.pins[34][1] && !m.pins[35][1] && m.pins[76][1] == 2);

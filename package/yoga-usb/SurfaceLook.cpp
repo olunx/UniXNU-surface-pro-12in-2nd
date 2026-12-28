@@ -246,7 +246,13 @@ bool unit(const Block &gcc, const Block &clocks)
           clocks.read(kVideoCtlPower + 4), clocks.read(kVideoCore0), clocks.read(kVideoCore0Power), clocks.read(kVideoCore0Power + 4), clocks.read(kVideoCore1),
           clocks.read(kVideoCore1Power), clocks.read(kVideoCore1Power + 4), clocks.read(kVideoSource), clocks.read(kVideoSource + 4), clocks.read(0), gFaults);
     if (gFaults) return false;
-    if (!clockOn(clocks, kVideoAhb, "clock block's bus clock") || !clockOn(clocks, kVideoXo, "clock block's crystal clock")) return false;
+    // The block's own bus clock is not this side's to switch: on the device (build bbe8316, boot 46) it read 8000000 before and after bit 0
+    // was written, that is, not asked for here and yet not off (bit 31 is "off"), and the look stopped there for nothing. Not off is
+    // enough, and then it is not written.
+    const uint32_t bus = clocks.read(kVideoAhb);
+    if (!(bus >> 31)) IOLog("Surface look: video: clock block's bus clock: %x: it is not off, and is left as it is\n", bus);
+    else if (!clockOn(clocks, kVideoAhb, "clock block's bus clock")) return false;
+    if (!clockOn(clocks, kVideoXo, "clock block's crystal clock")) return false;
     const uint32_t was = clocks.read(kVideoCtlPower);
     if (was & 1) {
         gUndo[gUndoCount++] = {&clocks, kVideoCtlPower, was, true};

@@ -550,6 +550,12 @@ int cam_sensor_on(struct cam_io *io, unsigned which, struct cam_wiring *w)
     if (r) cam_sensor_off(io, which, w);
     return r;
 }
+/* Thousandths of the time a picture has, as this sensor's lines. */
+uint32_t cam_light_lines(unsigned which, const struct cam_wiring *w, uint32_t permille)
+{
+    const uint32_t all = cam_sensors[which].frame_lines * (which == CAM_FRONT ? w->lanes : 1);
+    return (uint32_t)((uint64_t)all * permille / 1000);
+}
 int cam_sensor_light(struct cam_io *io, unsigned which, const struct cam_wiring *w, uint32_t lines, uint32_t gain16)
 {
     int r = plausible(which, w);

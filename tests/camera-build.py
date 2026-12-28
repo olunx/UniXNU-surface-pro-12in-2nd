@@ -65,7 +65,7 @@ assert len(re.findall(r'\blet\(\);', service)) >= 4 and 'if (streaming_) surface
 # The kernel's stream: sensor and light off and the memory wiped when it ends, by any way; an end after five silent seconds.
 body = camera[camera.index('void streamBody('):camera.index('void streamSleep(')]
 assert body.index('cam_sensor_off(') < body.index('cam_receive_stop(') < body.index('cam_down(') < body.rindex('streamWipe();') and 'no picture for five seconds' in body
-assert body.count('IOLog(') == 5 and 'gMemory +' not in body                                   # counts in the log, never a picture's content
+assert body.count('IOLog(') == 6 and 'gMemory +' not in body                                   # counts in the log, never a picture's content
 # 2026-12-28: what the extension took of the pictures, and its own count of where a picture's time went (eight numbers, given before the
 # stop); the kernel divides by the pictures handed on and never by nothing.
 assert 'the extension took %llu pictures and %llu passed it by' in body and 'const uint64_t n = said[0] ? said[0] : 1;' in body
