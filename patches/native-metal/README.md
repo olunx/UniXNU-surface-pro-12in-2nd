@@ -1,7 +1,8 @@
 # Native Metal for the Adreno X2-45: work in progress
 
-On `dev` since 2026-12-28 (branch `native-metal` before). Never built yet; the default
-graphics path stays AdrenoMetal with Turnip.
+On `dev` since 2026-12-28 (branch `native-metal` before). Built and run the same day (build
+`c67f21a`, boot 49): the desktop comes up, the picture is garbled. The default graphics path stays
+AdrenoMetal with Turnip.
 
 The userland lives in the owner's fork of the component, and no longer as
 patches here:

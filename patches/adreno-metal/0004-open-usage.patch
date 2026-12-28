@@ -1,0 +1,32 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+Origin: the finding, and the rule for a swizzled texture, are yzddmr6/TurnipMetal's (0425921, 2026-12-27, BSD-2-Clause-Patent,
+https://github.com/yzddmr6/onepluspad-2pro-macos/issues/742); written anew for this frontend. UniXNU/NativeMetal answers the same.
+
+Photo Booth's window stayed black (build c67f21a, boot 48): the camera delivered its pictures, and Core Image said 583 times
+"-[CIRenderDestination initWithMTLTexture:commandBuffer:] texture usage must include MTLTextureUsageShaderWrite". A window's textures are
+asked for without a usage when a program wants to write them; the runtime below takes that as everything, as Metal does, but the
+texture answered with the zero it was given.
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 4beedd3..59278b2 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1688,7 +1688,17 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
+ - (NSUInteger)mipmapLevelCount {return _descriptor.levels;}
+ - (NSUInteger)sampleCount {return _descriptor.samples;}
+ - (NSUInteger)arrayLength {return _descriptor.array_length;}
+-- (MTLTextureUsage)usage {return (MTLTextureUsage)_descriptor.usage;}
++// A usage left open is everything, and the texture says so, as Apple's do: read, written, drawn into and viewed in other formats (depth and stencil are not
++// written, a swizzled texture is only read). A CAMetalLayer with framebufferOnly = NO leaves it open for its drawables, and Core Image draws into
++// nothing that does not say that shaders write it.
++- (MTLTextureUsage)usage {
++ if(_descriptor.usage)return (MTLTextureUsage)_descriptor.usage;
++ const MTLTextureUsage read=MTLTextureUsageShaderRead|MTLTextureUsagePixelFormatView;
++ const MTLTextureSwizzleChannels s=[self swizzle];
++ if(_descriptor.swizzle && (s.red!=MTLTextureSwizzleRed || s.green!=MTLTextureSwizzleGreen || s.blue!=MTLTextureSwizzleBlue || s.alpha!=MTLTextureSwizzleAlpha))return read;
++ if(_descriptor.format>=250 && _descriptor.format<=262)return read|MTLTextureUsageRenderTarget;   // Depth16Unorm to X24_Stencil8
++ return read|MTLTextureUsageShaderWrite|MTLTextureUsageRenderTarget;
++}
+ - (MTLResourceOptions)resourceOptions {return (MTLResourceOptions)_descriptor.options;}
+ - (MTLStorageMode)storageMode {return (MTLStorageMode)((_descriptor.options&MTLResourceStorageModeMask)>>MTLResourceStorageModeShift);}
+ - (MTLCPUCacheMode)cpuCacheMode {return (MTLCPUCacheMode)((_descriptor.options&MTLResourceCPUCacheModeMask)>>MTLResourceCPUCacheModeShift);}

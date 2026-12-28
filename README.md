@@ -12,12 +12,12 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2026-12-28: usable every day, still on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi, Bluetooth, 5G, sound and sleep work. Recording with the cameras, Photo Booth and AirDrop are still being worked on, and battery life can still get better.
+**2026-12-28: usable every day, still on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi, Bluetooth, 5G, sound and sleep work. Photo Booth and AirDrop are still being worked on, and battery life can still get better.
 
 | | |
 | --- | --- |
-| Last build run on the machine | `e40043d` (branch `dev`, 2026-12-28, the macOS 27.3 beta 26C5035r); `main` is `9acee5b`, with that system too |
-| The system on `dev` now | macOS 27.3.1 (26C91) 🧪: merged on 2026-12-28, not run yet. A disk with the older system cannot be updated with it; it has to be made anew |
+| Last build run on the machine | `c67f21a` (branch `dev`, 2026-12-28, macOS 27.3.1); `main` is `9acee5b`, with the macOS 27.3 beta 26C5035r |
+| The system on `dev` now | macOS 27.3.1 (26C91), running since 2026-12-28. A disk with the older system cannot be updated with it; it has to be made anew |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -44,7 +44,7 @@ Read these three parts first; the rest is reference:
 | Bluetooth | 🟡 | A Bluetooth mouse works; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
-| Cameras | 🟡 | QuickTime's live picture is smooth with the right colours; a recording ends in an error (changed, to be run); Photo Booth ends by itself (the cause is found and is not the cameras; changed, to be run) |
+| Cameras | 🟡 | QuickTime shows, records and plays with the right colours; Photo Booth opens with a black picture (the cause is found; changed, to be run) |
 | Volume buttons | 🟡 | Volume up works; the volume down button is not found yet |
 | Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
@@ -59,7 +59,7 @@ Read these three parts first; the rest is reference:
 | Login, Safari, clock | ✅ | Logs in by itself; web pages work |
 | Apple account | ✅ | Signing in works (iCloud and so on) |
 | Location | ✅ | Apple Maps finds the machine |
-| AirDrop | 🟡 | With Wi‑Fi on channel 149 the two sides find each other and a transfer starts; on other channels an iPhone hardly ever sees this machine, a new way is to be run |
+| AirDrop | 🟡 | With Wi‑Fi on channel 149 the two sides find each other and a transfer starts; on other channels an iPhone does not see this machine (two causes found; changed, to be run) |
 | Restart to Windows | ✅ | Key 4 in the boot menu, or one command; for one start only |
 | Apple Music's own player | ❌ | Would need a forged Apple device attestation, which this project does not do; music.apple.com in a browser works |
 
@@ -75,7 +75,7 @@ Read these three parts first; the rest is reference:
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
 | Sleep power | 🟡 | About 4 W with the cover closed; deeper sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | 🧪 | On `dev`, an entry of its own (key 3), never built; the other entries do not use it |
+| Native Metal (no Vulkan in between) | 🟡 | On `dev`, an entry of its own (key 3): the desktop comes up, the picture is garbled; the other entries do not use it |
 | On the internal disk beside Windows | 🧪 | Written, with its write switch locked |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
@@ -277,7 +277,7 @@ Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGE
 - [UniXNU](https://github.com/UniXNU/UniXNU): the loader, the boot chain and the framework this port stands on.
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x): forked at `2ad5ffd`. The X1E baseline (boot chain, patches, package sources, CI) is that project's work; files keep their `yoga` names where they started there.
 - UniXNU-sheng (the Xiaomi Pad 6S Pro port): the reference for Wi‑Fi, Bluetooth and sleep.
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): one kernel change came from it (the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again; this repository carried it as a patch until the framework brought the same change, `kqueue-wl-discover-only.patch`); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part. The method of `patches/xnu/surface-compressor-fit.patch` (room for more than 8 GiB of memory, branch `dev`) and its header are from it too, APSL-2.0. `patches/adreno-metal/0003-core-image-kernels.patch` (Core Image's kernels compiled while a program runs) came by way of it from [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro), MIT.
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (the OnePlus Pad 2 Pro port): one kernel change came from it (the work-loop probe of macOS 27's libdispatch, without which `locationd` ends again and again; this repository carried it as a patch until the framework brought the same change, `kqueue-wl-discover-only.patch`); its notes on what macOS 27.3's Wi‑Fi service expects of a driver are the reference for that part. The method of `patches/xnu/surface-compressor-fit.patch` (room for more than 8 GiB of memory, branch `dev`) and its header are from it too, APSL-2.0. `patches/adreno-metal/0003-core-image-kernels.patch` (Core Image's kernels compiled while a program runs) came by way of it from [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro), MIT. The cause of Photo Booth's black window (`patches/adreno-metal/0004-open-usage.patch`) was found by its Metal driver, [yzddmr6/TurnipMetal](https://github.com/yzddmr6/TurnipMetal), and what the radio's firmware is told of AirDrop's interface beside a joined network follows its Wi‑Fi driver, both BSD-2-Clause-Patent.
 - [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release) (earlier under nansi00) and its [UniXNU](https://github.com/GuangYiDing/UniXNU): read for USB host mode, the external display and cameras; two kernel fixes on branch `dev` follow theirs (named in the patches; two more did until the framework brought the same changes).
 - Mainline Linux (`glymur.dtsi`, `kalambo.dtsi`, the Surface Aggregator, Adreno, MHI and ath12k drivers) and Omarchy's device tree for this machine: the hardware descriptions.
 - Mesa (Turnip): the GPU's user-space driver.

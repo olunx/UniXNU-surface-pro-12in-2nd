@@ -130,8 +130,11 @@ void logLine(int level, const char *line)
     // The firmware's own counts (round 85) come as many lines, rarely: they have their own allowance.
     static uint32_t counts;
     const bool own = has(line, "fw stats") || has(line, "firmware statistics");
-    if (level > 4 && told >= 1500 && !(own && counts < 600)) return;
-    if (own) ++counts; else
+    // AirDrop's lines too: in build c67f21a the 1500 were used up nine seconds after AirDrop was opened, by the network's own counts.
+    static uint32_t airdrop;
+    const bool near = !strncmp(line, "awdl", 4) || !strncmp(line, "wifi-awdl", 9);
+    if (level > 4 && told >= 1500 && !(own && counts < 600) && !(near && airdrop < 900)) return;
+    if (own) ++counts; else if (near) ++airdrop; else
     ++told;
     IOLog("Surface Wi-Fi stack: %d %.150s\n", level, line);
 }

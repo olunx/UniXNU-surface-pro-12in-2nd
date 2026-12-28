@@ -77,6 +77,71 @@ change('mac80211/mlme.c',
 change('ath12k-src/dp_htt.c',
        ("\t\t\tif (peer->delayba_flag)\n\t\t\t\tath12k_copy_to_bar(peer, usr_stats);\n\t\t}\n\t}\n",
         "\t\t\tif (peer->delayba_flag)\n\t\t\t\tath12k_copy_to_bar(peer, usr_stats);\n\t\t}\n\t}\n\t{ extern void nw_try_ppdu(const struct htt_ppdu_stats_info *p); nw_try_ppdu(ppdu_info); }\n"))
+# AirDrop's own interface in the radio's firmware (the component's "hw datapath"), 2026-12-28, build c67f21a.
+# 1. The owner left the network, as asked, and from then on nothing worked: "reached max vdev limit 17" to every scan and every visit. As the
+#    station's interface goes down and up, Linux's driver starts its counts at zero; AirDrop's interface, which only this component knows, was
+#    still up and was taken down afterwards: the count went below zero, and an unsigned number below zero is a full house. It is
+#    taken down first now, while the firmware still answers; should the driver have started over all the same, only its memory is given back.
+# 2. While the network stayed joined on 5260 MHz the interface came up beside it on 5745 MHz and not one frame was heard for as long as
+#    it was up. The port for the OnePlus Pad 2 Pro (yzddmr6/onepluspad-2pro-macos, BSD-2-Clause-Patent, drivers/soc/wifi/Sm8750Wifi/WifiAwdlBridge.h)
+#    keeps the same two interfaces with a chip of the same maker and says what the firmware goes by when it shares the time out: a beacon
+#    interval of 100, where this component names 1000, and the interface's own access point told to it as joined before it goes
+#    up, which this component leaves out. Both only while a network is joined; alone, where AirDrop hears well, nothing changes.
+change('ath12k-src/mac.c',
+       ("static void ath12k_mac_stop(struct ath12k *ar);\nstatic int ath12k_mac_vdev_create(",
+        "static void ath12k_awdl_dp_teardown_locked(struct ath12k *ar);\nstatic void ath12k_awdl_mon_vdev_delete(struct ath12k *ar);\n"
+        "static void ath12k_mac_stop(struct ath12k *ar);\nstatic int ath12k_mac_vdev_create("),
+       ("\tlockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);\n\n\tret = ath12k_mac_config_mon_status_default(ar, false);\n",
+        "\tlockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);\n\n\tath12k_awdl_dp_teardown_locked(ar);\n\tath12k_awdl_mon_vdev_delete(ar);\n\n"
+        "\tret = ath12k_mac_config_mon_status_default(ar, false);\n"),
+       ("\tif (vdev_id < 0)\n\t\treturn;\n\tath12k_awdl_mon_vdev_stop(ar);\n",
+        "\tif (vdev_id < 0)\n\t\treturn;\n\tif (!(ar->allocated_vdev_map & (1LL << vdev_id))) {\n"
+        "\t\t/* the driver started over since: nothing of it is left */\n\t\tath12k_awdl_mon_vdev = -1;\n\t\tath12k_awdl_mon_freq = 0;\n\t\treturn;\n\t}\n"
+        "\tath12k_awdl_mon_vdev_stop(ar);\n"),
+       ("\tbool anchor_created;\n\tu32 freq_mhz;\n", "\tbool anchor_created;\n\tbool taken_down;\n\tu32 freq_mhz;\n"),
+       ("\tahvif = ath12k_vif_to_ahvif(g_awdl_dp.vif);\n\tarvif = &ahvif->deflink;\n\n\tath12k_awdl_dp_delete_all_peers_locked(ar);\n",
+        "\tahvif = ath12k_vif_to_ahvif(g_awdl_dp.vif);\n\tarvif = &ahvif->deflink;\n\tg_awdl_dp.taken_down = true;\n\n"
+        "\tif (!(ar->allocated_vdev_map & (1LL << vdev_id))) {\n\t\tint i;\n\n"
+        "\t\tath12k_warn(ab, \"awdl_dp: vdev=%d was forgotten as the driver started over\\n\", vdev_id);\n"
+        "\t\tspin_lock_bh(&ar->data_lock);\n\t\tlist_del_init(&arvif->list);\n\t\tspin_unlock_bh(&ar->data_lock);\n"
+        "\t\tidr_for_each(&ar->txmgmt_idr, ath12k_mac_vif_txmgmt_idr_remove, g_awdl_dp.vif);\n"
+        "\t\tfor (i = 0; i < ATH12K_AWDL_DP_MAX_PEERS; i++)\n\t\t\tif (g_awdl_dp.peers[i].used)\n"
+        "\t\t\t\tath12k_dp_peer_delete(&ar->ah->dp_hw, g_awdl_dp.peers[i].mac, NULL);\n"
+        "\t\tif (g_awdl_dp.anchor_created)\n\t\t\tath12k_dp_peer_delete(&ar->ah->dp_hw, (u8 *)ath12k_awdl_bss_mac, NULL);\n"
+        "\t\tmemset(g_awdl_dp.peers, 0, sizeof(g_awdl_dp.peers));\n\t\tg_awdl_dp.anchor_created = false;\n\t\tg_awdl_dp.is_up = false;\n"
+        "\t\tab->free_vdev_map |= 1LL << vdev_id;\n\t\tgoto forget;\n\t}\n\n\tath12k_awdl_dp_delete_all_peers_locked(ar);\n"),
+       ("\tab->free_vdev_stats_id_map &= ~(1LL << arvif->vdev_stats_id);\n\tar->num_created_vdevs--;\n\n\tRCU_INIT_POINTER(ahvif->link[0], NULL);\n",
+        "\tab->free_vdev_stats_id_map &= ~(1LL << arvif->vdev_stats_id);\n\tar->num_created_vdevs--;\n\nforget:\n\tRCU_INIT_POINTER(ahvif->link[0], NULL);\n"),
+       ("static int ath12k_awdl_dp_sync_vdev(void *hw_ctx, const u8 self_mac[6],\n",
+        "static int ath12k_awdl_dp_send_peer_assoc_locked(struct ath12k *ar, struct ath12k_link_vif *arvif, const u8 peer_mac[6],\n"
+        "\t\t\t\t\t\t int slot_idx, bool is_vht80, u8 max_nss);\n\n"
+        "/* Whether a network is joined: its interface is up beside AirDrop's. */\n"
+        "static bool ath12k_awdl_dp_beside_station(struct ath12k *ar)\n{\n\tstruct ath12k_link_vif *other;\n\tbool found = false;\n\n"
+        "\tspin_lock_bh(&ar->data_lock);\n\tlist_for_each_entry(other, &ar->arvifs, list)\n"
+        "\t\tif (other->ahvif && !other->ahvif->awdl_dp && other->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&\n"
+        "\t\t    other->ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE && other->is_up)\n\t\t\tfound = true;\n"
+        "\tspin_unlock_bh(&ar->data_lock);\n\treturn found;\n}\n\n"
+        "static int ath12k_awdl_dp_sync_vdev(void *hw_ctx, const u8 self_mac[6],\n"),
+       ("\tstruct ath12k_vif *ahvif;\n\tstruct ath12k_link_vif *arvif;\n\tint ret = 0;\n\n\tif (!ab || ab->num_radios < 1 || !ab->pdevs[0].ar)\n",
+        "\tstruct ath12k_vif *ahvif;\n\tstruct ath12k_link_vif *arvif;\n\tbool beside;\n\tint ret = 0;\n\n\tif (!ab || ab->num_radios < 1 || !ab->pdevs[0].ar)\n"),
+       ("\twiphy_lock(hw->wiphy);\n\n\tif (g_awdl_dp.vdev_id >= 0 && g_awdl_dp.is_up &&\n",
+        "\twiphy_lock(hw->wiphy);\n\n"
+        "\tif (g_awdl_dp.vdev_id >= 0 && !(ar->allocated_vdev_map & (1LL << g_awdl_dp.vdev_id)))\n\t\tath12k_awdl_dp_teardown_locked(ar);\n"
+        "\t/* Not while the radio is off; and once after it was taken down, so that the caller forgets the devices it had told it of. */\n"
+        "\tif (ar->ah->state != ATH12K_HW_STATE_ON || (g_awdl_dp.vdev_id < 0 && g_awdl_dp.taken_down)) {\n"
+        "\t\tif (ar->ah->state == ATH12K_HW_STATE_ON)\n\t\t\tg_awdl_dp.taken_down = false;\n\t\twiphy_unlock(hw->wiphy);\n\t\treturn -ENETDOWN;\n\t}\n"
+        "\n"
+        "\tif (g_awdl_dp.vdev_id >= 0 && g_awdl_dp.is_up &&\n"),
+       ("\tsarg.bcn_intval = 1000;\n\tsarg.freq = def.chan->center_freq;\n",
+        "\tbeside = ath12k_awdl_dp_beside_station(ar);\n\tsarg.bcn_intval = beside ? 100 : 1000;\n\tarvif->beacon_interval = sarg.bcn_intval;\n\tsarg.freq = def.chan->center_freq;\n"),
+       ("\tup.vdev_id = g_awdl_dp.vdev_id;\n\tup.aid = 1;\n",
+        "\tif (beside) {\n\t\tg_awdl_dp.freq_mhz = freq_mhz;\n\t\tg_awdl_dp.bw_mhz = (def.width == NL80211_CHAN_WIDTH_80) ? 80 : 20;\n"
+        "\t\tret = ath12k_awdl_dp_send_peer_assoc_locked(ar, arvif, ath12k_awdl_bss_mac, -1, g_awdl_dp.bw_mhz == 80, 2);\n"
+        "\t\tath12k_info(ab, \"awdl_dp: beside the network: its own access point told as joined: %d\\n\", ret);\n\t}\n\n"
+        "\tup.vdev_id = g_awdl_dp.vdev_id;\n\tup.aid = 1;\n"),
+       ("\tg_awdl_dp.is_up = true;\n\tg_awdl_dp.freq_mhz = freq_mhz;\n",
+        "\tif (beside)\n\t\tath12k_wmi_set_peer_param(ar, ath12k_awdl_bss_mac, g_awdl_dp.vdev_id, WMI_PEER_AUTHORIZE, 1);\n"
+        "\tg_awdl_dp.is_up = true;\n\tg_awdl_dp.freq_mhz = freq_mhz;\n"))
 # Round 90: an open network after one with a password (build 91cc3ac: the phone's hotspot, then a network with a login page, 5 tries, every access
 # point answered the first step and the second never went out). The joining program names the encryption version of the network before
 # along with "no encryption"; the component refuses that pair. Without a cipher there is no version: the network is open. A refused
@@ -173,6 +238,13 @@ def airdrop_visits(text):
         ('  bool hwdp_coex_ok = (dp_mode == 4u) && proto_enabled &&\n',
          '  if (near_told != 0) lx_log(6, near_told > 0 ? "awdl: a device near by (%d dBm): its channel beside the network\'s" : "awdl: the device near by is gone or had its time (%d dBm): the network\'s channel alone", near_level);\n'
          '  bool hwdp_coex_ok = (dp_mode == 4u) && proto_enabled &&\n'),
+        # Beside a network the interface stays on one channel until files go over: 149, or 44 when that is where a device was heard. Following
+        # AirDrop's table of channels would start it anew several times a second, each time without the firmware listening.
+        ('    uint8_t dp_bw = (dp_freq >= 5180u) ? 80u : 20u;\n',
+         '    if (hwdp_coex_ok && rt->proto.xfer_lock_until_ms <= now_ms) {\n      dp_freq = 5745u;\n'
+         '      lx_shared_spin_lock(&g_awdl_lock);\n      for (size_t i = 0u; i < NW_AWDL_MAX_PEERS; i++)\n'
+         '        if (rt->proto.peers[i].in_use && rt->proto.peers[i].last_freq_mhz == 5220u) dp_freq = 5220u;\n'
+         '      lx_shared_spin_unlock(&g_awdl_lock);\n    }\n    uint8_t dp_bw = (dp_freq >= 5180u) ? 80u : 20u;\n'),
         ('      int want_rx_mode = (dp_mode >= 3u || coex.connected) ? 0 : 2;\n',
          '      /* Until files go over, the frames devices find each other by (sent to all) are needed too: mode 2, at the cost of the network\'s speed. */\n'
          '      int want_rx_mode = (dp_mode >= 3u || coex.connected) && !(coex.connected && rt->proto.xfer_lock_until_ms <= now_ms) ? 0 : 2;\n')):

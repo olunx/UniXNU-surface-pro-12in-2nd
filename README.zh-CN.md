@@ -12,12 +12,12 @@
 
 ## 现在到哪一步了
 
-**2026-12-28：日常能用，还在外置 USB 盘上。** 约 55 秒进桌面；显示、键盘盖、触控板、触摸屏、Wi‑Fi、蓝牙、5G、声音、睡眠都可用。还在调的是摄像头录制、Photo Booth 和 AirDrop；续航也还要继续优化。
+**2026-12-28：日常能用，还在外置 USB 盘上。** 约 55 秒进桌面；显示、键盘盖、触控板、触摸屏、Wi‑Fi、蓝牙、5G、声音、睡眠都可用。还在调的是 Photo Booth 和 AirDrop；续航也还要继续优化。
 
 | | |
 | --- | --- |
-| 最近一次上机的构建 | `e40043d`（`dev` 分支，2026-12-28，macOS 27.3 测试版 26C5035r）；`main` 是 `9acee5b`，也是那个系统 |
-| `dev` 现在的系统 | macOS 27.3.1（26C91）🧪：2026-12-28 并入，还没上机。旧系统的盘不能用它更新，要重新制盘 |
+| 最近一次上机的构建 | `c67f21a`（`dev` 分支，2026-12-28，macOS 27.3.1）；`main` 是 `9acee5b`，系统是 macOS 27.3 测试版 26C5035r |
+| `dev` 现在的系统 | macOS 27.3.1（26C91），2026-12-28 起在机器上运行。旧系统的盘不能用它更新，要重新制盘 |
 | 验证过的机器 | 只有一台：2150，16 GB / 512 GB，固件 10.5150.155 |
 | 系统在哪 | 外置 USB 硬盘。内置硬盘不使用、不写入，Windows 保持原样 |
 | 这不是什么 | 不是安装器，没有预编译的包，换一个型号不能用 |
@@ -44,7 +44,7 @@
 | 蓝牙 | 🟡 | 蓝牙鼠标可用；键盘、音频、传文件还没试过 |
 | 5G | ✅ | 能上网，菜单栏有开关和流量显示；默认不漫游 |
 | 声音、麦克风 | ✅ | 扬声器和两颗麦克风 |
-| 摄像头 | 🟡 | QuickTime 预览流畅、颜色正常；一录制就报错（已修，待上机）；Photo Booth 闪退（原因已找到，和摄像头无关，已修，待上机） |
+| 摄像头 | 🟡 | QuickTime 预览、录制、播放都正常；Photo Booth 能打开但画面是黑的（原因已找到，已修，待上机） |
 | 音量键 | 🟡 | 音量加可用；音量减还没找到 |
 | 内置硬盘 | 🟡 | 只读测试通过；不作系统盘，不写入 |
 | 外接显示器 | 🧪 | 四步写了前两步（读插拔、读显示器信息），手边没有显示器来测；还没有画面 |
@@ -59,7 +59,7 @@
 | 登录、Safari、时钟 | ✅ | 自动登录；网页正常 |
 | 苹果账号 | ✅ | 能登录（iCloud 等） |
 | 定位 | ✅ | 苹果地图能定位 |
-| AirDrop | 🟡 | Wi‑Fi 在 149 信道时能互相发现并开始传输；在其他信道时 iPhone 基本看不到，新的做法待上机 |
+| AirDrop | 🟡 | Wi‑Fi 在 149 信道时能互相发现并开始传输；在其他信道时 iPhone 看不到（找到两个原因，已修，待上机） |
 | 重启到 Windows | ✅ | 启动菜单按 4，或一条命令；只生效一次 |
 | Apple Music 原生播放 | ❌ | 需要伪造苹果的设备证明，本项目不做；可用浏览器打开 music.apple.com |
 
@@ -75,7 +75,7 @@
 | 14 GB 内存 | ✅ | 已是默认 |
 | 5G 后台流量 | ✅ | 标记为按流量计费，后台下载大幅减少 |
 | 睡眠耗电 | 🟡 | 合盖约 4 W；要等系统装进内置硬盘后才能让芯片深度睡眠 |
-| 原生 Metal（不经 Vulkan） | 🧪 | 已并入 `dev`，单独一个启动项（按 3），还没构建过；其他启动项不受它影响 |
+| 原生 Metal（不经 Vulkan） | 🟡 | 在 `dev`，单独一个启动项（按 3）：能进桌面，但花屏；其他启动项不受它影响 |
 | 装进内置硬盘，和 Windows 并存 | 🧪 | 已写好，写入开关锁着 |
 | 打开 Secure Boot 启动（去掉红锁） | 🧪 | 已写好，默认不启用 |
 
@@ -277,7 +277,7 @@ Surface UEFI（关闭 Secure Boot） →  UniXNU.efi（菜单） →  DarwinBoot
 - [UniXNU](https://github.com/UniXNU/UniXNU)：引导程序、引导链和本移植所依赖的框架。
 - [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)：本仓库从它的 `2ad5ffd` 派生。X1E 基线（引导链、补丁、驱动源码、CI）是该项目的成果；沿用下来的文件保留 `yoga` 前缀。
 - UniXNU-sheng（小米平板 6S Pro 的移植）：Wi‑Fi、蓝牙、睡眠的参考。
-- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：有一处内核改动来自它（macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃；框架自带同样的改动 `kqueue-wl-discover-only.patch` 之前，本仓库一直以补丁形式带着它）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。`patches/xnu/surface-compressor-fit.patch`（8 GiB 以上内存的地址空间划分，`dev` 分支）的方法和头文件也来自它，APSL-2.0。`patches/adreno-metal/0003-core-image-kernels.patch`（程序运行时编译的 Core Image 滤镜）经由它来自 [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)，MIT。
+- [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（一加平板 2 Pro 的移植）：有一处内核改动来自它（macOS 27 的 libdispatch 对工作队列的一种新探测方式，内核不认识它时 `locationd` 会反复崩溃；框架自带同样的改动 `kqueue-wl-discover-only.patch` 之前，本仓库一直以补丁形式带着它）；它对 macOS 27.3 的 Wi‑Fi 服务需要驱动做什么的记录，是这部分的参考。`patches/xnu/surface-compressor-fit.patch`（8 GiB 以上内存的地址空间划分，`dev` 分支）的方法和头文件也来自它，APSL-2.0。`patches/adreno-metal/0003-core-image-kernels.patch`（程序运行时编译的 Core Image 滤镜）经由它来自 [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)，MIT。Photo Booth 黑屏的原因（`patches/adreno-metal/0004-open-usage.patch`）由它的 Metal 驱动 [yzddmr6/TurnipMetal](https://github.com/yzddmr6/TurnipMetal) 找到；连着 Wi‑Fi 时怎么向固件描述 AirDrop 的接口，照的是它的 Wi‑Fi 驱动，两者都是 BSD-2-Clause-Patent。
 - [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)（原在 nansi00 名下）和它的 [UniXNU](https://github.com/GuangYiDing/UniXNU)：USB 主机模式、外接显示器和摄像头的对照参考；`dev` 分支有两处内核修复照它们做（补丁里写明出处；另有两处在框架带来同样改动之前也是照它们做的）。
 - 主线 Linux（`glymur.dtsi`、`kalambo.dtsi`，Surface Aggregator、Adreno、MHI、ath12k 驱动）和 Omarchy 为这台机器写的设备树：硬件描述的来源。
 - Mesa（Turnip）：显卡的用户态驱动。

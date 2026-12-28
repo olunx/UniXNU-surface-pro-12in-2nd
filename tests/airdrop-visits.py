@@ -105,4 +105,20 @@ with tempfile.TemporaryDirectory() as folder:
         subprocess.run([compiler, '-c', '-std=gnu11', '-O1', '-Wall', '-Wno-incompatible-pointer-types', '-Wno-pointer-sign', '-Wno-macro-redefined', '-Wno-unused', '-Werror=implicit-function-declaration',
                         '-Werror=return-type', '-DCONFIG_CFG80211=1', '-DCONFIG_MAC80211=1', '-include', 'lx_pci.h', *(f'-I{module / d}' for d in ('shim/include', 'include', 'src', 'out/pinned', 'out', 'out/cfg80211')),
                         str(changed_file), '-o', str(Path(folder) / 'nw_awdl_bridge.o')], check=True)
+    # The radio driver's side (Linux's mac.c with the component's own interface in it): every change goes in once, and the file still compiles.
+    driver = module / 'out/ath12k-src/mac.c'
+    if driver.is_file():
+        copy = Path(folder) / 'out/ath12k-src/mac.c'
+        copy.parent.mkdir(parents=True)
+        shutil.copyfile(driver, copy)
+        apply = script[script.index('def change(name'):script.index('# Data frames in a command instead')] + script[script.index("change('ath12k-src/mac.c',"):script.index('# Round 90: an open')]
+        for _ in range(2):                                      # twice: a tree prepared before has them already
+            exec(apply, {'module': Path(folder)})
+        text = copy.read_text()
+        stop = text[text.rindex('static void ath12k_mac_stop('):text.rindex('void ath12k_mac_op_stop(')]
+        assert stop.count('ath12k_awdl_dp_teardown_locked(ar);') == 1 and stop.index('ath12k_awdl_dp_teardown_locked(ar);') < stop.index('pdevs_active')
+        assert text.count('ath12k_awdl_dp_beside_station(ar);') == 1 and text.count('sarg.bcn_intval = beside ? 100 : 1000;') == 1
+        source = module / 'out/ath12k-src'
+        subprocess.run([compiler, '-fsyntax-only', '-std=gnu11', '-w', '-Werror=implicit-function-declaration', '-DCONFIG_ATH12K_DEBUG', '-include', 'lx_pci.h',
+                        *(f'-I{module / d}' for d in ('shim/include', 'include', 'out/pinned')), f'-I{source}', f'-I{source / "wifi7"}', str(copy)], check=True)
 print(f'PASS: AirDrop\'s visits: the time to arrive is added (now {mean} ms), a visit every half second while no device is known, {share:.0%} of the network\'s time; a device near by has its channel beside the network\'s, at most a minute at a time')
