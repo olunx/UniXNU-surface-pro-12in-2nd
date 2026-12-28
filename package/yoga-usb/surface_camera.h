@@ -125,6 +125,7 @@ extern const struct cam_sensor cam_sensors[CAM_COUNT];
 /* Powered, clocked, out of reset and recognised. The three buses the board brings out are asked in turn, by reading alone. */
 int cam_sensor_on(struct cam_io *, unsigned which, struct cam_wiring *);
 int cam_sensor_start(struct cam_io *, unsigned which, const struct cam_wiring *);
+uint32_t cam_light_lines(unsigned which, const struct cam_wiring *, uint32_t permille);
 int cam_sensor_light(struct cam_io *, unsigned which, const struct cam_wiring *, uint32_t lines, uint32_t gain16);   /* exposure in lines; gain in sixteenths */
 void cam_sensor_off(struct cam_io *, unsigned which, struct cam_wiring *);
 void cam_lamp_look(struct cam_io *, unsigned pin, uint32_t *config, uint32_t *level);

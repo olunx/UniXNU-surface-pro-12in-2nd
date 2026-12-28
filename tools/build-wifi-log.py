@@ -253,13 +253,22 @@ AWAKE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *perf:4*) /usr/bin/caff
 # the words looked for), so the tool's lines are left out. And since the exception's sentence says no more than the stack does (a nil
 # argument), the program's own last lines before its end come too, twelve at most ('its own words:'): what it was doing with the
 # cameras, the microphone or the screen when it ended is only there.
+# 2026-12-28 (build bbe8316, boot 46): the last lines were all of the stack as AppKit prints it, and of that the system's own part. So the
+# system libraries' lines are left out here, and from the report comes the way the exception took with the places that have no
+# name too ('way:', image number + place; the program's own functions are among those), and the first images' names in their order.
+# This reads the report macOS wrote; no program is taken apart.
+WAY = ("/usr/bin/grep '\"lastExceptionBacktrace\"' \"$report\" 2>/dev/null | /usr/bin/head -n 1 | /usr/bin/grep -o -E '[{][^}]*[}]' | /usr/bin/head -n 9 | "
+       "/usr/bin/sed -E -e 's/.*\"imageOffset\" *: *([0-9]+).*\"symbol\" *: *\"([^\"]*)\".*\"imageIndex\" *: *([0-9]+).*/\\3+\\1 \\2/' "
+       "-e 's/.*\"imageOffset\" *: *([0-9]+).*\"imageIndex\" *: *([0-9]+).*/\\2+\\1/' | /usr/bin/tr '\\n' ';' | /usr/bin/cut -c1-400 | /usr/bin/sed -E -e 's/^/Surface crash: way: /' > /dev/console; echo > /dev/console; "
+       "/usr/bin/sed -n '/\"usedImages\"/,$p' \"$report\" 2>/dev/null | /usr/bin/grep -o -E '\"name\" *: *\"[^\"]*\"' | /usr/bin/head -n 14 | /usr/bin/sed -E 's/\"name\" *: *//' | /usr/bin/tr '\\n' ' ' | "
+       "/usr/bin/cut -c1-400 | /usr/bin/sed 's/^/Surface crash: images from 0: /' > /dev/console; echo > /dev/console; ")
 REASON = ("/usr/bin/log show --last 2m --style compact --predicate 'eventMessage CONTAINS \"uncaught exception\"' 2>&1 | /usr/bin/grep 'uncaught exception' | "
           "/usr/bin/grep -v 'log run noninteractively' | "
           "/usr/bin/tail -n 1 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
           " | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; "
           "who=\"$(echo \"$report\" | /usr/bin/sed -E -e 's#.*/##' -e 's/-[0-9-]+[.]ips$//' | /usr/bin/tr -d '\"')\"; "
           "/usr/bin/log show --last 3m --info --style compact --predicate \"process == \\\"$who\\\"\" 2>/dev/null | /usr/bin/grep -E '^[0-9]{4}-' | "
-          "/usr/bin/grep -v 'uncaught exception' | /usr/bin/tail -n 12 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
+          "/usr/bin/grep -v 'uncaught exception' | /usr/bin/grep -v -E '\] [0-9]+ +(HIToolbox|AppKit|dyld|Foundation|CoreFoundation|libobjc[.]A[.]dylib|libdispatch[.]dylib) +0x' | /usr/bin/tail -n 16 | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | " + MASK +
           " | /usr/bin/sed 's/^/Surface crash: its own words: /' > /dev/console; ")
 # Build aa133c7 on the device (boot 44) showed two things. This part took the report of the start before for a new one, 48 s in, and
 # had the cameras described the second way from then on; and Photo Booth ended by itself twice more with them described so. So the
@@ -275,7 +284,7 @@ CRASH = ("list=/private/tmp/surface-crash.txt; /bin/rm -f $list; began=$(/usr/sb
          "{ echo \"$report\" | /usr/bin/sed -E -e 's#.*/##' -e 's/-[0-9-]+[.]ips$//'; "
          "/usr/bin/grep -o -E '\"(exception|termination|asi)\" *: *\\{[^}]*\\}' \"$report\" 2>/dev/null | /usr/bin/head -n 3; "
          "/usr/bin/grep -o -E '\"symbol\" *: *\"[^\"]*\"' \"$report\" 2>/dev/null | /usr/bin/head -n 14 | /usr/bin/sed -E 's/\"symbol\" *: *//' | /usr/bin/tr '\\n' ' '; echo; } | "
-         "/usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; " + REASON + LISTED + "done; done")
+         "/usr/bin/cut -c1-300 | /usr/bin/sed 's/^/Surface crash: /' > /dev/console; " + WAY + REASON + LISTED + "done; done")
 # AirDrop (awdl=1): the peer-to-peer service looks for Wi-Fi once, as it starts, and it starts before this port's radio is up (boot 43).
 # Boot 44 (build aa133c7) has it exactly. The service's own words carry a time of the wireless framework's clock, which on this
 # machine is the kernel log's plus 22.85 s (a line of airportd's with both times gives that): it tried to take the interface at

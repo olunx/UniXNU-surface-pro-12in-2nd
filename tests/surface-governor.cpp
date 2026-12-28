@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // c++ -std=c++17 -Ipackage/yoga-usb tests/surface-governor.cpp
-// SurfaceGovernor.h against a model of the power controller: its table put in order and capped where the firmware had the clock, the
+// SurfaceGovernor.h against a model of the power controller: its table put in order and capped at the level the firmware had left, the
 // policy (up at once, down slowly, the busiest core, a person, hot, too hot, a sleeping core), and how a level is asked for (the fast
 // channel, a controller that does not follow it, one that does not answer).
 #include "SurfaceGovernor.h"
@@ -22,24 +22,23 @@ int main()
     uint32_t name[32], mhz[32];
     for (uint32_t n = 0; n < 16; ++n) { name[n] = n; mhz[n] = kMhz[n]; }
     Table t;
-    // This machine: 16 levels up to 3801 MHz, the clock left at 3900: the ceiling is the table's top. Names begin at 0.
-    assert(fromController(name, mhz, 16, 3900, t) == 0 && t.count == 16 && t.ceiling == 16 && t.name[16] == 15 && t.name[1] == 0);
-    assert(t.floor == 3 && t.mhz[t.middle] * 10 >= 3801 * 6 && t.mhz[t.middle - 1] * 10 < 3801 * 6);
-    // The clock left at 3225 (level 13 if that is what the controller's word meant): nothing above it. 2 % is within the measurement.
-    assert(fromController(name, mhz, 16, 3225, t) == 0 && t.ceiling == 13 && t.name[13] == 12);
-    assert(fromController(name, mhz, 16, 3165, t) == 0 && t.ceiling == 13);
-    assert(fromController(name, mhz, 16, 3150, t) == 0 && t.ceiling == 12);
+    // This machine: 16 levels, names from 0, left at level 13: the table's 3436 MHz, whatever a clock says that runs faster than the table (boot 46).
+    assert(fromController(name, mhz, 16, 13, t) == 0 && t.count == 16 && t.ceiling == 14 && t.name[14] == 13 && t.mhz[14] == 3436 && t.name[1] == 0);
+    assert(t.floor == 3 && t.mhz[t.middle] * 10 >= 3436 * 6 && t.mhz[t.middle - 1] * 10 < 3436 * 6);
+    // Left at the top: the top. Left at a level the table does not have: no governor.
+    assert(fromController(name, mhz, 16, 15, t) == 0 && t.ceiling == 16);
+    assert(fromController(name, mhz, 16, 16, t) == -1 && !t.ceiling);
     // Not in order, an entry without a frequency, names that are no positions.
     { const uint32_t n2[5] = {40, 10, 30, 20, 50}, m2[5] = {3800, 0, 900, 2400, 4400};
-      assert(fromController(n2, m2, 5, 3900, t) == 0 && t.count == 4 && t.ceiling == 3 && t.name[1] == 30 && t.name[2] == 20 && t.name[3] == 40 && t.name[4] == 50 && t.floor == 2); }
+      assert(fromController(n2, m2, 5, 40, t) == 0 && t.count == 4 && t.ceiling == 3 && t.name[1] == 30 && t.name[2] == 20 && t.name[3] == 40 && t.name[4] == 50 && t.floor == 2); }
     // Too little to govern with: no table, no levels in reach.
-    assert(fromController(name, mhz, 0, 3900, t) == -1 && !t.ceiling);
-    assert(fromController(name, mhz, 16, 900, t) == -1 && !t.ceiling && fromController(name, mhz, 16, 0, t) == -1);
+    assert(fromController(name, mhz, 0, 13, t) == -1 && !t.ceiling);
+    assert(fromController(name, mhz, 16, 1, t) == -1 && !t.ceiling && fromController(name, mhz, 16, 0, t) == -1 && fromController(name, mhz, 16, 2, t) == 0);
     for (uint32_t n = 0; n < 32; ++n) { name[n] = n; mhz[n] = 400 + 130 * n; }
-    assert(fromController(name, mhz, 32, 3900, t) == 0 && t.count == 32 && t.mhz[t.ceiling] <= 3978 && t.mhz[t.ceiling + 1] > 3978);
+    assert(fromController(name, mhz, 32, 27, t) == 0 && t.count == 32 && t.name[t.ceiling] == 27);
 
     for (uint32_t n = 0; n < 16; ++n) { name[n] = n; mhz[n] = kMhz[n]; }
-    assert(fromController(name, mhz, 16, 3900, t) == 0);
+    assert(fromController(name, mhz, 16, 13, t) == 0);
     const uint32_t top = t.ceiling;
     State s = {};
     uint32_t busy[6] = {0, 0, 0, 0, 0, 0};

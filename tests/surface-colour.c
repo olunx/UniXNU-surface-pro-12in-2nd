@@ -125,6 +125,90 @@ main(void)
         if (x < W / 2 - 1 || x > W / 2) assert(b == g && g == r);
         assert(g >= colour.curve[100 * 1023 / 959] && g <= colour.curve[700 * 1023 / 959]);
     }
-    printf("PASS: raw to colour: ten-bit packing, the four patterns, flat colours exact to the edges, parts, the balance a quarter at a time within one half to four, white stays white\n");
+
+    /* Fuller colours: grey stays the same grey, white stays white, and a pale orange becomes less pale; the balance is not touched. */
+    {
+        const uint32_t grey[3] = { 300, 300, 300 }, pale[3] = { 420, 300, 220 }, bright[3] = { 959, 959, 959 };
+        uint8_t plain[4];
+        for (unsigned r = 0; r < 3; ++r) { surface_colour_begin(&colour, 64); surface_colour_rich(&colour); assert(colour.mix[3 * r] + colour.mix[3 * r + 1] + colour.mix[3 * r + 2] == 256); }
+        flat(bytes, raw.pattern, grey, 64);
+        assert(!surface_colour_bgra(&colour, &raw, 0, 0, W, H, out[0], sizeof(out[0])));
+        assert(out[9][36] == colour.curve[300 * 1023 / 959] && out[9][37] == out[9][36] && out[9][38] == out[9][36]);
+        flat(bytes, raw.pattern, bright, 64);
+        assert(!surface_colour_bgra(&colour, &raw, 0, 0, W, H, out[0], sizeof(out[0])) && out[9][36] == 255 && out[9][37] == 255 && out[9][38] == 255);
+        flat(bytes, raw.pattern, pale, 64);
+        surface_colour_begin(&colour, 64);
+        assert(!surface_colour_bgra(&colour, &raw, 0, 0, W, H, out[0], sizeof(out[0])));
+        memcpy(plain, &out[9][36], 4);
+        surface_colour_rich(&colour);
+        assert(!surface_colour_bgra(&colour, &raw, 0, 0, W, H, out[0], sizeof(out[0])));
+        assert(out[9][38] > plain[2] + 10 && out[9][36] + 10 < plain[0] && abs(out[9][37] - plain[1]) < 12);
+        /* The lift: twice the light. */
+        surface_colour_begin(&colour, 64);
+        colour.lift = 512;
+        flat(bytes, raw.pattern, grey, 64);
+        assert(!surface_colour_bgra(&colour, &raw, 0, 0, W, H, out[0], sizeof(out[0])) && abs(out[9][36] - colour.curve[600 * 1023 / 959]) <= 1);
+    }
+
+    /* Two planes, BT.709 with 16 to 235: against the formula, pixel for pixel and with three pixels made two; in parts it is the
+     * same as whole; what does not fit is refused and writes nothing. */
+    {
+        static uint8_t light[H][W + 8], tint[H / 2][W + 8], again[H][W + 8], tintAgain[H / 2][W + 8];
+        static const uint32_t lights[5][3] = { { 300, 300, 300 }, { 959, 959, 959 }, { 0, 0, 0 }, { 800, 200, 60 }, { 50, 200, 700 } };
+        surface_colour_begin(&colour, 64);
+        for (unsigned n = 0; n < 5; ++n) for (int thirds = 0; thirds < 2; ++thirds) {
+            const uint32_t w = thirds ? 40 : 60, h = thirds ? 28 : 44;
+            flat(bytes, raw.pattern, lights[n], 64);
+            memset(light, 0x5a, sizeof light); memset(tint, 0x5a, sizeof tint);
+            assert(!surface_colour_420(&colour, &raw, 2, 2, w, h, thirds, 0, h, light[0], sizeof light[0], tint[0], sizeof tint[0]));
+            double v[3];
+            for (unsigned c = 0; c < 3; ++c) v[c] = colour.curve[lights[n][c] * 1023 / 959];
+            const double y = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2], cb = 128 + 224.0 / 255 * (v[2] - y) / 1.8556, cr = 128 + 224.0 / 255 * (v[0] - y) / 1.5748;
+            for (uint32_t r = 0; r < h; ++r) for (uint32_t x = 0; x < w; ++x) {
+                assert(fabs(light[r][x] - (16 + 219.0 / 255 * y)) <= 1.2);
+                assert(fabs(tint[r / 2][x] - (x & 1 ? cr : cb)) <= 1.2);
+            }
+            assert(light[0][w] == 0x5a && light[h][0] == 0x5a && tint[0][w] == 0x5a && tint[h / 2][0] == 0x5a);
+        }
+        srand(1);
+        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) put(bytes, x, y, 64 + (uint32_t)rand() % 900);
+        surface_colour_rich(&colour);
+        for (int thirds = 0; thirds < 2; ++thirds) {
+            const uint32_t h = thirds ? 32 : 48, w = thirds ? 42 : 64;
+            assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, 0, h, light[0], sizeof light[0], tint[0], sizeof tint[0]));
+            for (uint32_t f = 0; f < h; f += 8) assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, f, f + 8, again[0], sizeof again[0], tintAgain[0], sizeof tintAgain[0]));
+            for (uint32_t r = 0; r < h; ++r) assert(!memcmp(light[r], again[r], w) && !memcmp(tint[r / 2], tintAgain[r / 2], w));
+        }
+        memset(light, 0x5a, sizeof light);
+        assert(surface_colour_420(&colour, &raw, 1, 0, 40, 28, 0, 0, 28, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);
+        assert(surface_colour_420(&colour, &raw, 0, 0, 44, 28, 1, 0, 28, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);         /* 66 raw pixels of 64 */
+        assert(surface_colour_420(&colour, &raw, 0, 0, 40, 28, 0, 0, 30, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);
+        assert(surface_colour_420(&colour, &raw, 0, 0, 40, 28, 0, 0, 28, light[0], 39, tint[0], sizeof tint[0]) == 1 && light[0][0] == 0x5a);
+    }
+
+    /* The exposure, on a sensor whose numbers follow it four pictures late: boot 46's room (23 above no light at a quarter of the time and
+     * four times the gain) comes to the wanted brightness and stays; so do a bright window and a dim room; a dark one ends at the most. */
+    {
+        static const double rooms[4] = { 23.0 / (250 * 64), 959.0 / (30 * 16), 160.0 / (900 * 200), 40.0 / (900 * 248) };
+        for (unsigned n = 0; n < 4; ++n) {
+            struct surface_exposure e;
+            uint32_t had[5] = { 250 * 64, 250 * 64, 250 * 64, 250 * 64, 250 * 64 }, changes = 0, late = 0;
+            surface_exposure_begin(&e);
+            double seen = 0;
+            for (unsigned picture = 0; picture < 300; ++picture) {
+                seen = rooms[n] * had[0];
+                if (seen > 959) seen = 959;
+                for (unsigned place = 0; place < 4; ++place) mean[place] = 64 + (uint32_t)seen;
+                if (surface_exposure_next(&e, mean, 64)) { ++changes; if (picture > 60) ++late; }
+                assert(e.permille >= 1 && e.permille <= 900 && (e.permille < 300 || e.permille % 300 == 0) && e.gain16 >= 16 && e.gain16 <= 248 && e.lift >= 256 && e.lift <= 512);
+                memmove(had, had + 1, 4 * sizeof had[0]);
+                had[4] = e.permille * e.gain16;
+            }
+            assert(!late && changes && changes < 10);
+            if (n < 3) assert(seen >= 100 && seen <= 240 && e.lift == 256);
+            else assert(e.permille == 900 && e.gain16 == 248 && e.lift == 512);
+        }
+    }
+    printf("PASS: raw to colour: ten-bit packing, the four patterns, flat colours exact to the edges, parts, the balance a quarter at a time within one half to four, white stays white; fuller colours that leave grey alone; two planes against BT.709; the exposure settles in light, dim and dark\n");
     return 0;
 }

@@ -43,8 +43,8 @@ Read these three parts first; the rest is reference:
 | Bluetooth | 🟡 | A Bluetooth mouse works; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
-| Cameras | 🟡 | QuickTime shows and records the front camera, but the picture stutters and the colours are wrong; Photo Booth ends by itself |
-| Volume buttons | 🧪 | Both buttons were found on the machine; the driver is written |
+| Cameras | 🟡 | QuickTime shows the front camera and its films are fine; the live picture stutters and is greyish (exposure and colours changed, to be run); Photo Booth ends by itself |
+| Volume buttons | 🟡 | Volume up works; the volume down button is not found yet |
 | Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
 | Auto brightness, auto rotation | ⬜ | The sensors are not connected yet; a look at them is under test |
@@ -58,7 +58,7 @@ Read these three parts first; the rest is reference:
 | Login, Safari, clock | ✅ | Logs in by itself; web pages work |
 | Apple account | ✅ | Signing in works (iCloud and so on) |
 | Location | ✅ | Apple Maps finds the machine |
-| AirDrop | 🟡 | The two sides find each other and a transfer starts; it breaks part way |
+| AirDrop | 🟡 | With Wi‑Fi on channel 149 the two sides find each other and a transfer starts; on other channels nothing is heard, the fix is to be run |
 | Restart to Windows | ✅ | Key 3 in the boot menu, or one command; for one start only |
 | Apple Music's own player | ❌ | Would need a forged Apple device attestation, which this project does not do; music.apple.com in a browser works |
 
@@ -70,7 +70,7 @@ Read these three parts first; the rest is reference:
 | GPU frequency | 🟡 | Follows the load between 410 and 760 MHz |
 | The chip's system cache for the GPU | ✅ | In use |
 | Processor at rest | ✅ | Idle cores go to a retention state: about 1 W less with the screen on and nothing to do |
-| Processor speed following the load | 🧪 | The speed controller was found and answers; the governor is written and has not run on the machine. This is what heat and battery life wait for |
+| Processor speed following the load | 🟡 | Runs on the device, smooth and not hot; its ceiling was above the firmware's clock, changed, to be run once more before it goes into the everyday entry |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
 | Sleep power | 🟡 | About 4 W with the cover closed; deeper sleep needs the system on the internal disk |

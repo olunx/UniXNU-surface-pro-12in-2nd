@@ -5,8 +5,12 @@
 // controller as a level, and the controller names its levels and their MHz itself (build 8367275, boot 45: one domain for all six
 // cores, 16 levels, top 3801 MHz).
 //
-// fromController(): the controller's table in order of speed, numbered from 1 here; the ceiling is the fastest level that is no
-// faster than the clock the firmware had left, and nothing above it is ever asked for.
+// fromController(): the controller's table in order of speed, numbered from 1 here; the ceiling is the level the controller
+// says it has as the governor begins, which is where the firmware left it, and nothing above it is ever asked for.
+// (Until build bbe8316 it was the fastest level whose MHz were within the clock measured at that moment. The controller's MHz are not the
+// clock's: on the device every level runs 1.134 times what the table says (boot 46: 355 is 402, 1382 is 1567, 2400 is 2721,
+// 3801 is 4311), and the 3900 MHz the firmware leaves are its level 13, 3436 MHz by the table. So the two levels above that
+// were taken for allowed and the cores ran at up to 4311 MHz. Nothing went wrong, and it was not what was meant.)
 //
 // step(): every tenth of a second, from how busy each core was. After Snapintosh's policy (compat/cpu-dvfs.h, MIT): the busiest core
 // counts (one busy core keeps the shared cluster fast), averaged with the window before; seven tenths busy, or a window without an
@@ -32,8 +36,8 @@ struct Table {
     uint32_t count, floor, ceiling, middle;                 // numbers; middle: the first with six tenths of the ceiling's speed
 };
 
-// 0: the table is filled. -1: fewer than three levels with a frequency up to the clock the firmware had left (`boot`, in MHz).
-inline int fromController(const uint32_t *name, const uint32_t *mhz, uint32_t count, uint32_t boot, Table &t)
+// has: the level the controller says it is at. 0: the table is filled. -1: that level is not in the table, or fewer than three are up to it.
+inline int fromController(const uint32_t *name, const uint32_t *mhz, uint32_t count, uint32_t has, Table &t)
 {
     t = {};
     for (uint32_t n = 0; n < count && t.count + 1 < kLevels; ++n) {
@@ -43,7 +47,7 @@ inline int fromController(const uint32_t *name, const uint32_t *mhz, uint32_t co
         t.mhz[at] = mhz[n];
         t.name[at] = name[n];
     }
-    for (uint32_t n = 1; n <= t.count; ++n) if (uint64_t(t.mhz[n]) * 100 <= uint64_t(boot) * 102) t.ceiling = n;
+    for (uint32_t n = 1; n <= t.count; ++n) if (t.name[n] == has) t.ceiling = n;
     if (t.ceiling < 3) { t.ceiling = 0; return -1; }
     t.floor = 1;
     while (t.floor < t.ceiling && t.mhz[t.floor] < kFloorMhz) ++t.floor;

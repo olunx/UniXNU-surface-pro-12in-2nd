@@ -154,7 +154,7 @@ int setLevel(uint32_t level)
 // own table says which levels there are. First one step down and back, measured, as perf:5 makes it; only if the clock follows does the
 // governor begin, else the level found is asked for again and nothing more is written. Levels go by the fast channel the controller
 // names (0x1a980118, its bell 0x1a98011c), now and then checked against what the controller says it has, and by messages if that does
-// not fit. Never above the clock the firmware had left.
+// not fit. Never above the level the firmware had left.
 // Load: each core's idle time as the kernel keeps it (processor_cpu_load_info: hundredths of a second), every tenth of a second.
 // sudo sysctl kern.surface_cpu_governor=0 (surface_optim_ctl.c): the ceiling, and left there, until set to 1 again.
 // (Until 2026-12-28 a governor of the same kind stood here as perf:3; it wrote level numbers it had to learn by measuring to that same
@@ -204,9 +204,9 @@ void govern(scmi_channel &c)
     const scmi_domain &o = gPerf.domain[0];
     const uint32_t boot = megahertz();
     const uint32_t known = o.levels < SCMI_LEVELS ? o.levels : SCMI_LEVELS;
-    if (fromController(o.level_index, o.level_mhz, known, boot, gTable)) {
+    if (fromController(o.level_index, o.level_mhz, known, o.level, gTable)) {
         gState = 2;
-        IOLog("Surface CPU: governor: not started: fewer than three of the controller's %u levels are within the %u MHz the firmware left\n", o.levels, boot);
+        IOLog("Surface CPU: governor: not started: the level the controller says it has (%u) is not among its %u levels, or fewer than three are up to it\n", o.level, o.levels);
         return;
     }
     const uint32_t lowest = gTable.name[1], top = gTable.name[gTable.ceiling];
@@ -236,7 +236,8 @@ void govern(scmi_channel &c)
     gDomain = 0;
     gGovernor = {};
     gGovernor.level = gLevel = gTable.ceiling;
-    IOLog("Surface CPU: governor: begins: floor %u MHz, middle %u MHz, ceiling %u MHz\n", gTable.mhz[gTable.floor], gTable.mhz[gTable.middle], gTable.mhz[gTable.ceiling]);
+    IOLog("Surface CPU: governor: begins: floor %u MHz, middle %u MHz, ceiling %u MHz by the controller's table (level %u, the clock measured there %u MHz, as the firmware left it %u MHz)\n",
+          gTable.mhz[gTable.floor], gTable.mhz[gTable.middle], gTable.mhz[gTable.ceiling], top, gNow, boot);
     enum { Load, Off, Asleep } held = Load;                 // why the level is held at the ceiling, if it is
     unsigned hot = 0;
     uint32_t busy[kCores];

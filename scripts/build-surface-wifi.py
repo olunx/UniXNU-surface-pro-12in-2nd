@@ -99,8 +99,36 @@ def open_join(text):
     return text
 
 
+# 2026-12-28, AirDrop with the network on a channel AirDrop does not use (build bbe8316, boot 46: the network on 5260 MHz; not one frame of a
+# nearby device in 150 s, where boot 45, with the network on 5745 MHz, one of AirDrop's own three, had found the phone and begun a transfer).
+# The radio visits AirDrop's channels in between. The component counts such a visit from the moment it is asked for, 36 ms, and this card
+# needed 37 to 39 ms on average to arrive (its own line 'awdl: ua', roc=61/39): the visit was over as it began. So the time to arrive
+# is measured and added; and while no device is known a visit is made every half second and lasts its 56 ms, instead of 36 ms once a
+# second as soon as the network carries anything at all. A busy network (its own two higher steps) is left alone as before.
+def airdrop_visits(text):
+    for old, new in (
+        ('static uint32_t g_awdl_dp_mode = 1u;\n',
+         'static uint32_t g_awdl_dp_mode = 1u;\nstatic uint32_t g_awdl_arrive_ms = 40u; /* asked for until there, off the network\'s channel: a running mean */\n'),
+        ('    if (lat > rt->ua.roc_lat_max_ms) rt->ua.roc_lat_max_ms = lat;\n',
+         '    if (lat > rt->ua.roc_lat_max_ms) rt->ua.roc_lat_max_ms = lat;\n'
+         '    if (freq_mhz != rt->last_home_freq_mhz) g_awdl_arrive_ms = (g_awdl_arrive_ms * 3u + (lat > 80u ? 80u : lat) + 3u) / 4u;\n'),
+        ('    return has_tx_data ? NW_AWDL_STA_STREAM_XFER_GAP_MS\n                       : NW_AWDL_STA_QUIET_ROC_GAP_MS;\n',
+         '    return has_tx_data ? NW_AWDL_STA_STREAM_XFER_GAP_MS\n                       : peer_count == 0u ? 480u : NW_AWDL_STA_QUIET_ROC_GAP_MS;\n'),
+        ('          if (idle_discovery && !sta_busy &&\n              req_dwell < NW_AWDL_IDLE_DISCOVERY_DWELL) {\n            req_dwell = NW_AWDL_IDLE_DISCOVERY_DWELL;\n',
+         '          if (idle_discovery && !coex.high_throughput && !coex.bulk_throughput) {\n'
+         '            if (req_dwell < NW_AWDL_IDLE_DISCOVERY_DWELL) req_dwell = NW_AWDL_IDLE_DISCOVERY_DWELL;\n'),
+        ('          if (req_dwell < NW_ROC_MIN_DWELL_MS) req_dwell = NW_ROC_MIN_DWELL_MS;\n',
+         '          if (offchan_sta) req_dwell += g_awdl_arrive_ms;\n          if (req_dwell < NW_ROC_MIN_DWELL_MS) req_dwell = NW_ROC_MIN_DWELL_MS;\n')):
+        if text.count(old) != 1:
+            raise SystemExit("the Wi-Fi component changed: look at AirDrop's visits to other channels again")
+        text = text.replace(old, new)
+    return text
+
+
 control = module / 'out/nw_cfg80211_control.c'
 control.write_text(open_join((module / 'src/nw_cfg80211_control.c').read_text()))
+airdrop = module / 'out/nw_awdl_bridge.c'
+airdrop.write_text(airdrop_visits((module / 'src/nw_awdl_bridge.c').read_text()))
 clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
 resource = subprocess.run([clang, '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip() + '/include'
 flags = ['-target', TRIPLE, '-mkernel', '-Os', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing', '-fwrapv',
@@ -139,6 +167,8 @@ for line in (module / 'tools/sources.txt').read_text().splitlines():
         src = Path(__file__).resolve().parents[1] / 'package/yoga-usb/surface_wifi_try.c'
     if name == 'src/nw_cfg80211_control.c':
         src = control
+    if name == 'src/nw_awdl_bridge.c':
+        src = airdrop
     obj = out / (('w7_' if '/wifi7/' in str(src) else tree + '_' if tree else '') + src.stem + '.o')
     extra = trees.get(tree, trees['ath12k'] if name.startswith('src/') else [])
     if name.startswith('src/nw_cfg80211_') or name == 'src/nw_awdl_bridge.c': extra = trees['cfg80211']
