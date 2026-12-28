@@ -51,6 +51,7 @@
 //   here unless a boot argument did. sudo sysctl kern.pmtimeout=30: as before. Who did not answer is then in the log ("PM notification timeout").
 // Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
 // tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
+#include "SurfaceButtons.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
@@ -84,6 +85,10 @@ struct armcpu_sleep_stats {
 static_assert(sizeof(armcpu_sleep_board) == 56 && sizeof(armcpu_sleep_stats) == 48, "not the CPU driver's layout");
 
 extern "C" {
+// SurfaceUsbInput.cpp: an input device that is not on USB, and one report of it (the volume buttons, SurfaceButtons.h).
+void *surface_hid_publish(const char *name, uint32_t vendor, uint32_t product, uint32_t location, const uint8_t *descriptor, uint32_t length, uint32_t longest,
+                          bool (*output)(void *context, void *client, const uint8_t *bytes, uint32_t length), void *context);
+bool surface_hid_report(void *client, const uint8_t *bytes, uint32_t length);
 uint32_t surface_cover_listen(int begin, uint32_t heard[4]);   // SurfaceInput.cpp: reports of the cover's keys and pad heard on its serial port since `begin`; register access only
 extern int armcpu_sleep_register(const struct armcpu_sleep_board *board);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
@@ -207,6 +212,15 @@ uint64_t gBlocksFrom;
 bool gBlocksOver, gBlocksLearnt;
 constexpr uint32_t kBlocksATurn = 24, kBlocksLearnMs = 20000, kBlocksLookMs = 15 * 60000, kBlockOwn = 6, kBlocksAll = 200;
 
+// The volume buttons for macOS (2026-12-28, switch vol; SurfaceButtons.h says where they were found and what is decided from their
+// two status bytes). Their channels come from the arbiter's table with the power key's; read every 25 ms with the key, read only.
+// macOS gets them as an input device of their own with two usages, Volume Increment and Volume Decrement.
+uint32_t gNearChannel, gFarChannel, gButtonTries, gButtonSaid;
+surfaceButtons::State gButtons;
+void *gButtonsClient;
+uint64_t gButtonNext;
+bool gButtonsOn, gNearIsUp;
+
 // One byte of a power chip's block through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
 int readByte(uint32_t at, uint32_t address)
 {
@@ -227,6 +241,38 @@ int powerKey()
     if (byte < 0) return -1;
     gKeyByte = static_cast<uint8_t>(byte);
     return (gKeyByte & kPressed) ? 1 : 0;
+}
+
+// One turn for the volume buttons; `now` in ms.
+void buttons(uint64_t now)
+{
+    if (!gNearChannel && !gFarChannel) return;
+    if (!gButtonsClient) {
+        if (gButtonTries >= 6 || now < gButtonNext) return;
+        gButtonNext = now + 5000;
+        ++gButtonTries;
+        gButtonsClient = surface_hid_publish("Surface Buttons", 0x045e, 0x7002, 0x20000060u, surfaceButtons::kDescriptor, sizeof(surfaceButtons::kDescriptor), 1, nullptr, nullptr);
+        IOLog("Surface sleep: volume buttons: the input device for macOS: %s (try %u)\n", gButtonsClient ? "there" : "not made", gButtonTries);
+        if (!gButtonsClient) return;
+    }
+    const int near = readByte(gNearChannel, 0x10), far = readByte(gFarChannel, 0x10);
+    const uint8_t byte = surfaceButtons::now(gButtons, near, far, gNearIsUp, now);
+    if (byte == gButtons.sent) return;
+    const bool taken = surface_hid_report(gButtonsClient, &byte, 1);
+    if (gButtonSaid < 60) {
+        ++gButtonSaid;
+        IOLog("Surface sleep: volume buttons: up %u down %u (status by the power key %x, the other %x): macOS %s\n", unsigned(byte & surfaceButtons::kUp),
+              unsigned(byte >> 1 & 1u), near, far, taken ? "took it" : "did not take it");
+    }
+    if (taken) gButtons.sent = byte;
+}
+// Before a sleep and after a wake: nothing stays held.
+void buttonsRest()
+{
+    surfaceButtons::rest(gButtons);
+    if (!gButtonsClient || !gButtons.sent) return;
+    const uint8_t none = 0;
+    if (surface_hid_report(gButtonsClient, &none, 1)) gButtons.sent = 0;
 }
 
 void watchLine();
@@ -311,8 +357,17 @@ bool findKey()
     // The third look: room for every channel of the table (not in the kernel's own data: its room is small).
     const bool wide = surface_switch_get("keys", 0u) != 0u && count && count <= 0x2000;
     if (wide && !gBlocks) gBlocks = static_cast<Block *>(IOMallocData(sizeof(Block) * count));
+    gButtonsOn = surface_switch_get("vol", 0u) != 0u;
+    uint32_t swap = 0;
+    gNearIsUp = PE_parse_boot_argn("surface-vol-swap", &swap, sizeof(swap)) && swap == 1;
     for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
         const uint32_t entry = map.read(4 * n);
+        if (gButtonsOn && entry) {                           // the two blocks of the volume buttons; a block named twice: this side's channel
+            const uint32_t chip = (entry >> 8) & 0x1f, block = entry & 0xff;
+            const bool ours = !(owner.read(4 * n) & 7);
+            if (chip == surfaceButtons::kNearChip && block == surfaceButtons::kNearBlock && (!gNearChannel || ours)) gNearChannel = 0x20u * n;
+            if (chip == surfaceButtons::kFarChip && block == surfaceButtons::kFarBlock && (!gFarChannel || ours)) gFarChannel = 0x20u * n;
+        }
         if (wide && gBlocks && entry) {
             const uint8_t chip = static_cast<uint8_t>((entry >> 8) & 0x1f), block = static_cast<uint8_t>(entry & 0xff);
             Block *had = nullptr;
@@ -338,6 +393,9 @@ bool findKey()
     const int now = powerKey();
     IOLog("Surface sleep: power chip arbiter %x, %u channels, the key's is %d, key now %d\n", version, count, found, now);
     if (version >> 28 != 8 || now < 0) gLineCount = gBlockCount = 0;
+    if (version >> 28 != 8 || now < 0) gNearChannel = gFarChannel = 0;
+    if (gButtonsOn) IOLog("Surface sleep: volume buttons: the one by the power key on channel %u (status %x), the other on channel %u (status %x); the one by the power key is volume %s\n",
+                          gNearChannel / 0x20u, readByte(gNearChannel, 0x10), gFarChannel / 0x20u, readByte(gFarChannel, 0x10), gNearIsUp ? "up" : "down");
     if (gBlockCount) gLineCount = 0;                         // the third look reads the lines' blocks with all the others
     IOLog("Surface sleep: watching %u lines of the power chips for the volume buttons (read only)\n", gLineCount);
     if (now < 0) gKeyChannel = 0;
@@ -584,10 +642,11 @@ void body(void *, wait_result_t)
         const uint64_t now = milliseconds();
         afterWake(now);
         if (gCharge.due && !gSleeping) charge(false);
-        if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; continue; }
+        if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; buttonsRest(); continue; }
         const int key = powerKey();
         watchLines();
         watchBlocks(now);
+        buttons(now);
         if (key >= 0 && (gKeyByte & 0x7fu) != gKeyOthers) {       // the look: twelve changes are said, pressing a volume button should be one
             if (gKeyOthers != ~0u && gKeyLooks < 12) {
                 ++gKeyLooks;
