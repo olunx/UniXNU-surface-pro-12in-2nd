@@ -264,8 +264,8 @@ if ($hasGpuAddon) {
 foreach ($name in $files) {
     $property = $manifest.sha256.PSObject.Properties["esp/EFI/UniXNU/Payloads/$name"]
     if (-not $hasGpuAddon -and $name -eq 'kernel.macho.trustcache' -and
-        $property.Value -ne '002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e1965e78926da6') {
-        throw 'Expected the unchanged 26C5035r Static, System and App trust caches.'
+        $property.Value -ne '6598cbb01d2b66d29b30556fdea481334a02919b507db08c08dcdf0d405b64a1') {
+        throw 'Expected the unchanged 26C91 Static, System and App trust caches.'
     }
     if (-not $property -or (Get-FileHash -LiteralPath (Join-Path $source $name)).Hash -ne $property.Value) {
         throw "CI artifact digest mismatch for $name."

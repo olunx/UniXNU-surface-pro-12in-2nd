@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 # Exact, unchanged Static + System + App bundle from the 26C5035r Erase identity.
-TRUST_SHA256 = '002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e1965e78926da6'
+TRUST_SHA256 = '6598cbb01d2b66d29b30556fdea481334a02919b507db08c08dcdf0d405b64a1'
 
 
 def verify_trust_bundle(blob, allow_owner_module=False):

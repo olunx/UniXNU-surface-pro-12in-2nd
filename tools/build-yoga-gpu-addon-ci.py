@@ -17,7 +17,7 @@ import tempfile
 import zlib
 
 # Exact, unchanged Static + System + App 3-module TrustCache bundle from 26C5035r Erase identity.
-BASE_TRUST_SHA256 = '002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e1965e78926da6'
+BASE_TRUST_SHA256 = '6598cbb01d2b66d29b30556fdea481334a02919b507db08c08dcdf0d405b64a1'
 
 # Pinned standalone UniXNU/NativeMetal (zero metal2vulkan, zero Vulkan/Turnip runtime, zero libLLVM).
 NATIVEMETAL_PIN = {

@@ -30,9 +30,9 @@ AMFI = 'com.apple.driver.AppleMobileFileIntegrity=0xfffffe00098497a8'
 ROOT = {
     'os_volume_uuid': 'F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A',
     'os_image_sha256': 'efda5932e82e16be774cc93f6fb75072dfc8033f44f2c4a7bcfd0ebc90679f02',
-    'systemos_volume_uuid': '',                             # tools/read-new-system.py
+    'systemos_volume_uuid': '5D539B86-239C-47DB-AF3B-814AC7D54482',
     'systemos_image_sha256': 'fb1c25bc24936addb7dbf524db6d57fb552abf5fdb4598d2631bbd28d5d2c4fc',
-    'app_volume_uuid': '',                                  # tools/read-new-system.py
+    'app_volume_uuid': '8954AB8F-1EC7-4520-B41C-D1739B3E5597',
     'app_image_sha256': 'dce4486e4d8e380b32fff4500e10c60cd97ede2dccfa8a5e2b63f7a85d31a326',
 }
 
