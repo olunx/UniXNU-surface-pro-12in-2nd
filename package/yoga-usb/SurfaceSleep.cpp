@@ -221,6 +221,12 @@ surfaceButtons::State gButtons;
 void *gButtonsClient;
 uint64_t gButtonNext;
 bool gButtonsOn;
+// The other button (2026-12-29, SurfaceButtons.h): the lines of the chips on the arbiter's other buses. How each is set up is read once, a line
+// a turn, and told; those that are inputs, switched on and high are then looked at, eight a turn, until one has been pressed twice.
+struct Far { uint32_t channel; uint8_t bus, chip, line; };
+Far gFar[160];
+surfaceButtons::Quiet gFarQuiet[160];
+uint32_t gFarCount, gFarAsked, gFarNext, gFarChannel, gFarLeft;
 
 // One byte of a power chip's block through the arbiter's channel for reading. -1: no answer within a millisecond, or a refusal.
 int readByte(uint32_t at, uint32_t address)
@@ -244,6 +250,37 @@ int powerKey()
     return (gKeyByte & kPressed) ? 1 : 0;
 }
 
+void farButton(uint64_t now)
+{
+    static char line[200];
+    static uint32_t used;
+    if (gFarChannel || !gFarCount) return;
+    if (gFarAsked < gFarCount) {
+        const Far l = gFar[gFarAsked++];
+        const int kind = readByte(l.channel, 0x05), mode = readByte(l.channel, 0x40), on = readByte(l.channel, 0x46), status = readByte(l.channel, 0x10);
+        if (kind >= 0 && mode >= 0 && on >= 0 && status >= 0) {
+            used += static_cast<uint32_t>(snprintf(line + used, sizeof(line) - used, " %u.%u.%u:%x/%x/%x/%x=%x", l.bus, l.chip, l.line, kind, mode, readByte(l.channel, 0x42) & 0xff, on, status));
+            if (!(mode & 3) && on & 0x80 && status & 1) gFar[gFarLeft++] = l;                      // the list closes up over the ones left out
+        }
+        if (used && (used > sizeof(line) - 44 || gFarAsked == gFarCount)) {
+            IOLog("Surface sleep: lines on the other buses (bus.chip.line:kind/direction/pull/on=status):%s\n", line);
+            used = 0;
+        }
+        if (gFarAsked == gFarCount) {
+            gFarCount = gFarAsked = gFarLeft;
+            IOLog("Surface sleep: volume buttons: the other one is one of %u lines, perhaps: press it twice, half a second each\n", gFarCount);
+        }
+        return;
+    }
+    for (uint32_t n = 0; n < 8 && n < gFarCount; ++n) {
+        const uint32_t at = gFarNext++ % gFarCount;
+        if (!surfaceButtons::learn(gFarQuiet, gFarCount, at, readByte(gFar[at].channel, 0x10), now)) continue;
+        gFarChannel = gFar[at].channel;
+        IOLog("Surface sleep: volume buttons: THE OTHER ONE: bus %u, chip %u, line %u, pressed twice: volume down from now on\n", gFar[at].bus, gFar[at].chip, gFar[at].line);
+        return;
+    }
+}
+
 // One turn for the volume buttons; `now` in ms.
 void buttons(uint64_t now)
 {
@@ -256,8 +293,9 @@ void buttons(uint64_t now)
         IOLog("Surface sleep: volume buttons: the input device for macOS: %s (try %u)\n", gButtonsClient ? "there" : "not made", gButtonTries);
         if (!gButtonsClient) return;
     }
-    const int line = readByte(gButtonChannel, 0x10);
-    const uint8_t byte = surfaceButtons::now(gButtons, line, surface_volume_swap != 1, now);
+    farButton(now);
+    const int line = readByte(gButtonChannel, 0x10), other = gFarChannel ? readByte(gFarChannel, 0x10) : -1;
+    const uint8_t byte = surfaceButtons::now(gButtons, line, other, surface_volume_swap != 1, now);
     if (byte == gButtons.sent) return;
     const bool taken = surface_hid_report(gButtonsClient, &byte, 1);
     if (gButtonSaid < 60) {
@@ -418,13 +456,27 @@ bool findKey()
         if (found < 0 || ours) found = static_cast<int>(n);
         own = ours;
     }
+    // The arbiter's other buses: their channels follow the first one's in the same table (spmi-pmic-arb.c, version 8), counted at 8, 0xc and 0x10.
+    gFarCount = gFarAsked = gFarNext = gFarChannel = gFarLeft = 0;
+    for (uint32_t bus = 1, first = count; gButtonsOn && version >> 28 == 8 && bus < 4; ++bus) {
+        const uint32_t more = core.read(4 + 4 * bus) & 0x1fff;
+        for (uint32_t n = first; n < first + more && n < 0x2000; ++n) {
+            const uint32_t entry = map.read(4 * n), chip = (entry >> 8) & 0x1f, block = entry & 0xff;
+            if (!entry || block < 0x88 || block > 0x97) continue;
+            const uint8_t line = static_cast<uint8_t>(block - 0x88 + 1);
+            bool had = false;
+            for (uint32_t i = 0; i < gFarCount && !had; ++i) had = gFar[i].bus == bus && gFar[i].chip == chip && gFar[i].line == line;
+            if (!had && gFarCount < 160) gFar[gFarCount++] = Far{0x20u * n, static_cast<uint8_t>(bus), static_cast<uint8_t>(chip), line};
+        }
+        first += more;
+    }
     if (version >> 28 == 8 && found > 0) gKeyChannel = 0x20u * static_cast<uint32_t>(found);
     const int now = powerKey();
     IOLog("Surface sleep: power chip arbiter %x, %u channels, the key's is %d, key now %d\n", version, count, found, now);
     if (version >> 28 != 8 || now < 0) gLineCount = gBlockCount = 0;
-    if (version >> 28 != 8 || now < 0) gButtonChannel = 0;
-    if (gButtonsOn) IOLog("Surface sleep: volume buttons: the one by the power key on channel %u (status %x) is volume %s; the other one is not found yet\n",
-                          gButtonChannel / 0x20u, readByte(gButtonChannel, 0x10), surface_volume_swap != 1 ? "up" : "down");
+    if (version >> 28 != 8 || now < 0) gButtonChannel = gFarCount = 0;
+    if (gButtonsOn) IOLog("Surface sleep: volume buttons: the one by the power key on channel %u (status %x) is volume %s; the other one is looked for on %u lines of the other buses\n",
+                          gButtonChannel / 0x20u, readByte(gButtonChannel, 0x10), surface_volume_swap != 1 ? "up" : "down", gFarCount);
     if (gBlockCount) gLineCount = 0;                         // the third look reads the lines' blocks with all the others
     IOLog("Surface sleep: watching %u lines of the power chips for the volume buttons (read only)\n", gLineCount);
     if (now < 0) gKeyChannel = 0;

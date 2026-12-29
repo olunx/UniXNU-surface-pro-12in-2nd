@@ -104,7 +104,7 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
             (work / 'surface-pictures.txt').write_text(pictures)
         (work / 'place.txt').write_text("2026-12-24 10:00:01.000 E  locationd[90:1] *** Terminating app due to uncaught exception 'X', reason: 'no such clock'\n2026-12-24 10:00:01.100 Df locationd[90:1] at 1.23, 4.56\n")
         (work / 'reports/usermanagerd-2026-12-23-131055.ips').write_text(REPORT)
-        tools = {'log': 'case "$*" in config*) ;; *captiveagent*) cat "%s";; *ControlCenter*) cat "%s";; *locationd*) cat "%s";; *iconservices*) cat "%s";; *coreaudiod*) cat "%s";; *xpcproxy*) cat "%s";; *launchd*) cat "%s";; *) cat "%s";; esac' % (work / 'portal.txt', work / 'settings.txt', work / 'place.txt', work / 'icons.txt', work / 'audio.txt', work / 'proxy.txt', work / 'launchd.txt', work / 'log.txt'),
+        tools = {'log': 'case "$*" in config*) ;; *org.surface.osk*) echo "Timestamp Ty Process[PID:TID]"; echo "2026-12-29 10:02:01.100 Df surface-osk[88:1a] [org.surface.osk:daemon] started (session=aqua)";; *captiveagent*) cat "%s";; *ControlCenter*) cat "%s";; *locationd*) cat "%s";; *iconservices*) cat "%s";; *coreaudiod*) cat "%s";; *xpcproxy*) cat "%s";; *launchd*) cat "%s";; *) cat "%s";; esac' % (work / 'portal.txt', work / 'settings.txt', work / 'place.txt', work / 'icons.txt', work / 'audio.txt', work / 'proxy.txt', work / 'launchd.txt', work / 'log.txt'),
                  'ps': 'echo "  205 01:11 /usr/libexec/airportd"; echo "  311 00:40 /private/var/ngpu/bin/unixnu-absentd"; echo "  9 00:01 /usr/sbin/other"; echo "  310 01:02 /usr/sbin/coreaudiod"',
                  'sample': ('while [ $# -gt 0 ]; do [ "$1" = -file ] && out=$2; shift; done; cat > "$out" <<\'EOF\'\n' + SAMPLE + 'EOF') if sample
                            else 'echo "sample: cannot examine process" >&2; exit 1',
@@ -186,7 +186,10 @@ kept = [l[len('Surface icons kept: '):] for l in lines if l.startswith('Surface 
 draws = [l for l in lines if l.startswith('Surface icons sample: ')]
 icons = [l[len('Surface icons: '):] for l in lines if l.startswith('Surface icons: ')]
 page = [l for l in lines if l.startswith('Surface settings sample: ')]
-assert slept.count('61') == 46 and sorted(s for s in slept if s not in ('20', '15', '61', '23', '46')) == ['30', '300', '40', '45', '60'] and slept.count('23') == 40 and slept.count('46') == 60 and slept.count('20') == 180 and slept.count('15') == 40 and 'Surface place' not in out          # Maps does not run: the place loop only waits
+# The on-screen keyboard's program: six looks in the start under test (no entry's name in the arguments), none in the others.
+assert slept.count('299') == 6 and out.count('Surface keyboard on screen: 02:01 surface-osk[88:1a] [org.surface.osk:daemon] started (session=aqua)') == 6 and 'Timestamp Ty' not in out, out
+assert run(script, 'surface-on=wifi:4 surface-entry=day')[1].count('299') == 0
+assert slept.count('61') == 46 and sorted(s for s in slept if s not in ('20', '15', '61', '23', '46', '299')) == ['30', '300', '40', '45', '60'] and slept.count('23') == 40 and slept.count('46') == 60 and slept.count('20') == 180 and slept.count('15') == 40 and 'Surface place' not in out          # Maps does not run: the place loop only waits
 assert [l.split() for l in out.splitlines() if 'settings log' in l] == ['Surface settings log: 2 Wi-Fi[N] hotspot list 0xN is empty'.split()] and 'Surface login' not in out, out
 place = lambda: [l[len('Surface location: '):] for l in out.splitlines() if l.startswith('Surface location: ')]
 assert place() == ['started 1 times'], place()
@@ -195,7 +198,7 @@ load = [l for l in lines if l.startswith('Surface load: ')]
 # The shape of the serial number and not the number: the stand-in's ABC1234XYZ is ten characters of ten kinds; no value of the two keys is there.
 assert len(who) == 1 and 'serial number 10 characters, 10 different; hardware UUID 36 characters, 2 different; MLB 0 characters, 0 different' in who[0], who
 assert 'ABC1234XYZ' not in out and '00000000-0000' not in out and len(load) == 45 and all('enableWSAA' in l and '; battery ' in l for l in load), load
-assert len(p2p) + len(respawn) + len(why) + len(later) + len(sample) + len(icons) + len(page) + len(kept) + len(draws) + len(who) + len(load) + 3 == len(lines)
+assert len(p2p) + len(respawn) + len(why) + len(later) + len(sample) + len(icons) + len(page) + len(kept) + len(draws) + len(who) + len(load) + 3 + 6 == len(lines)
 assert sum(l.startswith('Surface colour profiles: ') and l.endswith("of this panel's in /Library/ColorSync/Profiles") for l in lines) == 1
 assert len(page) == 2 * len(sample) and 'mach_msg2_trap' in page[3]          # the page's, then airportd's
 assert len(icons) == 2 and icons[0] == icons[1], icons

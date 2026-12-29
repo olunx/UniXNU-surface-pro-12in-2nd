@@ -10,7 +10,7 @@ patches here:
 | What | Where |
 | --- | --- |
 | Source | `olunx/NativeMetal`, branch `surface-x2-45` |
-| Revision | `1c07b72732581d806ee2bb304375738bade2a3a6` |
+| Revision | `1abad1a1b1e64de4b481ddbb92b6071e6244f7fd` |
 | Base | `deanu/NativeMetal-A830` `9cf9cce` (the Gen8 work of `UniXNU/NativeMetal` pull request 97) |
 | Kernel side | the framework's `Adreno740` service with this repository's Gen8 backend (`patches/adreno740`); the userland is built **without** its `a830-direct` switch, so it speaks the same tunnel (open type 0x4147) AdrenoMetal uses today |
 
@@ -66,6 +66,11 @@ underneath came out as 12, everywhere but in one pixel), the other five rounds e
 shaders. Since then (not run): the X2-45 waits in two steps before such a draw (`1c07b72`, `NATIVE_METAL_FB_FETCH_DRAIN=3`; 1 is the old
 way), two more checks say which of the 16 draws are missing (the first ones: their shader was not there yet; here one, there another:
 they did not wait for each other), and three more rounds repeat these checks without the shader store.
+
+Taken from upstream since (2026-12-29, not run): unbound texture and sampler slots of an argument buffer hold valid empty descriptors in this
+chip's layout, no zeros; after a split of the command stream the descriptor bases are set again (`6790a6d`; the emitter splits between
+passes, and every pass sets its bases, so this one is a precaution); Core Image's joined kernels with names longer than 255 bytes are
+found (`80ef94b`). Host test: `a8xx_bindless_split_test`. The upstream changes for the Adreno 740 and 750 alone were left.
 
 Ruled out by reading so far: the display driver does see this plug-in's submissions (28 frames were held for them in boot 49) and
 flushes the surface before it copies; the window server's commits are submitted before they return; colour targets are all linear on

@@ -45,7 +45,7 @@
 | 5G | ✅ | 能上网，菜单栏有开关和流量显示；默认不漫游 |
 | 声音、麦克风 | ✅ | 扬声器和两颗麦克风 |
 | 摄像头 | 🟡 | QuickTime 预览、录制、播放都正常；Photo Booth 后置正常，前置停在第一帧（已改，待上机） |
-| 音量键 | 🟡 | 音量加可用；音量减还没找到 |
+| 音量键 | 🟡 | 音量加可用；音量减下一版到没看过的电源芯片上去找 |
 | 内置硬盘 | 🟡 | 只读测试通过；不作系统盘，不写入 |
 | 外接显示器 | 🧪 | 四步写了前两步（读插拔、读显示器信息），手边没有显示器来测；还没有画面 |
 | 自动亮度、自动旋转 | ⬜ | 传感器还没接 |
@@ -144,7 +144,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .   # 记录是
 
 **上机和取日志。** 见下一节的第 3 到第 6 步。每次开机的日志都留在盘上（最近 64 次），`--dump-log` 一次导出。
 
-**接下来做什么。** 原生 Metal、90 Hz、视频硬件解码（机主 2026-12-28 定）；之后是音量减、USB 3 高速、传感器（自动亮度和旋转）、去掉红锁、装进内置硬盘。顺序和每项的现状见 [详细状态](docs/status.zh-CN.md#接下来做什么)。
+**接下来做什么。** 原生 Metal、90 Hz、视频硬件解码（机主 2026-12-28 定）；之后是 USB 3 高速、传感器（自动亮度和旋转）、去掉红锁、装进内置硬盘。顺序和每项的现状见 [详细状态](docs/status.zh-CN.md#接下来做什么)。
 
 ## 想装到自己的机器上
 
@@ -260,6 +260,7 @@ Surface UEFI（关闭 Secure Boot） →  UniXNU.efi（菜单） →  DarwinBoot
 | 12 | 告诉 macOS 的本机标识 | 程序没改。这台机器在 macOS 里没有序列号、主板号和网卡标识。`tools/make-identity.py` 在机主的电脑上一次性生成三个随机、格式合规的值（私有文件，不进仓库和日志；不属于任何真实设备，也没有在任何地方登记）；带开关 `id` 时（待测的那一项；`aa133c7` 之后的构建起日常项也带）内核把它们放到系统读取的位置：序列号、主板号，以及带 MLB 和 ROM 的 NVRAM 镜像（`patches/xnu/surface-own-identity.patch`）。硬件 UUID、Wi‑Fi 和蓝牙地址来自第四个值，芯片编号（ECID）：以前每次构建都用同一个，所以用本仓库构建的机器这几项都相同。从现在起新生成的标识文件带自己的编号，ROM 就是 Wi‑Fi 地址；已有的旧文件继续用公共编号、UUID 不变，直到机主运行 `make-identity.py --new-chip`（这一步还没上过机）。上机（构建 `9acee5b`）启动正常、序列号能看到；登录失败，此后在这一项里账号、FairPlay、推送和消息几个服务也不再被告知这是虚拟机（上游框架的 `vmm-hide` 名单，由本仓库的补丁填上） | 登录苹果账号（机主要求，用不重要的账号测试） | 不带这个开关：除芯片编号外，这些值虽在启动包里，但没有东西使用。芯片编号要退回，就把 `identity.env.before-new-chip` 放回原处。不要删除 `private/identity.env`：下次构建会生成新的，硬件 UUID 也会跟着变 |
 | 13 | `wifip2pd`（点对点服务）结束一次，让它重新启动 | 程序没改。带 `awdl=1` 时（只有待测的那一项），日志任务在 AirDrop 接口就绪 20 秒后用信号结束它（`pkill`，`tools/build-wifi-log.py`），之后有程序找它时 launchd 会重新启动它 | 它在无线网卡让接口能应答之前就去连，被拒绝后不再重试，AirDrop 因此发现不了对方（构建 `aa133c7` 实测） | 不带 `awdl=1` 就没有这一步。接口能在它启动前应答时去掉 |
 | 14 | AirDrop 的 6 位验证码（`com.apple.Sharing` 的 `PINPairingAirDrop`）关掉 | 程序没改，只是 macOS 自己的一项设置。带 `awdl=1` 时，日志任务在没人设过的情况下写一次，并重新启动 `sharingd` | 验证码要靠在 Apple 服务器上的设备注册，这台机器注册不了；OnePlus Pad 2 Pro 移植项目查到了这一点，关掉后能双向收发。改回来：`sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true`，再重启 |
+| 15 | 开关辅助功能键盘；本项目自己的一个输入法 | 不改。在待测的那一项里、没有键盘时，`surface-osk` 在登录窗口和锁屏上打开 macOS 自己的辅助功能键盘，用完关上（它的签名带着做这件事的 Apple 私有权限）；在桌面上启动 `/Library/Input Methods`（系统给第三方留的位置）里的 `SurfaceTouchKeyboard.app` 并选中它（`tools/build-touch-keyboard.py`） | 不接键盘盖也要能打字 | 构建时加 `SURFACE_OSK=0`；马上去掉：`sudo rm -r '/Library/Input Methods/SurfaceTouchKeyboard.app' /Library/LaunchAgents/org.surface.osk.plist` 后重启 |
 
 除蓝牙外，不反汇编、不修改任何苹果程序（见 [AGENTS.md](AGENTS.md)）。以后每加一处对苹果程序或服务的改动，都在这张表里加一行。
 

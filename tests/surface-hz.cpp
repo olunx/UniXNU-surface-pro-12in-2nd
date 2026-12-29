@@ -158,8 +158,8 @@ int main()
     // Neither can be had: nothing is written for it. No checksums: said so.
     begin(); busAnswer = -2; supplyAnswer = -6; noSums = true; assert(!surface_hz_set(90) && said("asked for: -2") && said("was not raised (-6)") && !said("core clock 100105 to") && said("-1 of 11")); asFound();
     // To stay, asked for again, and back.
-    begin(); assert(!surface_hz_set(91) && surface_hz_now() == 90 && shows() && mhz() > 320.1 && mhz() < 320.3 && regs[kP + kSourceM] == 4407 && busAsked == 1 && coreDivider() == 3);
-    assert(!surface_hz_set(91) && surface_hz_now() == 90 && !surface_hz_set(60)); asFound();
+    begin(); assert(!surface_hz_tick()); assert(!surface_hz_set(91) && surface_hz_now() == 90 && surface_hz_tick() == 90 && shows() && mhz() > 320.1 && mhz() < 320.3 && regs[kP + kSourceM] == 4407 && busAsked == 1 && coreDivider() == 3);
+    assert(!surface_hz_set(91) && surface_hz_now() == 90 && !surface_hz_set(60) && !surface_hz_tick()); asFound();
     // Nothing to go back from; not a rate.
     begin(); assert(!surface_hz_set(60) && said("nothing was changed") && surface_hz_set(120) == 1); asFound();
     // A panel that loses the picture at 90 Hz: back at once.

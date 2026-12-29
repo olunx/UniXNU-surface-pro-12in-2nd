@@ -348,6 +348,9 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-cell-menu.py "$RUNNER_TEMP/cell-
 say "Build the cameras' extension for macOS (used only with the start entry for the cameras)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-camera.py "$RUNNER_TEMP/camera"
 
+say "Build the on-screen keyboard"
+python3 UniXNU-surface-pro-12in-2nd/tools/build-touch-keyboard.py "$RUNNER_TEMP/touch-keyboard"
+
 say "Build the check of the GPU's drawing and try it on this Mac (it runs on the Surface with menu entry 3 only)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-gpu-check.py "$RUNNER_TEMP/gpu-check"
 
@@ -374,7 +377,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \
     --base-trust "$RUNNER_TEMP/yoga.trustcache" \
     --gpu-addon "$RUNNER_TEMP/yoga-gpuaddon.bin" \
     --wifi-service "$RUNNER_TEMP/wifi-service" \
-    --extra "$RUNNER_TEMP/cell-menu" --extra "$RUNNER_TEMP/camera" \
+    --extra "$RUNNER_TEMP/cell-menu" --extra "$RUNNER_TEMP/camera" --extra "$RUNNER_TEMP/touch-keyboard" \
     --extra "$RUNNER_TEMP/bluetooth-service" \
     --extra "$RUNNER_TEMP/display-sizes" \
     --extra "$RUNNER_TEMP/colour-profiles" \

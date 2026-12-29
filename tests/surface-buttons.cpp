@@ -14,11 +14,12 @@ struct Run {
     uint64_t t = 0;
     std::vector<std::pair<uint64_t, uint8_t>> sent;   // when, what
     bool isUp = true;
+    int other = -1;                                   // the other button's line, not known
     // Looks every 25 ms for `ms`, with this status byte; what macOS is told is noted when it changes.
     void pass(uint32_t ms, int line)
     {
         for (uint64_t end = t + ms; t < end; t += 25) {
-            const uint8_t byte = now(s, line, isUp, t);
+            const uint8_t byte = now(s, line, other, isUp, t);
             if (byte != s.sent) { s.sent = byte; sent.push_back({t, byte}); }
         }
     }
@@ -89,7 +90,7 @@ int main()
     r.pass(300, kPressed);
     assert(r.sent.back().second == kUp);
     rest(r.s);
-    assert(now(r.s, kPressed, true, r.t) == 0);
+    assert(now(r.s, kPressed, -1, true, r.t) == 0);
     r.s.sent = 0;
     const size_t woke = r.sent.size();
     r.pass(2000, kPressed);
@@ -105,6 +106,32 @@ int main()
     swapped.pass(300, kPressed);
     swapped.pass(300, kLetGo);
     assert(swapped.sent.size() == 2 && swapped.sent[0].second == kDown && swapped.sent[1].second == 0);
-    puts("PASS: volume button: the device's presses, glitches, no answer, held too long, pressed from the start, after a sleep, turned round");
+    // The other button once its line is known: volume down, both at once, and changed round with the first.
+    Run both;
+    both.other = kLetGo; both.pass(1000, kLetGo);
+    both.other = kPressed; both.pass(300, kLetGo); both.pass(300, kPressed); both.other = kLetGo; both.pass(300, kPressed); both.pass(300, kLetGo);
+    assert(both.sent.size() == 4 && both.sent[0].second == kDown && both.sent[1].second == (kUp | kDown) && both.sent[2].second == kUp && both.sent[3].second == 0);
+    both.isUp = false; both.other = kPressed; both.pass(300, kLetGo);
+    assert(both.sent.back().second == kUp);
+
+    // Finding it: five lines, looked at every 100 ms. Line 3 is the button, line 1 a chip's interrupt that blips, line 4 rests low.
+    Quiet lines[5] = {};
+    uint64_t t = 1000;
+    int level[5] = {1, 1, 1, 1, 0}, found = -1;
+    auto pass = [&](uint32_t ms) { for (uint64_t end = t + ms; t < end; t += 100) for (uint32_t n = 0; n < 5; ++n) if (learn(lines, 5, n, level[n], t)) found = int(n); };
+    auto press = [&](int n, uint32_t ms, uint32_t then) { level[n] ^= 1; pass(ms); level[n] ^= 1; pass(then); };
+    pass(5000);
+    press(3, 400, 20000); press(3, 400, 1000);                          // two presses, far apart: not it
+    assert(found < 0);
+    pass(10000); press(3, 6000, 500); press(3, 400, 5000);              // one held for long, then a short one: not it
+    assert(found < 0);
+    pass(10000); press(3, 400, 500); press(1, 200, 500); press(3, 400, 10000);      // another line moved meanwhile: not it
+    assert(found < 0);
+    press(4, 400, 500); press(4, 400, 10000);                           // rests low, so it is no button that pulls its line down
+    assert(found < 0);
+    press(3, 400, 500); press(3, 400, 500);
+    assert(found == 3);
+    assert(!learn(lines, 5, 0, -1, t));
+    puts("PASS: volume button: the device's presses, glitches, no answer, held too long, pressed from the start, after a sleep, turned round; the other one beside it, and found by two presses");
     return 0;
 }

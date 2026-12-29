@@ -361,6 +361,22 @@ body = once(body, '        if(loop->addEventSource(timer)!=kIOReturnSuccess){tim
             if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)OSSafeReleaseNULL(fenceTimer);
         }
         nanoseconds_to_absolutetime(1000000000ull/hz,&vsyncInterval);''')
+# Surface, 2026-12-29: while the panel is kept at 90 Hz (kern.surface_hz=91, SurfaceHz.cpp) the tick that tells macOS of a refresh goes at 90
+# too; without this macOS drew 60 pictures a second on a panel that showed 90. The mode macOS was told stays 60 Hz.
+body = once(body, 'class NativeLegacyDisplay;\nstatic NativeLegacyDisplay *gDirectDisplay=nullptr;',
+            'extern "C" unsigned surface_hz_tick(void);\nclass NativeLegacyDisplay;\nstatic NativeLegacyDisplay *gDirectDisplay=nullptr;')
+body = once(body, '        if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}\n        const uint64_t now=mach_absolute_time();\n',
+            '''        if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
+        {
+            const unsigned kept=surface_hz_tick(),rate=kept?kept:native_legacy_refresh_hz();
+            if(rate && rate<=240 && rate!=vsyncHz) {
+                nanoseconds_to_absolutetime(1000000000ull/rate,&vsyncInterval);
+                IOLog("Yoga FB: macOS is told of %u refreshes a second (%u before)\\n",rate,vsyncHz);
+                vsyncHz=rate;
+            }
+        }
+        const uint64_t now=mach_absolute_time();
+''')
 # c24022f has one line more between the two (a wait for a display that is waking), kept where it is.
 fence_at = '''        if(snapshotPin.deferFallbackKickIfActive())return;
         if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
@@ -768,8 +784,15 @@ extra_objects += [eth_late, *eth_bind_objs]
 wifi_ref = Path(os.environ['SURFACE_WIFI_REFERENCE']).resolve() / 'package'
 wifi_component = Path(os.environ['SURFACE_WIFI_COMPONENT']).resolve()
 wifi_eth_src = wifi_ref / 'ShengEthernet.cpp'
-compile_cpp(wifi_eth_src, eth_out / 'ShengEthernet.o',
-            ('-I', str(eth_out / 'include'),
+# AirDrop's interface is no network of its own: without this configd makes a service of awdl0, gives it an address, and devices on the
+# local network are no longer found by name (yzddmr6/onepluspad-2pro-macos c2646ec, BSD-2-Clause-Patent).
+wifi_eth_text = wifi_eth_src.read_text()
+awdl_role = '        interface->setProperty("IO80211VirtualInterfaceRole", "AirLink");\n'
+require(wifi_eth_text.count(awdl_role) == 1, 'ShengEthernet.cpp: the place where awdl0 gets its role')
+wifi_eth_made = eth_out / 'ShengEthernet.surface.cpp'
+wifi_eth_made.write_text(wifi_eth_text.replace(awdl_role, awdl_role + '        interface->setProperty("HiddenInterface", true);\n'))
+compile_cpp(wifi_eth_made, eth_out / 'ShengEthernet.o',
+            ('-I', str(wifi_ref), '-I', str(eth_out / 'include'),
              '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
              f'-DSHENG_ETHERNET_CONTROLLER_SIZE={eth_abi["instance_size"]}',
              f'-DSHENG_ETHERNET_INTERFACE_SIZE={eth_abi["interface_instance_size"]}', '-Wno-error'))

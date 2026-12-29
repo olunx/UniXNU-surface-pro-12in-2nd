@@ -2,7 +2,7 @@
 // The built-in screen at 90 Hz in place of 60, by hand (2026-12-28; not run on the device yet):
 //
 //     sudo sysctl kern.surface_hz=90     try it for 20 seconds, in three parts (below), then back to what the firmware set up
-//     sudo sysctl kern.surface_hz=91     stay there until kern.surface_hz=60 or the next start
+//     sudo sysctl kern.surface_hz=91     stay there until kern.surface_hz=60 or the next start; macOS is told of 90 refreshes a second
 //     sudo sysctl kern.surface_hz=60     back
 //
 // The picture is the firmware's and stays it: same memory, same path, same timing interface. The panel's own list (read in boot 46) has two
@@ -44,6 +44,7 @@ extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, ui
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
 int surface_hz_set(int wanted);
 int surface_hz_now(void);
+unsigned surface_hz_tick(void);
 }
 
 using namespace surfaceLook;
@@ -348,3 +349,6 @@ extern "C" int surface_hz_set(int wanted)
     return 0;
 }
 extern "C" int surface_hz_now(void) { return gNow; }
+// How often macOS is to be told of a refresh, when that is not the usual 60: only while 90 Hz stays (91), not during the measuring run,
+// whose counts of missing pixels would otherwise be taken under half as much work again. For scripts/build-yoga-display.py.
+extern "C" unsigned surface_hz_tick(void) { return gNow == 90 && gWanted == 91 ? 90u : 0u; }

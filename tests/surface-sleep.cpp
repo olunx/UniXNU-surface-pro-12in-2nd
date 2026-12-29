@@ -275,7 +275,7 @@ int main()
     blocks[111] = {{0x10, 0}, {4, 7}, {5, 9}}; blocks[100] = {{0x10, 1}, {4, 0x10}, {5, 0x13}, {0x40, 0}, {0x42, 0}, {0x46, 0x80}};
     lines[0] = 0;
     assert(findKey() && gButtonChannel == 0x20 * 100);
-    assert(strstr(lines, "volume buttons: the one by the power key on channel 100 (status 1) is volume up; the other one is not found yet"));
+    assert(strstr(lines, "volume buttons: the one by the power key on channel 100 (status 1) is volume up; the other one is looked for on 0 lines of the other buses"));
     const size_t volumeFrom = written.size();
     auto presses = [&](unsigned n) { for (unsigned i = 0; i < n; ++i) { t += 25; buttons(t); } };
     // The device for macOS is not there at first (its class is not ready): asked for again five seconds on, six times at most.
@@ -299,7 +299,22 @@ int main()
     for (unsigned i = 0; i < 100; ++i) watchLines();
     assert(strstr(lines, "lines as set up (chip.line:kind/direction/pull/on=status):") && strstr(lines, " 1.6:13/0/0/80=1") && strstr(lines, "Surface sleep: the power key's block: kind "));
     { unsigned told = 0; for (const char *at = lines; (at = strstr(at, "the power key's block: kind ")); ++at) ++told; assert(told == 1); }
+    // 2026-12-29, the other button: the lines of the chips on the arbiter's second and third bus, whose channels follow the first one's 200.
+    gButtonsClient = nullptr; gButtonTries = 0; surfaceButtons::rest(gButtons); gButtons.sent = 0; volumeReports.clear(); lines[0] = 0;
+    regs[0x0c400008] = 100; regs[0x0c40000c] = 50;
+    const struct { uint32_t channel, entry; } far[] = {{210, 0x58d}, {211, 0x58e}, {212, 0x28a}, {213, 0x58d}, {214, 0x361}, {310, 0xc88}};
+    for (auto &f : far) { regs[0x0c403000 + 4 * f.channel] = f.entry; blocks[f.channel] = {{0x10, 1}, {5, 0x13}, {0x40, 0}, {0x42, 0}, {0x46, 0x80}}; }
+    blocks[212][0x40] = 1;                                                       // an output: nobody's button
+    assert(findKey() && gFarCount == 4 && strstr(lines, "looked for on 4 lines of the other buses"));      // 1.5.6 (named twice), 1.5.7, 1.2.3, 2.12.1
+    blocks[100][0x10] = 1; presses(40);
+    assert(gFarCount == 3 && strstr(lines, " 1.5.6:13/0/0/80=1") && strstr(lines, " 1.2.3:13/1/0/80=1") && strstr(lines, " 2.12.1:13/0/0/80=1") && strstr(lines, "one of 3 lines"));
+    auto far2 = [&](unsigned channel) { blocks[channel][0x10] = 0; presses(20); blocks[channel][0x10] = 1; presses(20); };
+    far2(211); assert(!gFarChannel && volumeReports.empty());
+    far2(211); assert(gFarChannel == 0x20 * 211 && strstr(lines, "THE OTHER ONE: bus 1, chip 5, line 7") && volumeReports.empty());
+    far2(211); assert((volumeReports == std::vector<uint8_t>{2, 0}));
+    far2(100); assert((volumeReports == std::vector<uint8_t>{2, 0, 1, 0}));
+    regs[0x0c400008] = regs[0x0c40000c] = 0;
     // Nothing but reads went to the chips for all of it.
     for (size_t i = volumeFrom; i < written.size(); ++i) assert(written[i].first >= 0x0c4c0000 && written[i].first < 0x0c500000 && written[i].second >> 27 == 1);
-    puts("PASS: sleep: cover, touch, power key, the controller's line and a person at the keys, light (out when announced), time; the drivers told, the battery before and after; supplies and mailbox; the wide look for the volume buttons; the volume buttons for macOS");
+    puts("PASS: sleep: cover, touch, power key, the controller's line and a person at the keys, light (out when announced), time; the drivers told, the battery before and after; supplies and mailbox; the wide look for the volume buttons; the volume buttons for macOS, and the other one found on another bus");
 }
