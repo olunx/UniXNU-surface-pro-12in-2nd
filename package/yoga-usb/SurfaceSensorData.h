@@ -26,7 +26,16 @@ constexpr Source kSources[Kinds] = {{"ambient_light", QSH_MSGID_STD_ON_CHANGE_CF
 // is the one that tells; this list is so that that start also says what the machine has at all.)
 constexpr const char *kOthers[] = {"gyro", "mag", "gravity", "device_orient", "amd", "hall", "proximity", "sar", "pressure", "rgb", "humidity", "sensor_temperature"};
 constexpr unsigned kOtherCount = sizeof(kOthers) / sizeof(kOthers[0]);
-constexpr uint32_t kCensus = 20000;
+constexpr uint32_t kCensus = 20000, kAnswer = 1000;
+// Who asks, and whether what the sensor says may wake them (sns_client_request_msg.suspend_config: the processor, the delivery). Build 1621796
+// on the machine: accel and ambient_light were found and switched on, and not one value came in six minutes; of some eighty questions by
+// name six were answered. Until then every request said "processor 0, do not wake" (UniXNU-sheng's form, which works on its tablet). The
+// sensor core holds back what must not wake a processor it takes to be asleep, and nothing here tells it that this one is awake. So first
+// as Linux's client library asks (the application processor, 1, to be told always, 0), and while a sensor that is on stays silent the
+// other forms in turn, until one brings a value; that one is kept.
+struct Way { uint8_t who, delivery; const char *name; };
+constexpr Way kWays[] = {{1, 0, "application processor, always"}, {0, 1, "processor 0, without waking"}, {1, 1, "application processor, without waking"}, {0, 0, "processor 0, always"}};
+constexpr unsigned kWayCount = sizeof(kWays) / sizeof(kWays[0]);
 
 // Which side is up, from what the motion sensor measures at rest: the push of the ground, 9.81 m/s2 upwards, in the axes Android gives a device (x to
 // the right of the picture as a laptop shows it, y to its top, z out of the glass). Standing on its right side the left edge is up, and x
@@ -69,6 +78,12 @@ struct Streams {
     uint32_t refused, unread;
     unsigned others;                                        // of kOthers: asked for so far
     uint32_t otherThere, answers, empty;                    // those found; answers by name with a sensor and without
+    unsigned way;                                           // of kWays: how requests are made now
+    bool settled;                                           // a value has come: the way stays
+    uint64_t named;                                         // when the last question by name went out; 0: it has been answered
+    uint32_t strays;                                        // what came from a sensor nobody here asked
+    uint32_t ways;                                          // changes of the way, for the log
+    uint64_t changed;                                       // when the way was last changed
 
     void begin(uint64_t now) { *this = {}; begun = true; since = now; believed = Light; }
     void service(uint32_t number, uint32_t atNode, uint32_t atPort, bool added, uint64_t now)
@@ -94,6 +109,11 @@ struct Streams {
             const bool want = s.found && (k == Motion ? wish.motion : wish.light);
             const bool silent = s.on && want && now - s.heard > kSilent && now - s.asked > kSilent;
             if (want == s.on && !silent) continue;
+            if (silent && !settled && now - changed > kSilent) {     // on, and nothing has ever come this way: the next one, for every sensor alike
+                way = (way + 1) % kWayCount;
+                changed = now;
+                if (++ways <= 12) IOLog("Surface sensors: %s is on and silent; asking as: %s\n", kSources[k].name, kWays[way].name);
+            }
             uint8_t rate[8];
             qshpb_writer w;
             qshpb_writer_init(&w, rate, sizeof(rate));
@@ -104,7 +124,9 @@ struct Streams {
             s.asked = now;
             return;
         }
-        // By name, again and again: the sensors come up one after the other once the processor has read its settings.
+        // By name, again and again: the sensors come up one after the other once the processor has read its settings. One question at a
+        // time: a second one to the same service takes the place of the first, and the first's answer never comes.
+        if (named && now - named < kAnswer) return;
         const uint32_t every = now - since < kEager ? kSoon : kLater;
         for (unsigned n = 0; n < Kinds; ++n) {
             const unsigned k = (looked + 1 + n) % Kinds;
@@ -119,7 +141,7 @@ struct Streams {
             qshpb_put_bool(&w, 2, 0);
             qshpb_put_bool(&w, 3, 1);
             if (!ask(send, now, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH}, QSH_MSGID_SUID_REQ, inner, w.pos)) return;
-            s.asked = now;
+            s.asked = named = now;
             looked = k;
             return;
         }
@@ -132,7 +154,7 @@ struct Streams {
             qshpb_put_bytes(&w, 1, reinterpret_cast<const uint8_t *>(kOthers[others]), length);
             qshpb_put_bool(&w, 2, 0);
             qshpb_put_bool(&w, 3, 1);
-            if (ask(send, now, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH}, QSH_MSGID_SUID_REQ, inner, w.pos)) ++others;
+            if (ask(send, now, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH}, QSH_MSGID_SUID_REQ, inner, w.pos)) { ++others; named = now; }
         }
     }
     void packet(uint64_t now, const uint8_t *bytes, uint32_t length)
@@ -150,29 +172,79 @@ struct Streams {
             return;
         }
         if (qsh_suid_eq(event.src_suid, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH})) {
+            named = 0;
             if (event.has_suid_resp && (event.found_suid.low || event.found_suid.high)) { ++answers; name(event); }
             else ++empty;
             return;
         }
+        uint32_t kinds[3] = {};
+        const unsigned count = messages(body, n, kinds, 3);
         for (unsigned k = 0; k < Kinds; ++k) {
             auto &s = source[k];
             if (!s.found || !qsh_suid_eq(s.id, event.src_suid)) continue;
-            ++s.events;
+            if (++s.events <= 4) IOLog("Surface sensors: %s: packet %u: %u messages, the first of kinds %u %u %u, %u bytes\n", kSources[k].name, s.events, count, kinds[0], kinds[1], kinds[2], static_cast<unsigned>(n));
             s.heard = now;
             if (!event.has_sensor_data || !event.data_count) return;
+            if (!settled) {
+                settled = true;
+                IOLog("Surface sensors: values come when asked as: %s\n", kWays[way].name);
+            }
             for (unsigned i = 0; i < 3; ++i) s.last[i] = i < event.data_count ? milli(event.data_bits[i]) : 0;
             if (++s.samples <= 6 || !(s.samples & (s.samples - 1)))
                 IOLog("Surface sensors: %s: value %u: %d %d %d thousandths (%u values, accuracy %u)\n", kSources[k].name, s.samples, s.last[0], s.last[1], s.last[2], event.data_count, event.accuracy);
             if (k == Motion) motion(now, event.data_count); else light(static_cast<Kind>(k));
             return;
         }
+        if (++strays <= 4) IOLog("Surface sensors: a packet from a sensor not asked: %u messages, the first of kinds %u %u %u, %u bytes\n", count, kinds[0], kinds[1], kinds[2], static_cast<unsigned>(n));
     }
 
 private:
+    // The kinds of the messages in one packet from a sensor (sns_client_event_msg: each event's msg_id); how many there are.
+    static unsigned messages(const uint8_t *body, size_t n, uint32_t *kinds, unsigned most)
+    {
+        qshpb_reader r;
+        uint32_t f = 0, w = 0;
+        unsigned count = 0;
+        qshpb_reader_init(&r, body, n);
+        while (qshpb_next_field(&r, &f, &w) == QSHPB_OK) {
+            qshpb_reader event;
+            if (f != 2u || w != QSHPB_WT_LEN) { if (qshpb_skip(&r, w) != QSHPB_OK) break; continue; }
+            if (qshpb_get_submsg(&r, w, &event) != QSHPB_OK) break;
+            uint32_t ef = 0, ew = 0;
+            while (qshpb_next_field(&event, &ef, &ew) == QSHPB_OK) {
+                uint32_t kind = 0;
+                if (ef != 1u || ew != QSHPB_WT_I32) { if (qshpb_skip(&event, ew) != QSHPB_OK) break; continue; }
+                if (qshpb_get_fixed32(&event, ew, &kind) != QSHPB_OK) break;
+                if (count < most) kinds[count] = kind;
+                ++count;
+            }
+        }
+        return count;
+    }
+    // UniXNU-sheng's qsh_pb_encode_client_req with the suspend_config given: the sensor, the message's kind, who asks and how, the request.
+    static size_t request(uint8_t *out, size_t room, QshSuid id, uint32_t message, const uint8_t *inner, size_t length, const Way &how)
+    {
+        qshpb_writer w;
+        size_t sensor = 0, suspend = 0, asked = 0;
+        qshpb_writer_init(&w, out, room);
+        qshpb_submsg_begin(&w, 1u, &sensor);
+        qshpb_put_fixed64(&w, 1u, id.low);
+        qshpb_put_fixed64(&w, 2u, id.high);
+        qshpb_submsg_end(&w, sensor);
+        qshpb_put_fixed32(&w, 2u, message);
+        qshpb_submsg_begin(&w, 3u, &suspend);
+        qshpb_put_uint64(&w, 1u, how.who);
+        qshpb_put_uint64(&w, 2u, how.delivery);
+        qshpb_submsg_end(&w, suspend);
+        qshpb_submsg_begin(&w, 4u, &asked);
+        if (inner && length) qshpb_put_bytes(&w, 2u, inner, length);
+        qshpb_submsg_end(&w, asked);
+        return w.err == QSHPB_OK ? w.pos : 0u;
+    }
     bool ask(Send send, uint64_t now, QshSuid id, uint32_t message, const uint8_t *inner, size_t length)
     {
         uint8_t body[160], packet_[200];
-        const size_t n = qsh_pb_encode_client_req(body, sizeof(body), id, message, inner, length);
+        const size_t n = request(body, sizeof(body), id, message, inner, length, kWays[way]);
         const size_t whole = n ? qsh_qmi_encode_sns_req(packet_, sizeof(packet_), static_cast<uint16_t>(transaction + 1), body, static_cast<uint16_t>(n)) : 0;
         sent = now;
         if (!whole || send(node, port, packet_, static_cast<uint32_t>(whole))) return false;

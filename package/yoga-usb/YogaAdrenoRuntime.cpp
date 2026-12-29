@@ -2125,7 +2125,7 @@ void surfaceGmuStart(unsigned mode) {
 // while the system sleeps. For the length of a sleep it is let go: SurfaceGpuGmu::rest, then the start from the GMU on. Both are called by the
 // CPU driver's wait, on the one core that is left, with interrupts masked and every program stopped: nobody else can want the core in between.
 // The I/O memory unit keeps its state (its power domain stays), so page tables and the driver's idea of them go on.
-struct SurfaceGpuNap { SurfaceGpuGmu::Rest off; uint32_t fence, tries, stopUs, startUs; int32_t why; const char *phase, *step; bool down, lost; } gSurfaceNap;
+struct SurfaceGpuNap { SurfaceGpuGmu::Rest off; uint32_t fence, tries, stopUs, startUs, wake[3]; int32_t why; const char *phase, *step; bool down, lost, woken; } gSurfaceNap;
 
 int32_t surfaceGpuDown() {
     SurfaceGpuNap &n = gSurfaceNap;
@@ -2150,6 +2150,8 @@ int32_t surfaceGpuUp() {
         surfaceGmuStart(5u);
         n.phase = gSurfaceGmuRep.phase;
         n.step = "power";
+        n.wake[0] = gSurfaceGmuRep.rscWakeBefore; n.wake[1] = gSurfaceGmuRep.rscWakeAck; n.wake[2] = gSurfaceGmuRep.rscWakeBusy;
+        n.woken = gSurfaceGmuRep.rscWoken;
         if (strcmp(n.phase, "gx-held") != 0 || gSurfaceGmuRep.faultCount) continue;
         bool gated = false;
         if (!surfaceCoreAgain(&gRing, n.fence, &gated, &n.step)) {
@@ -2511,9 +2513,9 @@ extern "C" int surface_gpu_rest(int rest) {
 extern "C" void surface_gpu_rest_report(void);
 extern "C" void surface_gpu_rest_report(void) {
     const SurfaceGpuNap &n = gSurfaceNap;
-    IOLog("Surface save: GPU: %s (%d), off in %u us (slumber %d, quiet %u, controller asleep %u, power %x, domain %x, bus %x/%x), on in %u us, try %u: %s, %s, fence %u\n",
+    IOLog("Surface save: GPU: %s (%d), off in %u us (slumber %d, quiet %u, controller asleep %u, power %x, domain %x, bus %x/%x), on in %u us, try %u: %s, %s, fence %u; its controller woken: %s (state %x, answer %x, busy %x)\n",
           n.lost ? "DID NOT COME BACK" : n.why ? "left on" : "off and on again", n.why, n.stopUs, n.off.slumber, unsigned(n.off.quiet), unsigned(n.off.slept), n.off.power,
-          n.off.domain, n.off.gbifAck[0], n.off.gbifAck[1], n.startUs, n.tries, n.phase ? n.phase : "-", n.step ? n.step : "-", n.fence);
+          n.off.domain, n.off.gbifAck[0], n.off.gbifAck[1], n.startUs, n.tries, n.phase ? n.phase : "-", n.step ? n.step : "-", n.fence, n.woken ? "yes" : "NO", n.wake[0], n.wake[1], n.wake[2]);
 }
 extern "C" int surface_temperature(int gpu);
 extern "C" int surface_temperature(int gpu) {

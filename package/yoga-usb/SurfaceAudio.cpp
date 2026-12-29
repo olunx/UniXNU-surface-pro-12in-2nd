@@ -608,9 +608,11 @@ void sensorsTurn()
         s->barren = some ? 0 : was + 1;
         s->again = s->barren != was;
         const auto &f = s->session;
-        IOLog("Surface sensors: after three minutes: light %u, colour %u, motion %u; files: %u calls, %u opened, %u not there, %u bytes written, %u renamed, %u calls not served, %s; asked by name: %u answers with a sensor, %u without, others found %x of %u asked\n", unsigned(s->streams.found(surfaceSensors::Light)),
+        IOLog("Surface sensors: after three minutes: light %u, colour %u, motion %u; files: %u calls, %u opened, %u not there, %u bytes written, %u renamed, %u calls not served, %s; asked by name: %u answers with a sensor, %u without, others found %x of %u asked; packets and values: light %u %u, colour %u %u, motion %u %u, from others %u; asked as: %s%s\n", unsigned(s->streams.found(surfaceSensors::Light)),
               unsigned(s->streams.found(surfaceSensors::Colour)), unsigned(s->streams.found(surfaceSensors::Motion)), f.calls, f.opened, f.missing, f.wrote, f.renamed, f.unknown, surfaceSensorFiles::kStages[f.stage],
-              s->streams.answers, s->streams.empty, s->streams.otherThere, s->streams.others);
+              s->streams.answers, s->streams.empty, s->streams.otherThere, s->streams.others, s->streams.source[surfaceSensors::Light].events, s->streams.source[surfaceSensors::Light].samples,
+              s->streams.source[surfaceSensors::Colour].events, s->streams.source[surfaceSensors::Colour].samples, s->streams.source[surfaceSensors::Motion].events, s->streams.source[surfaceSensors::Motion].samples,
+              s->streams.strays, surfaceSensors::kWays[s->streams.way].name, s->streams.settled ? " (kept: values came)" : "");
     }
     if (s->served && !playing()) sensorsKeep(s, now);
 }

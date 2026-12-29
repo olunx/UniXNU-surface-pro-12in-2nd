@@ -102,4 +102,10 @@ for selector, inputs, outputs in ((0, 0, 3), (1, 1, 4), (2, 0, 0), (3, 2, 3), (4
     assert f'selector == {selector} && a->scalarInputCount == {inputs} && a->scalarOutputCount == {outputs}' in service
 assert 'IOConnectCallScalarMethod(connection_, 0, nullptr, 0, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 1, in, 1, out, &count)' in extension
 assert 'IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 3, in, 2, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 4, said, 8, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 5, seen, 8, nullptr, nullptr)' in extension
+# 2026-12-29: the largest picture can be left out (kern.surface_camera_wide=0): the formats offered are numbered by themselves, each knows its
+# shape, and the program ends itself for the new setting only when no camera runs.
+assert 'int surface_camera_wide = 1;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text() and 'bool offered(size_t n) { return gWide || kShapes[n].width != 1920; }' in extension
+assert '_shapeOf[_offered++] = static_cast<uint32_t>(n);' in extension and 'index.unsignedIntegerValue < _offered' in extension and extension.count('if (!offered(n)) continue;') == 1
+assert 'if (wideNow() != gWide && gRunning.load() == 0) exit(0);' in extension and extension.count('++gRunning;') == 1 and extension.count('--gRunning;') == 1
+assert 'kShapes[_chosen.load()]' not in extension and '_pools[_chosen' not in extension and '_descriptions[_chosen' not in extension
 print('PASS: cameras for macOS: the build and its three ways to fail, the job and the rights, on unless switched off, one client, sensor off and memory wiped at the end')

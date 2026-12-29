@@ -5,7 +5,7 @@
 //     sudo sysctl kern.surface_hz=91     stay there, the first part's way, until kern.surface_hz=60 or the next start; macOS is told of 90 refreshes a second
 //     sudo sysctl kern.surface_hz=92     the same, the second part's way
 //     sudo sysctl kern.surface_hz=93     one more try of eight seconds, with the panel put to sleep before the change; then back
-//     sudo sysctl kern.surface_hz=94     seven timings of four seconds each, to tell apart what the panel does not take (below); then back
+//     sudo sysctl kern.surface_hz=94     ten timings of three seconds each, one thing away from the firmware's own each, to tell apart what the panel does not take (below); then back
 //     sudo sysctl kern.surface_hz=60     back
 //
 // The picture is the firmware's and stays it: same memory, same path, same timing interface. The panel's own list (read in boot 46) has two
@@ -50,6 +50,17 @@
 // Timings that are not in the panel's list go out with the panel told that the timing may vary. A frame's lines are in the timing interface's
 // period and in what the link tells the panel (REG_DP_TOTAL_HOR_VER); should the interface not take a new period up by itself, its path is
 // told to (CTL_FLUSH, as Linux does at every mode set), and from then on with every change of it.
+//
+// Fourth time (build 1621796, 2026-12-29, the seven timings, filmed by the owner): the firmware's own timing, put through the same stop,
+// training and start, kept its picture and its checksums; every other one lost both, the 60 Hz ones at 67 % filling too, with either kind
+// of units, so neither the filling nor the frame's length nor the alternating units is the cause by itself. The film shows the picture
+// squeezed upwards and repeated with garbage in every line; at 90 Hz the lowest fifth or quarter stays black, a little more of it with
+// the first pass's units than with Linux's; at 75 Hz the screen is black. The interface took the longer period up without being told
+// (60 frames a second counted in frames of 2265 lines). Those seven changed the clock, what the link is told of it and the units together.
+// The ten now (SurfaceHzTables.h kProbes) change one of them at a time, starting from what works: the panel told that the timing may
+// vary; the link told a clock a quarter too fast; other units that fit; units that cannot fit; a longer frame; the clock moved by a third
+// of a thousandth; then 2 % with either kind of units, and 90 Hz as before. A word whose lie leaves the picture whole is not in force,
+// and the first single change that breaks it names what the sender or the panel does not follow.
 #include "SurfaceLook.h"
 #include "SurfaceLookTables.h"
 #include "SurfaceHzTables.h"
@@ -415,12 +426,12 @@ void body(void *, wait_result_t)
                     s.abilities();
                     for (unsigned n = 0; n < count && !gFaults; ++n) {
                         const Probe &p = kProbes[n];
-                        const bool listed = p.lines == kDown && (p.m == kFoundM || p.m == kFoundM * 3 / 2);
-                        const Words w = {p.m, ~(of - p.m) & 0xffff, gFound.video / gFound.m * p.m, p.units.boundary, p.units.unit, p.units.boundary2, gFound.period / kDown * p.lines, (gFound.total & 0xffff) | p.lines << 16};
+                        const uint32_t told = static_cast<uint32_t>(uint64_t(gFound.video / gFound.m) * p.m * p.told / 1000);
+                        const Words w = {p.m, ~(of - p.m) & 0xffff, told, p.units.boundary, p.units.unit, p.units.boundary2, gFound.period / kDown * p.lines, (gFound.total & 0xffff) | p.lines << 16};
                         const uint32_t due = static_cast<uint32_t>(p.khz * 10000ull / (kAcross * p.lines));
                         char name[24];
                         snprintf(name, sizeof(name), "timing %u of %u", n + 1, count);
-                        const bool trained = s.put(w, name, listed ? Screen::Trained : Screen::Varying);
+                        const bool trained = s.put(w, name, p.vary ? Screen::Varying : Screen::Trained);
                         uint32_t counted = s.rate(1000);
                         if (w.period != period && (counted * 100 < due * 97 || counted * 100 > due * 103)) {      // the frame's new length was not taken up
                             const bool told = s.flush();
@@ -432,9 +443,9 @@ void body(void *, wait_result_t)
                         }
                         period = w.period;
                         const bool content = s.panelContent();
-                        IOLog("Surface 90 Hz: %s: %u kHz of pixels, frames of %u lines, units %x %x %x%s: link %s, %u.%u Hz counted, %u.%u due\n", name, p.khz, p.lines, p.units.boundary, p.units.unit, p.units.boundary2,
-                              listed ? "" : ", the timing may vary", trained && content ? "good" : "NOT good", counted / 10, counted % 10, due / 10, due % 10);
-                        s.part(name, 2000);
+                        IOLog("Surface 90 Hz: %s: %u kHz of pixels (the link told %u thousandths of it), frames of %u lines, units %x %x %x%s: link %s, %u.%u Hz counted, %u.%u due\n", name, p.khz, p.told, p.lines,
+                              p.units.boundary, p.units.unit, p.units.boundary2, p.vary ? ", the timing may vary" : "", trained && content ? "good" : "NOT good", counted / 10, counted % 10, due / 10, due % 10);
+                        s.part(name, 1500);
                         s.errors(name);
                     }
                     s.home(gFound);
@@ -459,7 +470,7 @@ void body(void *, wait_result_t)
 }
 }  // namespace
 
-// 60, 90 (20 seconds), 91 or 92 (stay), 93 (8 seconds), 94 (seven timings, half a minute). 0 done or on its way, 1 not one of these, 2 the one before is still under way.
+// 60, 90 (20 seconds), 91 or 92 (stay), 93 (8 seconds), 94 (ten timings, half a minute). 0 done or on its way, 1 not one of these, 2 the one before is still under way.
 extern "C" int surface_hz_set(int wanted)
 {
     if (wanted != 60 && (wanted < 90 || wanted > 94)) return 1;
@@ -500,12 +511,16 @@ bool go(const Screen &s)
     s.takeBack();
     s.link.write(kDpState, kDpSendVideo);
     const bool video = s.wait(s.link, kDpStatus2, kDpVideoReady, kDpVideoReady, 60);
-    const uint32_t before = s.dpu.read(kIntf + kIntfFrames);
     s.dpu.write(kIntf + kIntfEnable, 1);
-    for (unsigned n = 0; n < 100 && !gFaults; ++n) {        // two frames begun: it runs
-        gNap.frames = s.dpu.read(kIntf + kIntfFrames) - before;
-        if (gNap.frames >= 2) return video;
+    // Two frames begun: it runs. The interface's count starts anew when it is switched on (build 1621796: "4294965773 frames seen, started
+    // in 11 us", the difference to the count before the stop), so it is its steps that are counted.
+    uint32_t last = s.dpu.read(kIntf + kIntfFrames);
+    gNap.frames = 0;
+    for (unsigned n = 0; n < 100 && !gFaults; ++n) {
         IODelay(1000);
+        const uint32_t now = s.dpu.read(kIntf + kIntfFrames);
+        if (now != last && ++gNap.frames >= 2) return video;
+        last = now;
     }
     return false;
 }

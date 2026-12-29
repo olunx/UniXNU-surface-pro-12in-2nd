@@ -45,15 +45,24 @@ static struct { uint32_t control, enables, status, out_n, in_n, in_at; bool firs
 static const uint64_t kI = kDpu + kIntf, kP = kDispcc + kDispPixelSource;
 
 static double mhz() { return 1350.0 * m / (m + (~n & 0xffff)); }
-static bool fits()                                                 // the ratio the panel is told, and the units, belong to the clock
+static bool fits()                                                 // the words are a set this driver may write for the clock that runs
 {
     const double told = 270.0 * regs[kDp3 + kDpMvid] / regs[kDp3 + kDpNvid];
-    bool units = false;                                            // one of the sets worked out for this clock
-    for (const Probe &p : kProbes) units |= p.khz > mhz() * 999.9 && p.khz < mhz() * 1000.1 && regs[kDp3 + kDpBoundary] == p.units.boundary && regs[kDp3 + kDpUnit] == p.units.unit && regs[kDp3 + kDpBoundary2] == p.units.boundary2;
-    return told / mhz() > 0.9999 && told / mhz() < 1.0001 && units;
+    for (const Probe &p : kProbes)
+        if (p.khz > mhz() * 999.9 && p.khz < mhz() * 1000.1 && regs[kDp3 + kDpBoundary] == p.units.boundary && regs[kDp3 + kDpUnit] == p.units.unit && regs[kDp3 + kDpBoundary2] == p.units.boundary2 &&
+            told / mhz() > p.told / 1000.0 - 0.0001 && told / mhz() < p.told / 1000.0 + 0.0001) return true;
+    return false;
+}
+// What a panel can make a picture of: the clock it is told is the clock, and the units carry at least what a line needs.
+static bool right()
+{
+    const double told = 270.0 * regs[kDp3 + kDpMvid] / regs[kDp3 + kDpNvid], need = (regs[kDp3 + kDpUnit] + 1) * mhz() * 3 / 1080;
+    const uint32_t first = regs[kDp3 + kDpBoundary] & 0xff, second = regs[kDp3 + kDpBoundary2];
+    const double mean = second & 1 ? ((second >> 16 & 15) * first + (second >> 20 & 15) * (first - 1.0)) / ((second >> 16 & 15) + (second >> 20 & 15)) : first;
+    return told / mhz() > 0.9999 && told / mhz() < 1.0001 && mean >= need;
 }
 static uint32_t linesNow() { return periodNow / 1178; }
-static bool listed() { return linesNow() == 1510 && ((mhz() > 213.4 && mhz() < 213.5) || (mhz() > 320.1 && mhz() < 320.3)); }
+static bool listed() { return linesNow() == 1510 && ((mhz() > 213.4 && mhz() < 213.6) || (mhz() > 320.1 && mhz() < 320.3)); }
 static bool shows() { return (regs[kI + kIntfEnable] & 1) && video && fits() && !(panelSlow && mhz() > 300); }
 static void passes(uint64_t us) { now_us += us; if (shows()) frames += double(us) * mhz() / (2.0 * periodNow); }
 static bool ticks(uint32_t r) { const uint32_t v = regs[kDispcc + r]; return (v & 1) && !(v >> 31); }
@@ -61,7 +70,7 @@ static bool ticks(uint32_t r) { const uint32_t v = regs[kDispcc + r]; return (v 
 // A timing that is not in its list it follows only when told that the timing may vary, and never one whose lines are not what the link says.
 static bool follows()
 {
-    return shows() && !asleep && (trainedFor == mhz() || varies) && !(vague && mhz() > 300 && !varies) && (listed() || varies) && regs[kDp3 + kDpTotal] >> 16 == linesNow() && !(picky && (regs[kDp3 + kDpBoundary2] & 1));
+    return shows() && right() && !asleep && (trainedFor == mhz() || varies) && !(vague && mhz() > 300 && !varies) && (listed() || varies) && regs[kDp3 + kDpTotal] >> 16 == linesNow() && !(picky && (regs[kDp3 + kDpBoundary2] & 1));
 }
 static uint32_t notes()
 {
@@ -88,7 +97,7 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
     if (at == kP + kSourceM || at == kP + kSourceN) { assert(still); regs[at] = v; return true; }
     if (at == kP) { assert(still && v == (regs[at] | 1)); if (stuck) regs[at] |= 1; else { m = regs[kP + kSourceM]; n = regs[kP + kSourceN]; } return true; }
     if (at == kDpu + kNotesClear) { assert(!(v & ~(kNoteUnderrun | kNoteFrame))); return true; }                                            // nobody else's notes
-    if (at == kI + kIntfEnable) { assert(v ? video : idle); regs[at] = v; return true; }
+    if (at == kI + kIntfEnable) { assert(v ? video : idle); if (v && !(regs[at] & 1)) frames = 0; regs[at] = v; return true; }      // its count of frames starts anew
     if (at == kI + kIntfVperiod) { assert(still && v % 1178 == 0 && v / 1178 >= 1510); regs[at] = v; if (!lazy) periodNow = v; return true; }     // never fewer lines than the picture and its blanking
     if (at == kDpu + kCtls[2] + kCtlIntfFlush) { assert(v == kCtlScreen); named = true; return true; }                                        // the screen's own path, its own interface, nothing else
     if (at == kDpu + kCtls[2] + kCtlFlush) { assert(v == kCtlFlushIntf && named); named = false; periodNow = regs[kI + kIntfVperiod]; ++flushes; return true; }
@@ -197,6 +206,7 @@ static void nap()
         const double had = frames;
         passes(3600ull * 1000000);
         assert(frames == had && !surface_screen_rest(0) && shows() && !surface_screen_rest(0) && lines == before);
+        assert(gNap.frames == 2 && gNap.startUs > 15000 && gNap.startUs < 60000);                           // it waited for two frames of the new count
         asFound();
         surface_screen_rest_report();
         assert(said("screen: stopped and running again (0)") && said("the panel says of the link: 77 77 81, in step 1 (0): good"));
@@ -260,34 +270,43 @@ int main()
     begin(); regs[kP + kSourceM]++; assert(!surface_hz_set(90) && said("half as much again"));
     // A clock that never takes the new divider: the rate stays, so it is seen and put back.
     begin(); stuck = true; assert(!surface_hz_set(90) && said("clock NOT taken") && said("it does not; back"));
-    // The seven timings (94), each for about four seconds, then every word as it was. The interface takes the new period by itself: its path is not told.
+    // The ten timings (94), each for about three seconds, then every word as it was. The interface takes the new period by itself: its path is not told.
+    const auto sums = [](unsigned n) {                             // whether the panel gave its checksums in timing n
+        char name[40]; snprintf(name, sizeof name, "timing %u of 10: pixels missing", n);
+        const size_t at = lines.find(name), end = lines.find('\n', at);
+        assert(at != std::string::npos);
+        return lines.substr(at, end - at).find("0 of 11 differ") != std::string::npos;
+    };
     begin();
-    { const uint64_t at = now_us; assert(!surface_hz_set(94) && now_us - at > 24000000 && now_us - at < 45000000); }
+    { const uint64_t at = now_us; assert(!surface_hz_set(94) && now_us - at > 25000000 && now_us - at < 45000000); }
     asFound(); assert(follows() && !flushes && !gFlush && !said("its path told") && !said("NOT") && !said("FAILED") && !said("LOST") && periodNow == found[kI + kIntfVperiod]);
-    assert(said("timing 1 of 7: 213460 kHz of pixels, frames of 1510 lines, units 210023 3a 0: link good, 60.0 Hz counted, 60.0 due"));
-    assert(said("timing 2 of 7: 240124 kHz of pixels, frames of 1699 lines, units 1b001e 2b 95003b, the timing may vary: link good, 60.0 Hz counted, 59.9 due"));
-    assert(said("timing 3 of 7: 320190 kHz of pixels, frames of 2265 lines, units d001e 20 95003b, the timing may vary: link good, 60.0 Hz counted, 60.0 due"));
-    assert(said("timing 4 of 7: 320190 kHz of pixels, frames of 2265 lines, units e0039 3f 0, the timing may vary: link good, 60.0 Hz counted, 60.0 due"));
-    assert(said("timing 5 of 7: 320190 kHz of pixels, frames of 1510 lines, units e0039 3f 0: link good, 90.0 Hz counted, 90.0 due"));
-    assert(said("timing 6 of 7: 266789 kHz of pixels, frames of 1510 lines, units 11001a 21 410033, the timing may vary: link good, 75.0 Hz counted, 74.9 due"));
-    assert(said("timing 7 of 7: 320190 kHz of pixels, frames of 1510 lines, units d001e 20 95003b: link good, 90.0 Hz counted, 90.0 due"));
+    assert(said("timing 1 of 10: 213460 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units 210023 3a 0: link good, 60.0 Hz counted, 60.0 due"));
+    assert(said("timing 2 of 10: 213460 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units 210023 3a 0, the timing may vary: link good"));
+    assert(said("timing 3 of 10: 213460 kHz of pixels (the link told 1250 thousandths of it), frames of 1510 lines, units 210023 3a 0: link good, 60.0 Hz counted"));
+    assert(said("timing 4 of 10: 213460 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units 260026 3f 0: link good"));
+    assert(said("timing 5 of 10: 213460 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units 21001e 3a 0: link good"));
+    assert(said("timing 6 of 10: 213460 kHz of pixels (the link told 1000 thousandths of it), frames of 1699 lines, units 210023 3a 0, the timing may vary: link good, 53.0 Hz counted, 53.3 due"));
+    assert(said("timing 7 of 10: 213533 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units 210023 3a 0: link good, 60.0 Hz counted, 60.0 due"));
+    assert(said("timing 8 of 10: 217747 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units 180016 22 92002b, the timing may vary: link good, 61.0 Hz counted, 61.2 due"));
+    assert(said("timing 9 of 10: 217747 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units 170017 25 0, the timing may vary: link good"));
+    assert(said("timing 10 of 10: 320190 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units d001e 20 95003b: link good, 90.0 Hz counted, 90.0 due"));
     assert(said("the panel (heard): self refresh 01 03, set 00, state 00 00 00; replay 00 00; compression 00 00"));
-    assert(said("timing 7 of 7: symbols the panel could not read: lanes 8000 8000 8000 8000") && said("back at the firmware's timing: pixels missing at 0 of") && !said("-2 of 11") && !said("-1 of 11"));
+    assert(said("timing 10 of 10: symbols the panel could not read: lanes 8000 8000 8000 8000") && said("back at the firmware's timing: pixels missing at 0 of") && !said("-1 of 11"));
+    // The model's panel makes a picture of everything but the two lies: a clock it is told wrongly, and units that cannot carry a line.
+    for (unsigned n = 1; n <= 10; ++n) assert(sums(n) == (n != 3 && n != 5));
+    assert(regs[kDp3 + kDpMvid] == 0x72c4 && !varies);
     // A panel that makes no picture of units of two fillings: its checksums say which timings those are.
     begin(); picky = true; assert(!surface_hz_set(94));
-    for (unsigned n = 1; n <= 7; ++n) {
-        char name[40]; snprintf(name, sizeof name, "timing %u of 7: pixels missing", n);
-        const size_t at = lines.find(name), end = lines.find('\n', at);
-        assert(at != std::string::npos && (lines.substr(at, end - at).find("-2 of 11") != std::string::npos) == (n == 2 || n == 3 || n == 6 || n == 7));
-    }
+    for (unsigned n = 1; n <= 10; ++n) assert(sums(n) == (n != 3 && n != 5 && n != 8 && n != 10));
     asFound(); assert(follows());
-    // An interface that takes a new period only when its path is told: seen at the first longer frame by the rate, told, and from then on with every change, the way back included.
-    begin(); lazy = true; assert(!surface_hz_set(94) && said("timing 2 of 7: 67.0 Hz with the new period only written; its path told (done): 60.0 Hz") && gFlush && flushes == 3);
-    assert(said("timing 3 of 7: 320190 kHz of pixels, frames of 2265 lines, units d001e 20 95003b, the timing may vary: link good, 60.0 Hz counted, 60.0 due") && said("timing 5 of 7: 320190 kHz of pixels, frames of 1510 lines, units e0039 3f 0: link good, 90.0 Hz counted"));
+    // An interface that takes a new period only when its path is told: seen at the longer frame by the rate, told, and from then on with every change, the way back included.
+    begin(); lazy = true; assert(!surface_hz_set(94) && said("timing 6 of 10: 60.0 Hz with the new period only written; its path told (done): 53.0 Hz") && gFlush && flushes == 2);
+    assert(said("timing 7 of 10: 213533 kHz of pixels (the link told 1000 thousandths of it), frames of 1510 lines, units 210023 3a 0: link good, 60.0 Hz counted") && sums(6) && sums(7));
     asFound(); assert(follows() && periodNow == found[kI + kIntfVperiod] && lines.find("its path told") == lines.rfind("its path told"));
     // No path with the screen's interface on it: said, and the rest goes on; a clock that is not the one the timings were worked out for: not begun.
-    begin(); lazy = true; regs[kDpu + kCtls[2] + kCtlIntf] = 2; found = regs; assert(!surface_hz_set(94) && said("its path told (NOT found)") && !flushes && said("timing 7 of 7: 320190 kHz"));
-    begin(); regs[kP + kSourceM] += 2; m += 2; regs[kDp3 + kDpMvid] += 20; found = regs; assert(!surface_hz_set(94) && said("timings: not done: the firmware's clock or frame is not the one they were worked out for") && !said("timing 1 of 7") && !said("trained anew"));
+    begin(); lazy = true; regs[kDpu + kCtls[2] + kCtlIntf] = 2; found = regs; assert(!surface_hz_set(94) && said("its path told (NOT found)") && !flushes && said("timing 10 of 10: 320190 kHz"));
+    begin(); regs[kP + kSourceM] += 2; m += 2; regs[kDp3 + kDpMvid] += 20; found = regs;
+    assert(!surface_hz_set(94) && said("timings: not done: the firmware's clock or frame is not the one they were worked out for") && !said("timing 1 of 10") && !said("trained anew"));
     for (auto &r : regs) assert(r.first == kDp3 + kDpStatus2 || r.first == kDp3 + kDpReady || r.second == found[r.first]);
     puts("PASS: the built-in screen at 90 Hz: tried and taken back, kept, refused, and given up when the panel does not follow");
 }

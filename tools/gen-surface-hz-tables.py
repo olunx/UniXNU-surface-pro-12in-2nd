@@ -25,10 +25,21 @@ FILES = {'dp': 'drivers/gpu/drm/msm/dp/dp_reg.h', 'ctrl': 'drivers/gpu/drm/msm/d
 text = {k: (tree / v).read_text() for k, v in FILES.items()}
 PANEL = {60: 213460, 90: 320190}                            # kHz of pixels; 2196 of 2356 pixels a line in both
 FOUND = {'m': 2938, 'of': 18581, 'lines': 1510}             # the pixel clock's divider as the firmware leaves it (boots 46 to 51): M of N, of five times the link's 270 MHz
-# Timings to tell apart what the panel does not take at 90 Hz (kern.surface_hz=94): the divider's M, and the lines of a frame. A frame with
-# more lines than the panel's 1510 has them after the picture, which is how a panel that says it follows a varying timing (this one: 24 to
-# 90 Hz) is driven slower; 'plain' asks for the units of the algorithm's first pass, before its search for two alternating fillings.
-PROBES = [(2938, 1510, False), (3305, 1699, False), (4407, 2265, False), (4407, 2265, True), (4407, 1510, True), (3672, 1510, False), (4407, 1510, False)]
+# Timings to tell apart what the panel does not take (kern.surface_hz=94). The seven of build 1621796 changed several things at once and
+# every one but the firmware's own came out wrong on the machine, so these start from the firmware's own and change one thing each:
+# the divider's M; the lines of a frame (more than 1510: the rest after the picture); what the link is told of the clock, in thousandths
+# of what is true; whether the panel is told that the timing may vary; and the units: 'found' the firmware's, 'linux' the algorithm's,
+# 'first' those of its first pass (before its search for two alternating fillings), or three words written out.
+PROBES = [(2938, 1510, 1000, 0, 'found', 'the firmware\'s own'),
+          (2938, 1510, 1000, 1, 'found', 'only: the panel told that the timing may vary'),
+          (2938, 1510, 1250, 0, 'found', 'only: the link told a clock a quarter faster than it is'),
+          (2938, 1510, 1000, 0, (38 << 16 | 38, 63, 0), 'only: other units that fit (38 of 64)'),
+          (2938, 1510, 1000, 0, (33 << 16 | 30, 58, 0), 'only: units that do not fit (30 of 59 where 35 are needed)'),
+          (2938, 1699, 1000, 1, 'found', 'only: a longer frame'),
+          (2939, 1510, 1000, 0, 'found', 'only: the clock, by a third of a thousandth'),
+          (2997, 1510, 1000, 1, 'linux', 'the clock 2 % faster'),
+          (2997, 1510, 1000, 1, 'first', 'the same, first pass'),
+          (4407, 1510, 1000, 0, 'linux', '90 Hz as before')]
 LINK = {'lclk': 270, 'hactive': 2196, 'hporch': 160, 'nlanes': 4, 'bpp': 24}
 
 
@@ -128,10 +139,11 @@ pixels = lambda m: round(LINK['lclk'] * 5000 * m / FOUND['of'])     # kHz
 if pixels(FOUND['m']) != PANEL[60] or pixels(FOUND['m'] * 3 // 2) != PANEL[90]:
     sys.exit('the divider found does not make the panel\'s clocks')
 units = {hz: u for hz, u in zip(PANEL, fitting(transfer_units(PANEL.values())).values())}
-searched = fitting(transfer_units(sorted({pixels(m) for m, _, plain in PROBES if not plain})))
-first = fitting(transfer_units(sorted({pixels(m) for m, _, plain in PROBES if plain}), plain=True))
-if searched[PANEL[60]] != units[60] or searched[PANEL[90]] != units[90] or any(u[2] for u in first.values()) or first[PANEL[90]] == units[90]:
+searched = fitting(transfer_units(sorted({pixels(m) for m, *_, kind, _ in PROBES if kind == 'linux'} | set(PANEL.values()))))
+first = fitting(transfer_units(sorted({pixels(m) for m, *_, kind, _ in PROBES if kind == 'first'}), plain=True))
+if searched[PANEL[60]] != units[60] or searched[PANEL[90]] != units[90] or any(u[2] for u in first.values()):
     sys.exit('the probes\' units are not what they are meant to be')
+fitting({pixels(m): units[60] for m, *_, kind, _ in PROBES if kind == 'found'})     # the firmware's still fit a clock moved that little
 taycan = one(r'\[CLK_ALPHA_PLL_TYPE_TAYCAN_ELU\] = \{(.*?)\n\t\}', 'pll')
 offset = lambda name: int(re.search(r'\[' + name + r'\] = (0x[0-9a-f]+)', taycan).group(1), 16)
 
@@ -179,12 +191,11 @@ sums = '\n'.join(f'//   {FILES[k]} sha256 {hashlib.sha256(text[k].encode()).hexd
 body = '\n'.join(f'constexpr uint32_t {n} = {v:#x};'.ljust(56) + f'// {w}' for n, v, w in rows)
 lines = '\n'.join(f'constexpr Units kUnits{hz} = {{{b:#x}, {s:#x}, {t:#x}}};'.ljust(56) + f'// {PANEL[hz]} kHz' for hz, (b, s, t) in units.items())
 probes = []
-for m, down, plain in PROBES:
+for m, down, told, vary, kind, what in PROBES:
     khz = pixels(m)
-    b, s, t = (first if plain else searched)[khz]
+    b, s, t = units[60] if kind == 'found' else searched[khz] if kind == 'linux' else first[khz] if kind == 'first' else kind
     hz = khz * 1000 / (2356 * down)
-    probes.append(f'    {{{m}, {down}, {khz}, {{{b:#x}, {s:#x}, {t:#x}}}}},'.ljust(56) + f'// {hz:.2f} Hz, {khz * LINK["bpp"] / 8 / (LINK["lclk"] * 10 * LINK["nlanes"]):.1f} % of the link'
-                  + (', first pass' if plain else ', alternating' if t else ''))
+    probes.append(f'    {{{m}, {down}, {khz}, {told}, {vary}, {{{b:#x}, {s:#x}, {t:#x}}}}},'.ljust(64) + f'// {what}: {hz:.2f} Hz, {khz * LINK["bpp"] / 8 / (LINK["lclk"] * 10 * LINK["nlanes"]):.1f} % of the link')
 probes = '\n'.join(probes)
 out.write_text(f'''// SPDX-License-Identifier: GPL-2.0-only
 // Generated by tools/gen-surface-hz-tables.py. Do not edit.
@@ -199,9 +210,10 @@ namespace surfaceHz {{
 // worked out by Linux's own algorithm for the panel's two timings.
 struct Units {{ uint32_t boundary, unit, boundary2; }};
 {lines}
-// Timings to tell apart what the panel does not take at 90 Hz: the divider's M, the lines of a frame (more than 1510: the rest after the
-// picture), the pixel clock in kHz, and the units: Linux's, or those of its algorithm's first pass, which fills every unit alike.
-struct Probe {{ uint32_t m, lines, khz; Units units; }};
+// Timings to tell apart what the panel does not take, each one thing away from the firmware's own: the divider's M, the lines of a frame
+// (more than 1510: the rest after the picture), the pixel clock in kHz, what the link is told of that clock in thousandths of the truth,
+// whether the panel is told that the timing may vary, and the units.
+struct Probe {{ uint32_t m, lines, khz, told, vary; Units units; }};
 constexpr Probe kProbes[] = {{
 {probes}
 }};

@@ -22,6 +22,9 @@ static std::map<std::string, QshSuid> has;                  // the sensors that 
 static std::map<std::string, bool> on;
 static std::map<std::string, unsigned> enabled;             // how often each was switched on
 static unsigned requests, full;
+static unsigned needWho = 9, needDelivery = 9;              // a sensor core that says something only to who asks this way (9: to anybody)
+static std::map<std::string, bool> heard;                   // switched on the way it needs
+static std::vector<unsigned> waysSeen;
 static Bytes indication(QshSuid from, uint32_t id, const Bytes &e)
 {
     uint8_t b[900]; qshpb_writer w; size_t m; qshpb_writer_init(&w, b, sizeof b);
@@ -34,7 +37,7 @@ static Bytes indication(QshSuid from, uint32_t id, const Bytes &e)
 }
 static void value(const std::string &n, std::vector<float> v)
 {
-    if (!on[n]) return;
+    if (!on[n] || !heard[n]) return;
     uint8_t b[64], p[32]; qshpb_writer w; qshpb_writer_init(&w, b, sizeof b); memcpy(p, v.data(), 4 * v.size()); qshpb_put_bytes(&w, 1, p, 4 * v.size()); qshpb_put_uint64(&w, 2, 3);
     replies.push_back(indication(has[n], 1025, Bytes(b, b + w.pos)));
 }
@@ -42,14 +45,18 @@ static int take(uint32_t node, uint32_t port, const uint8_t *q, uint32_t n)
 {
     assert(node == 5 && port == 77); if (full) { --full; return -1; } ++requests;
     replies.push_back({2, q[1], q[2], 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0});
-    qshpb_reader r, t; uint32_t f, w, id = 0; QshSuid to = {}; std::string name; bool rate = false;
+    qshpb_reader r, t; uint32_t f, w, id = 0; QshSuid to = {}; std::string name; bool rate = false; uint64_t who = 7, delivery = 7;
     qshpb_reader_init(&r, q + 12, n - 12);
     while (qshpb_next_field(&r, &f, &w) == QSHPB_OK) {
         if (f == 1) { qshpb_get_submsg(&r, w, &t); assert(!qsh_pb_parse_suid_msg(&t, &to)); }
         else if (f == 2) assert(!qshpb_get_fixed32(&r, w, &id));
         else if (f == 4) { qshpb_get_submsg(&r, w, &t); while (qshpb_next_field(&t, &f, &w) == QSHPB_OK) { const uint8_t *p; size_t k; assert(f == 2 && !qshpb_get_bytes(&t, w, &p, &k)); if (id == 512) name.assign((const char *)p + 2, p[1]); if (id == 513) rate = k == 5 && qsh_rd32(p + 1) == 0x40a00000; } }
+        else if (f == 3) { qshpb_get_submsg(&r, w, &t); while (qshpb_next_field(&t, &f, &w) == QSHPB_OK) assert(!qshpb_get_uint64(&t, w, f == 1 ? &who : &delivery)); }
         else assert(!qshpb_skip(&r, w));
     }
+    assert(who <= 1 && delivery <= 1);                      // every request says who asks and how
+    const bool right = (needWho == 9 || who == needWho) && (needDelivery == 9 || delivery == needDelivery);
+    if (waysSeen.empty() || waysSeen.back() != who * 2 + delivery) waysSeen.push_back(unsigned(who * 2 + delivery));
     if (id == 512) {
         uint8_t b[128]; qshpb_writer o; size_t m; qshpb_writer_init(&o, b, sizeof b); qshpb_put_bytes(&o, 1, (const uint8_t *)name.data(), name.size());
         if (has.count(name)) { qshpb_submsg_begin(&o, 2, &m); qshpb_put_fixed64(&o, 1, has[name].low); qshpb_put_fixed64(&o, 2, has[name].high); qshpb_submsg_end(&o, m); }
@@ -58,7 +65,7 @@ static int take(uint32_t node, uint32_t port, const uint8_t *q, uint32_t n)
     }
     for (auto &h : has) if (qsh_suid_eq(h.second, to)) {
         assert(id == 10 || (h.first == "accel" ? id == 513 && rate : id == 514));
-        on[h.first] = id != 10; if (id != 10) ++enabled[h.first];
+        on[h.first] = id != 10; if (id != 10) ++enabled[h.first]; heard[h.first] = right;
         if (id != 10) replies.push_back(indication(to, 768, {0x0a, 1, 'x'}));       // its settings, not a value
         return 0;
     }
@@ -68,7 +75,7 @@ static Streams::Wishes wish;
 template <typename F> static void run(uint64_t ms, F each) { for (const uint64_t end = now + ms; now < end; now += 20) { std::vector<Bytes> r; r.swap(replies); for (auto &x : r) { Bytes e(x); s.packet(now, e.data(), uint32_t(e.size())); } s.turn(now, wish, take); if (now % 200 == 0) each(); } }
 static void run(uint64_t ms) { run(ms, [] {}); }
 static bool said(const char *t) { return lines.find(t) != std::string::npos; }
-static void fresh() { lines.clear(); replies.clear(); has.clear(); on.clear(); enabled.clear(); requests = full = 0; s = {}; wish = {}; now += 20; }
+static void fresh() { lines.clear(); replies.clear(); has.clear(); on.clear(); enabled.clear(); heard.clear(); waysSeen.clear(); requests = full = 0; needWho = needDelivery = 9; s = {}; wish = {}; now += 20; }
 
 int main()
 {
@@ -107,6 +114,25 @@ int main()
     fresh(); s.begin(now); has = {{"ambient_light", {1, 2}}, {"color", {5, 6}}}; s.service(400, 5, 77, true, now); wish = {true, false}; run(3000);
     run(1000, [] { value("ambient_light", {0.f}); value("color", {55.f, 1, 2}); }); assert(s.believed == Colour && s.millilux == 55000);
     run(1000, [] { value("ambient_light", {0.f}); value("color", {0.f, 1, 2}); }); assert(s.believed == Colour && !s.millilux);
+
+    // A sensor core that holds back what must not wake a processor it takes to be asleep (the machine, build 1621796: found, switched on, silent). The first
+    // way is the one it wants: values at once, and the way stays.
+    fresh(); s.begin(now); has = {{"ambient_light", {1, 2}}, {"accel", {3, 4}}}; needWho = 1; needDelivery = 0; s.service(400, 5, 77, true, now); wish = {true, true};
+    run(3000); run(2000, [] { value("ambient_light", {33.f}); value("accel", {0.1f, 9.6f, 1.f}); });
+    assert(s.settled && s.way == 0 && s.millilux == 33000 && s.standing.side == Upright && said("values come when asked as: application processor, always") && !said("is on and silent"));
+    assert(said("ambient_light: packet 1: 1 messages, the first of kinds 768 0 0") && said("accel: packet 2: 1 messages, the first of kinds 1025 0 0") && waysSeen == std::vector<unsigned>{2});
+    // One that wants another way: silent for three seconds a way, then the next, until values come; no more changes after that.
+    fresh(); s.begin(now); has = {{"ambient_light", {1, 2}}, {"accel", {3, 4}}}; needWho = 1; needDelivery = 1; s.service(400, 5, 77, true, now); wish = {true, true};
+    run(20000, [] { value("ambient_light", {33.f}); value("accel", {0.1f, 9.6f, 1.f}); });
+    assert(s.settled && s.way == 2 && s.millilux == 33000 && said("is on and silent; asking as: processor 0, without waking") && said("values come when asked as: application processor, without waking"));
+    { const unsigned was = s.way; run(20000); assert(s.way == was); }
+    // Two sensors silent together go through the ways side by side: each is asked every way, none is skipped.
+    fresh(); s.begin(now); has = {{"ambient_light", {1, 2}}, {"accel", {3, 4}}}; needWho = 0; needDelivery = 0; s.service(400, 5, 77, true, now); wish = {true, true};
+    run(30000, [] { value("ambient_light", {33.f}); value("accel", {0.1f, 9.6f, 1.f}); });
+    assert(s.settled && s.way == 3 && s.millilux == 33000 && s.standing.side == Upright && (waysSeen == std::vector<unsigned>{2, 1, 3, 0}));
+    // What comes from a sensor nobody asked is counted and named, four times.
+    for (unsigned i = 0; i < 6; ++i) { const Bytes g = indication({90, 91}, 1025, {0x0a, 4, 0, 0, 0x80, 0x3f}); s.packet(now, g.data(), uint32_t(g.size())); }
+    assert(s.strays == 6 && said("a packet from a sensor not asked: 1 messages, the first of kinds 1025 0 0"));
 
     // Packets that are not whole, or anything at all.
     { const Bytes g = indication({5, 6}, 1025, {0x0a, 4, 0, 0, 0x80, 0x3f}); for (size_t k = 0; k < g.size(); ++k) { Bytes c(g.begin(), g.begin() + k); s.packet(now, c.data(), uint32_t(k)); Bytes d(g); d[k] ^= 0x41; s.packet(now, d.data(), uint32_t(d.size())); } }

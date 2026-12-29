@@ -102,8 +102,21 @@ struct Shape { uint32_t width, height; int thirds; };
 // with 16:9 alone Photo Booth, whose view is 3:2, drew the picture at the top of its view with a white band under it and said in the log
 // that a transform of its own "contains NAN values" (build 4ee52ed, the owner's photo). The OnePlus Pad 2 Pro port, where Photo Booth is
 // reported right, offers 1280x720 with 1280x960 and 640x480 (userland/camera-extension/ErhaiCameraExtension.m, 4c19514f).
+// Build 1621796 on the machine: with the two of 4:3 offered Photo Booth still took 1920x1080 (the largest) and the band stayed. So that
+// it can be tried without the largest: kern.surface_camera_wide=0 leaves 1920x1080 out, and then the largest shape is 1440x1080. The
+// shapes are fixed when this program starts, so it ends itself, when no camera runs, once that setting differs from the one it started
+// with; macOS starts it again for the next program that wants a camera.
 constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}, {960, 720, 1}, {1440, 1080, 0}};
 constexpr size_t kShapeCount = sizeof(kShapes) / sizeof(kShapes[0]);
+std::atomic<int> gRunning{0};                               // streams that run
+int wideNow()
+{
+    int read = 1;
+    size_t size = sizeof(read);
+    return sysctlbyname("kern.surface_camera_wide", &read, &size, nullptr, 0) != 0 || read != 0;
+}
+const int gWide = wideNow();                                // as this program found it
+bool offered(size_t n) { return gWide || kShapes[n].width != 1920; }
 constexpr int kBuffers = 24;                                // pictures' memory made at the start (as the OnePlus Pad 2 Pro port has it: 33 MB)
 constexpr int kMostBuffers = 48;                            // at most so many pictures under way to programs: 66 MB of 1280x720
 constexpr uint16_t kNoLight = 64;                           // of 1023: this machine's dark pictures (the kernel's colour line shows it)
@@ -273,7 +286,9 @@ surface_colour_pattern pattern()
     NSArray<CMIOExtensionStreamFormat *> *_formats;         // as many as there are shapes, or none
     CMVideoFormatDescriptionRef _descriptions[kShapeCount];
     CVPixelBufferPoolRef _pools[kShapeCount];
-    std::atomic<uint32_t> _chosen;                          // the shape programs asked for
+    uint32_t _shapeOf[kShapeCount];                         // which shape each offered format is
+    uint32_t _offered;                                      // how many formats are offered
+    std::atomic<uint32_t> _chosen;                          // the format programs asked for, of those offered
     std::thread _worker;
     std::atomic<bool> _running, _over;                      // started; and its thread has ended by itself
     std::mutex _control;
@@ -294,8 +309,15 @@ surface_colour_pattern pattern()
         (id)kCMFormatDescriptionExtension_TransferFunction : (id)kCMFormatDescriptionTransferFunction_ITU_R_709_2,
         (id)kCMFormatDescriptionExtension_YCbCrMatrix : (id)kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
     };
+    _offered = 0;
+    uint32_t wanted = 0;
     for (size_t n = 0; n < kShapeCount; ++n) {
         const Shape &shape = kShapes[n];
+        _descriptions[n] = nullptr;
+        _pools[n] = nullptr;
+        _shapeOf[n] = 0;
+        if (!offered(n)) continue;
+        ++wanted;
         CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, static_cast<int32_t>(shape.width), static_cast<int32_t>(shape.height),
                                        (__bridge CFDictionaryRef)colours, &_descriptions[n]);
         NSDictionary *buffers = @{
@@ -308,12 +330,14 @@ surface_colour_pattern pattern()
         NSDictionary *pool = @{ (id)kCVPixelBufferPoolMinimumBufferCountKey : @(kBuffers) };
         CVPixelBufferPoolCreate(kCFAllocatorDefault, (__bridge CFDictionaryRef)pool, (__bridge CFDictionaryRef)buffers, &_pools[n]);
         if (!_descriptions[n]) continue;
+        _shapeOf[_offered++] = static_cast<uint32_t>(n);
         [formats addObject:[[CMIOExtensionStreamFormat alloc] initWithFormatDescription:_descriptions[n]
                                                                        maxFrameDuration:CMTimeMake(1, 30)
                                                                        minFrameDuration:CMTimeMake(1, 30)
                                                                     validFrameDurations:nil]];
     }
-    _formats = formats.count == kShapeCount ? [formats copy] : @[];
+    _formats = wanted && formats.count == wanted ? [formats copy] : @[];
+    if (!_formats.count) _offered = 0;
     _stream = [[CMIOExtensionStream alloc] initWithLocalizedName:name
                                                         streamID:streamID
                                                        direction:CMIOExtensionStreamDirectionSource
@@ -352,7 +376,7 @@ surface_colour_pattern pattern()
 
 - (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)streamProperties error:(NSError **)outError {
     NSNumber *index = streamProperties.activeFormatIndex;
-    if (index && index.unsignedIntegerValue < kShapeCount && index.unsignedIntegerValue != _chosen.load()) {
+    if (index && index.unsignedIntegerValue < _offered && index.unsignedIntegerValue != _chosen.load()) {
         _chosen = index.unsignedIntValue;                   // from the next picture on, in a running stream too
         [_stream notifyPropertiesChanged:@{ CMIOExtensionPropertyStreamActiveFormatIndex : [CMIOExtensionPropertyState propertyStateWithValue:@(_chosen.load())] }];
     }
@@ -365,7 +389,7 @@ surface_colour_pattern pattern()
 
 // One picture as macOS gets it: made, labelled with the time the sensor finished it, and handed on. NO: it was not.
 - (BOOL)hand:(const surface_colour_raw *)rawShape weights:(const surface_colour *)weights at:(uint64_t)at flags:(CMIOExtensionStreamDiscontinuityFlags)flags madeAt:(uint64_t *)madeAt {
-    const uint32_t chosen = _chosen.load();
+    const uint32_t chosen = _shapeOf[_chosen.load() < kShapeCount ? _chosen.load() : 0];        // the shape, from here on
     const Shape shape = kShapes[chosen];
     const uint32_t across = shape.thirds ? shape.width / 2 * 3 : shape.width, down = shape.thirds ? shape.height / 2 * 3 : shape.height;     // of the sensor's picture
     const uint32_t left = ((rawShape->width - across) / 2) & ~1u, top = ((rawShape->height - down) / 2) & ~1u;
@@ -466,6 +490,7 @@ surface_colour_pattern pattern()
 // With _control held. Ends the thread, has the kernel switch the sensor off, and gives the receiver back.
 - (void)haltLocked {
     if (!_running.exchange(false)) return;
+    --gRunning;
     if (_worker.joinable()) _worker.join();
     gKernel.tell(_said);                                    // before the stop: the kernel logs it with the stream's end
     gKernel.show(_seen);
@@ -495,9 +520,10 @@ surface_colour_pattern pattern()
         if (outError) *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:kCMIOHardwareNotRunningError userInfo:nil];
         return NO;
     }
-    os_log(gLog, "camera %u: stream of %ux%u raw, shown as %ux%u", _which, shape.width, shape.height, kShapes[_chosen.load()].width, kShapes[_chosen.load()].height);
+    os_log(gLog, "camera %u: stream of %ux%u raw, shown as %ux%u", _which, shape.width, shape.height, kShapes[_shapeOf[_chosen.load() < kShapeCount ? _chosen.load() : 0]].width, kShapes[_shapeOf[_chosen.load() < kShapeCount ? _chosen.load() : 0]].height);
     _over = false;
     _running = true;
+    ++gRunning;
     memset(_said, 0, sizeof(_said));
     memset(_seen, 0, sizeof(_seen));
     SurfaceCameraStream *me = self;
@@ -615,6 +641,14 @@ int main(void) {
         gLog = os_log_create("org.surface.camera", "extension");
         SurfaceCameraProvider *source = [[SurfaceCameraProvider alloc] initWithClientQueue:dispatch_queue_create("org.surface.camera.clients", DISPATCH_QUEUE_SERIAL)];
         [CMIOExtensionProvider startServiceWithProvider:source.provider];
+        os_log(gLog, "shapes: 1920x1080 %{public}@", gWide ? @"offered" : @"left out (kern.surface_camera_wide=0)");
+        // Every two seconds: the setting the shapes were made by has changed and no camera runs: end, to be started with the new one.
+        dispatch_source_t watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        dispatch_source_set_timer(watch, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), 2 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
+        dispatch_source_set_event_handler(watch, ^{
+            if (wideNow() != gWide && gRunning.load() == 0) exit(0);
+        });
+        dispatch_resume(watch);
         CFRunLoopRun();
     }
     return 0;

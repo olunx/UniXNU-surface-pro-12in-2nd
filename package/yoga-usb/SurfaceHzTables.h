@@ -57,16 +57,20 @@ constexpr uint32_t kFoundOf = 0x4895;                   // and what it divides b
 struct Units { uint32_t boundary, unit, boundary2; };
 constexpr Units kUnits60 = {0x210023, 0x3a, 0x0};       // 213460 kHz
 constexpr Units kUnits90 = {0xd001e, 0x20, 0x95003b};   // 320190 kHz
-// Timings to tell apart what the panel does not take at 90 Hz: the divider's M, the lines of a frame (more than 1510: the rest after the
-// picture), the pixel clock in kHz, and the units: Linux's, or those of its algorithm's first pass, which fills every unit alike.
-struct Probe { uint32_t m, lines, khz; Units units; };
+// Timings to tell apart what the panel does not take, each one thing away from the firmware's own: the divider's M, the lines of a frame
+// (more than 1510: the rest after the picture), the pixel clock in kHz, what the link is told of that clock in thousandths of the truth,
+// whether the panel is told that the timing may vary, and the units.
+struct Probe { uint32_t m, lines, khz, told, vary; Units units; };
 constexpr Probe kProbes[] = {
-    {2938, 1510, 213460, {0x210023, 0x3a, 0x0}},        // 60.00 Hz, 59.3 % of the link
-    {3305, 1699, 240124, {0x1b001e, 0x2b, 0x95003b}},   // 59.99 Hz, 66.7 % of the link, alternating
-    {4407, 2265, 320190, {0xd001e, 0x20, 0x95003b}},    // 60.00 Hz, 88.9 % of the link, alternating
-    {4407, 2265, 320190, {0xe0039, 0x3f, 0x0}},         // 60.00 Hz, 88.9 % of the link, first pass
-    {4407, 1510, 320190, {0xe0039, 0x3f, 0x0}},         // 90.00 Hz, 88.9 % of the link, first pass
-    {3672, 1510, 266789, {0x11001a, 0x21, 0x410033}},   // 74.99 Hz, 74.1 % of the link, alternating
-    {4407, 1510, 320190, {0xd001e, 0x20, 0x95003b}},    // 90.00 Hz, 88.9 % of the link, alternating
+    {2938, 1510, 213460, 1000, 0, {0x210023, 0x3a, 0x0}},       // the firmware's own: 60.00 Hz, 59.3 % of the link
+    {2938, 1510, 213460, 1000, 1, {0x210023, 0x3a, 0x0}},       // only: the panel told that the timing may vary: 60.00 Hz, 59.3 % of the link
+    {2938, 1510, 213460, 1250, 0, {0x210023, 0x3a, 0x0}},       // only: the link told a clock a quarter faster than it is: 60.00 Hz, 59.3 % of the link
+    {2938, 1510, 213460, 1000, 0, {0x260026, 0x3f, 0x0}},       // only: other units that fit (38 of 64): 60.00 Hz, 59.3 % of the link
+    {2938, 1510, 213460, 1000, 0, {0x21001e, 0x3a, 0x0}},       // only: units that do not fit (30 of 59 where 35 are needed): 60.00 Hz, 59.3 % of the link
+    {2938, 1699, 213460, 1000, 1, {0x210023, 0x3a, 0x0}},       // only: a longer frame: 53.33 Hz, 59.3 % of the link
+    {2939, 1510, 213533, 1000, 0, {0x210023, 0x3a, 0x0}},       // only: the clock, by a third of a thousandth: 60.02 Hz, 59.3 % of the link
+    {2997, 1510, 217747, 1000, 1, {0x180016, 0x22, 0x92002b}},  // the clock 2 % faster: 61.21 Hz, 60.5 % of the link
+    {2997, 1510, 217747, 1000, 1, {0x170017, 0x25, 0x0}},       // the same, first pass: 61.21 Hz, 60.5 % of the link
+    {4407, 1510, 320190, 1000, 0, {0xd001e, 0x20, 0x95003b}},   // 90 Hz as before: 90.00 Hz, 88.9 % of the link
 };
 }  // namespace surfaceHz

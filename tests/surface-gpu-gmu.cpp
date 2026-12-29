@@ -116,6 +116,7 @@ static void buildCmdDb(const std::vector<Res> &arc, const std::vector<Res> &bcms
     }
 }
 
+static bool rscAsleep, wokenBeforeRelease;                         // the GMU's power controller after rest(), until it is woken; it was awake when the core was let go
 // The GMU side of the two queues.
 static void gmuService() {
     auto *t = reinterpret_cast<uint32_t *>(misc + 0x8000);
@@ -133,6 +134,7 @@ static void gmuService() {
         } else {
             uint32_t err = (scenario == 1 && (hdr & 0xff) == 15) || (scenario == 7 && (hdr & 0xff) == 7) ? 5u : 0u;
             if ((hdr & 0xff) == 7 && words != 37) err = 3;
+            if ((hdr & 0xff) == 30 && rscAsleep) err = 5;       // no vote through a power controller that sleeps (the machine, build 1621796)
             if ((hdr & 0xff) == 3 && words != 160) err = 3;
             q1[w] = (1u << 16) | (3u << 8) | (hdr & 0xff); q1[w + 1] = hdr; q1[w + 2] = err; q1[w + 3] = 0;
         }
@@ -191,7 +193,13 @@ int main(int argc, char **argv) {
             if (dw < 0x1b400) trace.push_back({gpu[SurfaceGpuGmu::kApertureHost], dw, v});
             if (dw == SurfaceGpuGmu::kSecvidTrustCntl && scenario == 6) return false;
             if (dw == SurfaceGpuGmu::kCpRbWptr) { gpu[dw] = v; cpService(v); return true; }
-            if (dw == SurfaceGpuGmu::kCm3SysReset) released = v == 0;
+            if (dw == SurfaceGpuGmu::kCm3SysReset) { released = v == 0; if (released) wokenBeforeRelease = !rscAsleep; }
+            if (dw == SurfaceGpuGmu::kRscControlReq) {         // bit 0 asks it to sleep, bit 1 to wake; the acknowledgement follows the request
+                assert(v <= 2);
+                if (v == 1) rscAsleep = true;
+                if (v == 2) { assert(!released); rscAsleep = false; }
+                gpu[SurfaceGpuGmu::kRscControlAck] = v;
+            }
             if (dw == SurfaceGpuGmu::kG2hIrqClr) { gpu[SurfaceGpuGmu::kG2hIrqInfo] &= ~v; return true; }
             if (dw == SurfaceGpuGmu::kH2gIrqSet) {
                 if (v & 1) gmuService();
@@ -217,15 +225,17 @@ int main(int argc, char **argv) {
         const auto clocks = cc; const auto kept = smmu;
         const size_t sent = received.size();
         const G::Rest r = G::rest(misc + 0x8000, [](uint32_t dw) { return dw == G::kRscStatus0Drv0 ? (gpu[G::kRscControlReq] == 1 ? 1u << 16 : 0u) : dw == G::kGbifHaltAck ? gpu[G::kGbifHalt] : gpu[dw]; },
-            [](uint32_t dw, uint32_t v) { if (dw == G::kG2hIrqClr) gpu[G::kG2hIrqInfo] &= ~v; else if (dw == G::kH2gIrqSet) { if (v & 1) gmuService(); if (v >> 31) gpu[G::kPwrClkStatus] = 3; } else gpu[dw] = v; if (dw == G::kCm3SysReset) released = v == 0; },
+            [](uint32_t dw, uint32_t v) { if (dw == G::kG2hIrqClr) gpu[G::kG2hIrqInfo] &= ~v; else if (dw == G::kH2gIrqSet) { if (v & 1) gmuService(); if (v >> 31) gpu[G::kPwrClkStatus] = 3; } else gpu[dw] = v; if (dw == G::kCm3SysReset) released = v == 0; if (dw == G::kRscControlReq && v == 1) rscAsleep = true; },
             [](const void *, size_t) {}, [](unsigned) {}, rep);
         assert(!r.slumber && r.quiet && r.slept && r.power == 3 && r.gbifAck[0] == 1 && r.gbifAck[1] == 2 && gpu[G::kCm3SysReset] == 1 && gpu[G::kGbifHalt] == 0 && gpu[G::kRscControlReq] == 0);
-        assert(received.size() == sent + 1 && (received.back()[0] & 0xff) == 33 && cc == clocks && smmu == kept);
+        assert(received.size() == sent + 1 && (received.back()[0] & 0xff) == 33 && cc == clocks && smmu == kept && rscAsleep);
         gpu.erase(G::kRscControlReq); gpu[G::kH2gIrqSet] = 0; received.clear(); initPolls = 0;
         // Something else in the unit: not started. Then as it should be.
         smmu[0x800 + 12] = 0x80000003u; start(5); assert(!strcmp(rep.phase, "smmu-guard")); smmu[0x800 + 12] = 0;
         start(5);
         assert(smmu[0x800] == 0x80000000u && smmu[0x804] == 0x80000001u && smmu[0x20000] == 0x1167);
+        // The power controller was woken before the firmware started, with the request taken back, and the vote went through.
+        assert(!rscAsleep && rep.rscWoken && rep.rscWakeAck == 2 && !rep.rscWakeBusy && gpu[G::kRscControlReq] == 0 && wokenBeforeRelease);
     }
     printf("mode=%u scenario=%u phase=%s step=%u faults=%u stages=%zu\n", mode, scenario, rep.phase, rep.lastStep, rep.faultCount, stages.size());
     if (mode >= 2) {
@@ -239,7 +249,7 @@ int main(int argc, char **argv) {
         if (scenario == 0) {
             // Held: nothing is taken down, GPU_SET stays requested.
             assert(!strcmp(rep.phase, "gx-held") && rep.gxOn && rep.faultCount == 0);
-            assert(gpu[G::kCm3SysReset] == 0 && gpu[G::kPwrClkStatus] == 0 && !gpu.count(G::kRscControlReq));
+            assert(gpu[G::kCm3SysReset] == 0 && gpu[G::kPwrClkStatus] == 0 && (asked == 5 ? gpu[G::kRscControlReq] == 0 : !gpu.count(G::kRscControlReq)));   // a first start never touches the power controller's request
             assert(smmu[0x800 + 20] == 0x80000005u && smmu[0xc00 + 20] == 1 && (smmu[0x21000] & 1));
             assert(cc[0x7000] & 1);
             // The helpers the driver glue calls afterwards.

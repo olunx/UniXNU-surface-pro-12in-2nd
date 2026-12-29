@@ -89,6 +89,8 @@ struct SurfaceGmuReport {
     int32_t slumberErr = 0;
     uint32_t busyStatus = 0, busyPolls = 0, rscStatus = 0, rscPolls = 0, pwrAfter = 0, gxGdscrAfter = 0;
     bool gxOn = false, slumbered = false, rscSlept = false;
+    uint32_t rscWakeBefore = 0, rscWakeAck = 0, rscWakeBusy = 0;   // mode 5: the GMU's power controller woken before the start
+    bool rscWoken = false;
 
     // mode 3
     const char *gpuPhase = "not-run";
@@ -145,10 +147,11 @@ struct SurfaceGpuGmu {
     static constexpr uint32_t kHfiQtblAddr = 0x1f985u, kHfiCtrlInit = 0x1f986u;
     static constexpr uint32_t kG2hIrqClr = 0x1f991u, kG2hIrqInfo = 0x1f992u, kG2hIrqMask = 0x1f993u;
     static constexpr uint32_t kH2gIrqSet = 0x1f994u, kPowerCounterEnable = 0x1fc10u;
-    static constexpr uint32_t kRscControlReq = 0x23b07u, kCxBusyStatus = 0x23b0cu, kAoAhbFenceCtrl = 0x23b10u;
+    static constexpr uint32_t kRscControlReq = 0x23b07u, kRscControlAck = 0x23b08u, kCxBusyStatus = 0x23b0cu, kAoAhbFenceCtrl = 0x23b10u;
     static constexpr uint32_t kRbbmStatus = 0x00012u;             // A8XX
     static constexpr uint32_t kGxGdscr = (0x64000u + 0x4024u) / 4u;  // gxclkctl
     static constexpr uint32_t kRscStatus0Drv0 = 0x50000u / 4u + 0x4u;  // RSCC is at GPU base + 0x50000 on a8xx
+    static constexpr uint32_t kRscSeqBusyDrv0 = 0x50000u / 4u + 0x101u;  // RSCC_SEQ_BUSY_DRV0
     static constexpr uint32_t kCxMiscPwrClk = 0x20cu;
 
     // Mode 3: the GPU's own address space (SMMU context 0, stream ids 0 and 1 as glymur.dtsi) and the dword
@@ -749,6 +752,27 @@ struct SurfaceGpuGmu {
         stage("gmu load");
         const uint32_t faultsBeforeGmu = rep.faultCount;
         writeGpu(kCm3SysReset, 1u);
+        if (mode == 5u) {
+            // rest() has put the GMU's own way to the power controller (its RSC) to sleep, and through a sleeping one the firmware cannot
+            // vote: on the machine (build 1621796, the first sleep with kern.surface_sleep_save=2) every start after it ended in
+            // "hfi-vote-fail", the core stayed off and the screen grey. Linux wakes it before every start of the GMU (a6xx_rpmh_start);
+            // the same handshake for this family is in KGSL (gen8_rscc_wakeup_sequence) and in yzddmr6/onepluspad-2pro-macos (A830Gmu.cpp
+            // wakeRscc, commit 4c19514f, BSD-2-Clause-Patent; A8XX_GMUAO_RSCC_CONTROL_ACK and A8XX_RSCC_SEQ_BUSY_DRV0 from its A830Regs.h):
+            // request bit 1, its acknowledgement, the sequencer idle, the request taken back. 100 ms for each at the most.
+            rep.rscWakeBefore = readGpu(kRscStatus0Drv0);
+            writeGpu(kRscControlReq, 2u);
+            for (unsigned t = 0; t < 1000u && !(rep.rscWakeAck & 2u) && rep.faultCount == faultsBeforeGmu; ++t) {
+                rep.rscWakeAck = readGpu(kRscControlAck);
+                if (!(rep.rscWakeAck & 2u)) delayUs(100u);
+            }
+            rep.rscWakeBusy = ~0u;
+            for (unsigned t = 0; t < 1000u && rep.rscWakeBusy && rep.faultCount == faultsBeforeGmu; ++t) {
+                rep.rscWakeBusy = readGpu(kRscSeqBusyDrv0);
+                if (rep.rscWakeBusy) delayUs(100u);
+            }
+            writeGpu(kRscControlReq, 0u);
+            rep.rscWoken = (rep.rscWakeAck & 2u) && !rep.rscWakeBusy;
+        }
         writeGpu(kAoIntClr, 0xffffffffu);
         writeGpu(kAoIntMask, 0xffffffffu);
         writeGpu(kG2hIrqClr, 0xffffffffu);
