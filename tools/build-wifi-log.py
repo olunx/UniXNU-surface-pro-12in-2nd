@@ -292,8 +292,8 @@ FILMS = ("round=0; said=0; while [ $round -lt 60 ] && [ $said -lt 6 ]; do round=
          "if /usr/bin/pgrep -x 'QuickTime Player' > /dev/null 2>&1 || /usr/bin/pgrep -x 'Photo Booth' > /dev/null 2>&1; then said=$((said + 1)); "
          "/usr/bin/log show --last 46s --info --style compact --predicate "
          "'(process == \"QuickTime Player\" OR process == \"Photo Booth\" OR process == \"VTEncoderXPCService\" OR process == \"SurfaceCamera\") AND "
-         "(messageType == 16 OR messageType == 17 OR eventMessage CONTAINS \"compiler-extra-args\" OR eventMessage CONTAINS \"function reflection\") AND NOT subsystem == \"com.apple.iconservices\"' 2>/dev/null | "
-         "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | /usr/bin/head -n 14 | " + MASK +
+         "(messageType == 16 OR messageType == 17 OR eventMessage CONTAINS \"compiler-extra-args\" OR eventMessage CONTAINS \"function reflection\" OR eventMessage CONTAINS \"surface-pictures\") AND NOT subsystem == \"com.apple.iconservices\"' 2>/dev/null | "
+         "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | /usr/bin/head -n 22 | " + MASK +
          " | /usr/bin/sed 's/^/Surface films: /' > /dev/console; fi; done")
 # The start with the other Metal plugin (surface-on=metal:1, menu entry 3). Boot 49 (build c67f21a) reached the desktop with a garbled picture, and nothing
 # the plugin itself says was in the log: its lines are in the system's store alone (subsystem org.unixnu.nativemetal). Three looks, 40 s apart:
@@ -310,9 +310,17 @@ NATIVE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) round=0; wh
 #   apart     surfaces shared with the CPU are not mapped coherent         flush   the full flushes between passes, no shortcuts
 #   compiler  no stored shaders, no constants from the preamble, longest waits between instructions
 #   copies    no copies by the 2D engine or the command processor; each command buffer waited for
+# Build 9086de5 (boot 51): in the first round 16 draws that read what is under them came out as 12, twice; in all later rounds right. The first round
+# alone had to compile its shaders. So what reads the target is tried more often, six times in one process: 'again' as it is; 'cold' everything,
+# with nothing taken from the shader store; and cold with the wait before such a draw as it was then ('one-step') and with the other order rule
+# for overlapping triangles ('overlap'). The two new checks say which of the 16 draws are missing.
 CHECK_ROUNDS = (
     ('usual', '', '/private/var/ngpu/bin/surface-gpu-check', ''),
     ('server', '', '/private/var/ngpu/gpu-check/bin/WindowServer', '-q'),
+    ('again', '', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 6 fetch fetch-screen fetch-which fetch-which-screen'),
+    ('cold', 'NATIVE_METAL_DISABLE_DISK_CACHE=1', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 3'),
+    ('one-step', 'NATIVE_METAL_DISABLE_DISK_CACHE=1 NATIVE_METAL_FB_FETCH_DRAIN=1', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 6 fetch fetch-screen fetch-which fetch-which-screen'),
+    ('overlap', 'NATIVE_METAL_DISABLE_DISK_CACHE=1 NATIVE_METAL_FB_FETCH_SPM=1', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 6 fetch fetch-screen fetch-which fetch-which-screen'),
     ('apart', 'NM_V2_COHERENT_CLIENT_IOSURFACE=0', '/private/var/ngpu/bin/surface-gpu-check', '-q'),
     ('flush', 'NATIVE_METAL_DISABLE_FAST_SYNC=1 NATIVE_METAL_DISABLE_HAZARD_SP_FAST_SYNC=1 NATIVE_METAL_DISABLE_WFI_DEDUP=1', '/private/var/ngpu/bin/surface-gpu-check', '-q'),
     ('compiler', 'NATIVE_METAL_DISABLE_DISK_CACHE=1 NM_AIR_DISABLE_PREAMBLE_CONSTS=1 NM_AIR_DISABLE_ALIAS_RT=1 NM_AIR_FORCE_SAFE_DELAY=1 NATIVE_METAL_DISABLE_IMM_PREAMBLE=1',
@@ -338,7 +346,25 @@ CHECKS = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) if [ -x /pr
 P2P_WORDS = 'Wi-Fi|WiFi |AWDL|awdl|[Dd]river|[Ii]nterface|[Bb]ind|[Bb]ound|[Rr]eject|[Uu]nable|[Ff]ail|[Ee]rror| not | no '       # the program's own name has wifi in it
 P2P_SAID = ("/usr/bin/log show --last %s --info --debug --style compact --predicate 'process == \"wifip2pd\"' 2>&1 | "
             "/usr/bin/grep -E '" + P2P_WORDS + "' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/head -n %d")
-AIRDROP = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *awdl=1*) '
+# 2026-12-29, build 9086de5 on the machine (boot 50), with the network left: the iPhone saw this machine, the six-figure code was shown and typed in, data
+# came in on AirDrop's interface (160 frames in the 15 s the log covers), and the file never arrived. Nothing in the log said why: sharingd's and
+# rapportd's words are in the system's store alone. Two things. The code is macOS 27's own way of recognising the other device, by way of
+# rapportd and, for devices of one Apple Account, of a registration this machine cannot have; the OnePlus Pad 2 Pro port found that,
+# switches it off (com.apple.Sharing PINPairingAirDrop, its image/project-links.sh, commit a039a536, BSD-2-Clause-Patent) and sends and
+# receives without: the other device is shown, and the one that gets the file is asked. The same here, once, unless somebody has
+# set it either way; 'sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true' and a restart bring
+# the codes back. And while macOS shows an incoming file (AirDropUI runs) its programs' words about it are fetched, every 12 s.
+CODES = ('codes=/Library/Preferences/com.apple.Sharing; if ! /usr/bin/defaults read $codes PINPairingAirDrop > /dev/null 2>&1; then '
+         '/usr/bin/defaults write $codes PINPairingAirDrop -bool false; /usr/bin/pkill -x sharingd; echo "Surface AirDrop: codes switched off (nobody had set them)" > /dev/console; fi; '
+         'echo "Surface AirDrop: codes: $(/usr/bin/defaults read $codes PINPairingAirDrop 2>&1 | /usr/bin/cut -c1-40)" > /dev/console; ')
+TRANSFER = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *awdl=1*) round=0; said=0; while [ $round -lt 400 ] && [ $said -lt 12 ]; do round=$((round + 1)); /bin/sleep 6; '
+            'if /usr/bin/pgrep -x AirDropUI > /dev/null 2>&1; then said=$((said + 1)); /bin/sleep 6; '
+            "/usr/bin/log show --last 14s --info --style compact --predicate "
+            "'process == \"sharingd\" OR process == \"AirDropUI\" OR (process == \"rapportd\" AND messageType >= 16) OR (process == \"wifip2pd\" AND messageType >= 16)' 2>/dev/null | "
+            "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/grep -E -i 'airdrop|transfer|receiv|error|fail|cancel|timed? ?out|invalid|refus|reject|denied|tls|certificate|upload|disk|sandbox' | "
+            "/usr/bin/sed -E -e 's/^[0-9-]+ [0-9]+:([0-9:]+)[.0-9]* +[A-Za-z]+ +/\\1 /' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/tail -n 45 | " + MASK +
+            " | /usr/bin/cut -c1-330 | /usr/bin/sed 's/^/Surface AirDrop file: /' > /dev/console; fi; done ;; esac")
+AIRDROP = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *awdl=1*) ' + CODES +
            'waits=0; while [ $waits -lt 60 ] && ! /sbin/ifconfig awdl0 > /dev/null 2>&1; do waits=$((waits + 1)); /bin/sleep 2; done; '
            'if /sbin/ifconfig awdl0 > /dev/null 2>&1; then '
            '{ ' + P2P_SAID % ('2m', 12) + '; } | ' + MASK + " | /usr/bin/sed 's/^/Surface AirDrop before: /' > /dev/console; "
@@ -356,7 +382,7 @@ SCRIPT = (
     # The panel's two colour profiles (tools/build-colour-profiles.py): whether the files are where macOS looks. In its list they go by the
     # names inside them, "sRGB" and "Enhanced", not by the files' names (the owner looked for the files' names and found none, build abe7fc0).
     'echo "Surface colour profiles: $(/bin/ls /Library/ColorSync/Profiles 2>&1 | /usr/bin/grep -c -i surface) of this panel\'s in /Library/ColorSync/Profiles" > /dev/console; '
-    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & ( ' + FILMS + ' ) & ( ' + AIRDROP + ' ) & ( ' + NATIVE + ' ) & ( ' + CHECKS + ' ) & '
+    + PRIVATE + '( ' + LOCATION + ' ) & ( ' + PAGE + ' ) & ( ' + WAKES + ' ) & ( ' + SEEN + ' ) & ( ' + PLACE + ' ) & ( ' + LOAD + ' ) & ( ' + CRASH + ' ) & ( ' + FILMS + ' ) & ( ' + AIRDROP + ' ) & ( ' + TRANSFER + ' ) & ( ' + NATIVE + ' ) & ( ' + CHECKS + ' ) & '
     '/bin/sleep 45; ' + P2P + KEPT + '/bin/sleep 60; ' + RESPAWN + WHY + LATER + SAMPLE + SOUND + '; ' + DRAWS + ICONS + '; ' + KEPT + '/bin/sleep 300; ' + ICONS + '; ' + KEPT + 'wait')
 
 

@@ -8,7 +8,7 @@ the boot arguments nothing is written. The Wi-Fi page's sample; the power servic
 looked at; the menu bar tool's counts of the pictures, and the list of programs started again after them and only then; the location service switched
 on again, brought back where it was left out, and left out when it ends itself all the same."""
 import time
-import os, plistlib, stat, subprocess, sys, tempfile
+import os, plistlib, re, stat, subprocess, sys, tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -256,14 +256,37 @@ assert 'probing http://<page>' in login[2] and 'result captive' in login[3] and 
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True)
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
 assert did['anew'] == [] and did['killed'].count('wifip2pd') == 1 and slept.count('22') == 1 and slept.count('3') == 1 and slept.count('2') == 0, (did, slept)
+assert air.pop(0).startswith('Surface AirDrop: codes: ')
 assert air[0] == 'Surface AirDrop before: wifip2pd[N] [com.apple.wifip2pd:xpc] Rejecting XPC connection from XPCSession[BID: com.apple.airport.airportd] because there is no Wi-Fi, peer <mac>', air
 assert air[1] == 'Surface AirDrop: awdl0 is there after 0 waits of 2 s; 20 s later the peer-to-peer service was ended (pkill says 1); it was process none and is not running 25 s on', air
 assert 'state = ' in air[2] and air[-1].endswith('because there is no Wi-Fi, peer <mac>') and len(air) <= 7 and not any('routine' in l or '12:34' in l for l in air), air
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9 awdl=1')
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
-assert did['anew'] == [] and 'wifip2pd' not in did['killed'] and slept.count('2') == 60 and air == ['Surface AirDrop: no awdl0 after two minutes: the peer-to-peer service is left as it started'], (did, air)
+assert did['anew'] == [] and 'wifip2pd' not in did['killed'] and slept.count('2') == 60 and air[1:] == ['Surface AirDrop: no awdl0 after two minutes: the peer-to-peer service is left as it started'], (did, air)
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera -v')
 assert 'wifip2pd' not in did['killed'] and 'Surface AirDrop' not in out
+# 2026-12-29: the six-figure codes are switched off when nobody has set them, once and with sharingd started anew, and left alone otherwise; while an
+# incoming file is shown its programs' words are fetched, without addresses, twelve times at most.
+with tempfile.TemporaryDirectory() as work:
+    work = Path(work)
+    part = script[script.index('codes=/Library'):script.index('waits=0;')]
+    seen = script[script.index('round=0; said=0; while [ $round -lt 400 ]'):]
+    seen = seen[:seen.index(' ;; esac')]
+    def tried(text, **tools):
+        for name, body in tools.items():
+            (work / name).write_text('#!/bin/sh\n' + body + '\n')
+            (work / name).chmod(0o755)
+        text = re.sub(r'/usr/bin/(defaults|pkill|pgrep|log)', lambda m: str(work / m[1]), text).replace('/bin/sleep', str(work / 'sleep')).replace('> /dev/console', '')
+        return subprocess.run(['sh', '-c', text], capture_output=True, text=True, check=True).stdout.splitlines()
+    kept = f'case $1 in read) cat {work}/set 2>/dev/null;; write) shift 4; [ $1 = false ] && echo 0 > {work}/set;; esac'
+    assert tried(part, defaults=kept, pkill=f'echo $2 >> {work}/ended') == ['Surface AirDrop: codes switched off (nobody had set them)', 'Surface AirDrop: codes: 0']
+    assert tried(part) == ['Surface AirDrop: codes: 0'] and (work / 'ended').read_text() == 'sharingd\n'
+    (work / 'set').write_text('1\n')
+    assert tried(part) == ['Surface AirDrop: codes: 1'] and (work / 'ended').read_text() == 'sharingd\n'
+    lines = "2026-12-29 10:20:31.123 E  sharingd[566:1a2b] [com.apple.sharing:AirDrop] Receive failed for 12:34:56:78:9a:bc at 10.0.0.9\n2026-12-29 10:20:32.000 Df sharingd[566:1a2b] nothing of note\n"
+    got = tried(seen, pgrep='exit 0', log=f"cat <<'EOF'\n{lines}EOF", sleep='exit 0')
+    assert got == ['Surface AirDrop file: 20:31 sharingd[N] [com.apple.sharing:AirDrop] Receive failed for <mac> at <ip>'] * 12, got[:3]
+    assert tried(seen, pgrep='exit 1') == []
 assert 'kickstart' not in script and script.count('pkill -x wifip2pd') == 1 and script.count('pkill -9 -x wifip2pd') == 1
 # 2026-12-28, Photo Booth ended by itself: how, the exception's own sentence, and how many cameras macOS lists. Nothing is switched
 # and nothing of this port's is ended (build aa133c7: the second way of describing the cameras did not help, and the report it went

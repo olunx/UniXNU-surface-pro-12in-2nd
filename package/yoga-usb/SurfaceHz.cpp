@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The built-in screen at 90 Hz in place of 60, by hand (2026-12-28; not run on the device yet):
 //
-//     sudo sysctl kern.surface_hz=90     try it for 20 seconds, then back to what the firmware set up
+//     sudo sysctl kern.surface_hz=90     try it for 20 seconds, in three parts (below), then back to what the firmware set up
 //     sudo sysctl kern.surface_hz=91     stay there until kern.surface_hz=60 or the next start
 //     sudo sysctl kern.surface_hz=60     back
 //
@@ -16,11 +16,23 @@
 // changed, the link is told to send video again, the timing interface starts. The words put back are the ones found, not computed ones.
 // If the interface makes no frames afterwards, or the panel says it has lost the link, the found words go back at once.
 //
+// 2026-12-29, after its first run on the machine (build 9086de5, boot 50): 88.9 and 90.0 Hz counted, the link good all along, back in order; and the
+// owner saw the picture flicker for the whole 20 seconds. So the frames are made and what is in them is not right all the time. The usual
+// cause is that the display block does not get its pixels out of memory in time (an underrun: a line is due, and the interface sends
+// a colour of its own); nothing here looked for it. Now the interface's note of it is counted, and the panel is asked for its own checksums of
+// the pictures it gets (DisplayPort's test registers): the same picture has the same one. And the 20 seconds are three parts, one more thing
+// in each, so that one try says what it takes:
+//     1  as in boot 50;
+//     2  with all the memory bandwidth there is asked for (the firmware asked for what 60 Hz needs, or for something else: it cannot be read);
+//     3  and the display block's core clock at 505 in place of 337 MHz (Linux takes 337 for this), at the supply level Linux names for up to 532.
+// The bandwidth stays asked for until the next start (there is no telling what to put back); 91 has it and the faster clock from the start.
+//
 // What this does not do yet: macOS still draws 60 pictures a second (the display driver's timer), so motion looks no smoother. This
 // answers whether panel, link and clocks do it at all.
 #include "SurfaceLook.h"
 #include "SurfaceLookTables.h"
 #include "SurfaceHzTables.h"
+#include "SurfaceRails.h"
 #include "surface_dp_aux.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -82,6 +94,7 @@ bool gHaveFound;
 volatile int gNow = 60, gWanted, gBusy;
 
 constexpr uint32_t kAcross = 2356, kDown = 1510;            // the panel's timing, blanking included, in both rates
+constexpr uint32_t kTestStart = 0x270, kTestSums = 0x240, kTestCan = 0x20;     // DisplayPort's TEST_SINK, TEST_CRC_R_CR and (at 0x246) TEST_CRC_SUPPORTED
 constexpr uint32_t kCoreNeeded = 313000;                    // kHz: a full-width picture of kDown lines 90 times a second, and Linux's 5 % on top
 
 struct Screen {
@@ -137,6 +150,68 @@ struct Screen {
         IOLog("Surface 90 Hz: %s: idle pattern %s, timing %s, clock %s, link %s for video (ready %x), %u accesses not answered\n", what, idle ? "sent" : "NOT reported", stopped ? "stopped" : "NOT stopped",
               taken ? "taken" : "NOT taken", video ? "ready" : "NOT reported ready", link.read(kDpReady), gFaults);
     }
+    // The interface's notes for so long: frames begun, and how often a look (every 4 ms, so two or three to a frame) found that pixels had been missing.
+    struct Count { uint32_t looks, frames, missing; };
+    Count watch(unsigned ms) const
+    {
+        Count c = {};
+        const uint64_t until = milliseconds() + ms;
+        dpu.write(kNotesClear, kNoteUnderrun | kNoteFrame);
+        while (milliseconds() < until && !gFaults) {
+            IOSleep(4);
+            const uint32_t now = dpu.read(kNotes) & (kNoteUnderrun | kNoteFrame);
+            ++c.looks;
+            if (now & kNoteFrame) ++c.frames;
+            if (now & kNoteUnderrun) ++c.missing;
+            if (now) dpu.write(kNotesClear, now);
+        }
+        return c;
+    }
+    // The panel's checksums of twelve pictures: how many differ from the one before. -1: it has none, or does not answer.
+    int differing() const
+    {
+        const surface_dp_aux_io io = {const_cast<Block *>(&link), sideRead, sideWrite, sideWait};
+        surface_dp_aux_count count = {};
+        uint8_t on = 1, off = 0, said[7] = {}, before[6] = {};
+        if (surface_dp_aux(&io, &count, 1, 1, kTestSums, said, 7, 4) || !(said[6] & kTestCan) || surface_dp_aux(&io, &count, 1, 0, kTestStart, &on, 1, 4)) return -1;
+        int differ = 0;
+        bool well = true;
+        IOSleep(60);
+        for (unsigned n = 0; n < 12 && well; ++n) {
+            well = !surface_dp_aux(&io, &count, 1, 1, kTestSums, said, 7, 4) && (said[6] & 0xf);
+            bool same = true;
+            for (unsigned i = 0; i < 6; ++i) { same &= said[i] == before[i]; before[i] = said[i]; }
+            if (n && !same) ++differ;
+            IOSleep(20);
+        }
+        (void)surface_dp_aux(&io, &count, 1, 0, kTestStart, &off, 1, 4);
+        return well ? differ : -1;
+    }
+    void part(const char *what, unsigned ms) const
+    {
+        const Count c = watch(ms);
+        const int differ = differing();
+        IOLog("Surface 90 Hz: %s: pixels missing at %u of %u looks (%u frames seen); the panel's checksums: %d of 11 differ from the one before\n", what, c.missing, c.looks, c.frames, differ);
+    }
+    // How the pictures are fetched, as the firmware set it: the first pipe in use, and the interface.
+    void fetching() const
+    {
+        for (const uint32_t p : kPipes) {
+            if (!dpu.read(p + kPipeSize) || !dpu.read(p + kPipeAddress)) continue;
+            IOLog("Surface 90 Hz: pipe %x: size %x, urgent %x, safe %x, order %x %x (%x); the interface's early fetch %x, its colour for missing pixels %x\n", p, dpu.read(p + kPipeSize), dpu.read(p + kPipeDanger),
+                  dpu.read(p + kPipeSafe), dpu.read(p + kPipeOrder), dpu.read(p + kPipeOrder + 4), dpu.read(p + kPipeOrderHow), dpu.read(kIntf + kIntfFetch), dpu.read(kIntf + kIntfUnderrunColour));
+            return;
+        }
+    }
+    // The core clock's divider of its oscillator, in halves less one: 3 is by two, 5 (the firmware's) by three.
+    void core(uint32_t halves) const
+    {
+        const uint32_t config = clocks.read(kDispMdpSource + 4);
+        clocks.write(kDispMdpSource + 4, (config & ~0x1fu) | halves);
+        clocks.write(kDispMdpSource, clocks.read(kDispMdpSource) | kSourceUpdate);
+        const bool taken = wait(clocks, kDispMdpSource, kSourceUpdate, 0, 10);
+        IOLog("Surface 90 Hz: core clock %x to %x: %s\n", config, clocks.read(kDispMdpSource + 4), taken ? "taken" : "NOT taken");
+    }
     // What the panel says of the link: lanes 0 and 1, 2 and 3, all aligned, and whether it is in step with the picture.
     bool panelContent() const
     {
@@ -149,6 +224,28 @@ struct Screen {
         return how || well;                                 // no answer is no reason to go back; the frames are
     }
 };
+
+void memory()
+{
+    static const char *const ways[] = {"MM0", "SH0", "MC0"};
+    IOLog("Surface 90 Hz: all of the memory's bandwidth asked for: %d\n", surface_bus_on(ways, 3));
+}
+bool gFast;
+void faster(const Screen &s)                                // only from the divider the firmware has, and only with the supply for it
+{
+    if (gFast || (s.clocks.read(kDispMdpSource + 4) & 0x1f) != 5) return;
+    const int level = surface_level_on("mmcx.lvl", 256);
+    if (level) IOLog("Surface 90 Hz: the display's supply was not raised (%d): its core clock stays\n", level);
+    else {
+        s.core(3);
+        gFast = true;
+    }
+}
+void slower(const Screen &s)
+{
+    if (gFast) s.core(5);
+    gFast = false;                                          // the supply stays at its level: what the firmware had asked for is not known
+}
 
 const char *refusal(const Screen &s)
 {
@@ -188,23 +285,36 @@ void body(void *, wait_result_t)
             const uint32_t m = gFound.m * 3 / 2, of = (~gFound.n & 0xffff) + gFound.m;
             const Words fast = {m, ~(of - m) & 0xffff, gFound.video * 3 / 2, kUnits90.boundary, kUnits90.unit, kUnits90.boundary2};
             const uint32_t before = s.rate(1000);
+            s.fetching();
+            s.part("at 60 Hz", 1000);
+            if (wanted == 91) {
+                memory();
+                faster(s);
+            }
             s.put(fast, "to 90 Hz");
             const uint32_t after = s.rate(1000);
             const bool well = s.panelContent() && after >= 880 && after <= 920;
             IOLog("Surface 90 Hz: %u.%u Hz before, %u.%u Hz now: %s\n", before / 10, before % 10, after / 10, after % 10, well ? "IT RUNS" : "it does not; back");
             gNow = well ? 90 : 60;
+            if (well && wanted == 91) s.part("at 90 Hz, to stay", 3000);
             if (well && wanted == 90) {
-                IOSleep(18000);
+                s.part("part 1, as the firmware left things", 4000);
+                memory();
+                s.part("part 2, with the memory's bandwidth", 5500);
+                faster(s);
+                s.part("part 3, with a faster core clock too", 5500);
                 const uint32_t last = s.rate(1000);
                 IOLog("Surface 90 Hz: over: %u.%u Hz to the end\n", last / 10, last % 10);
                 (void)s.panelContent();
             }
             if (!well || wanted == 90) {
                 s.put(gFound, "back to 60 Hz");
+                slower(s);
                 gNow = 60;
             }
         } else if (!up) {
             s.put(gFound, "back to 60 Hz");
+            slower(s);
             gNow = 60;
         }
         if (!no && gNow == 60) {

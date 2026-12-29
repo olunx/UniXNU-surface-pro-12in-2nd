@@ -44,13 +44,13 @@ Read these three parts first; the rest is reference:
 | Bluetooth | 🟡 | A Bluetooth mouse works; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
-| Cameras | 🟡 | QuickTime shows, records and plays with the right colours; Photo Booth opens with a black picture (the cause is found; changed, to be run) |
+| Cameras | 🟡 | QuickTime shows, records and plays with the right colours; Photo Booth shows the rear camera live and of the front one the first picture only (changed, to be run) |
 | Volume buttons | 🟡 | Volume up works; the volume down button is not found yet |
 | Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
 | Auto brightness, auto rotation | ⬜ | The sensors are not connected yet |
 | Hardware video decoding | ⬜ | The processor decodes; the video unit can be read, its driver is not written |
-| 90 Hz | 🧪 | The firmware's picture runs at 60 Hz. The panel's 90 Hz differs in the pixel clock alone, so it needs no display driver of this port's own; a 20-second try by hand (`sudo sysctl kern.surface_hz=90`) is written, not run |
+| 90 Hz | 🟡 | The panel runs at 90 Hz (counted, link good) and the picture flickers all the while. The next 20-second try (`sudo sysctl kern.surface_hz=90`) has three parts that say what it lacks; it goes back to 60 Hz by itself |
 
 ### System features
 
@@ -59,7 +59,7 @@ Read these three parts first; the rest is reference:
 | Login, Safari, clock | ✅ | Logs in by itself; web pages work |
 | Apple account | ✅ | Signing in works (iCloud and so on) |
 | Location | ✅ | Apple Maps finds the machine |
-| AirDrop | 🟡 | With Wi‑Fi on channel 149 the two sides find each other and a transfer starts; on other channels an iPhone does not see this machine (two causes found; changed, to be run) |
+| AirDrop | 🟡 | With Wi‑Fi off the network or on channel 149, an iPhone sees this machine and the transfer starts; no file has arrived yet (the six-figure codes are switched off for the next run). On other channels it is not seen: put the router's 5 GHz on 149 |
 | Restart to Windows | ✅ | Key 4 in the boot menu, or one command; for one start only |
 | Apple Music's own player | ❌ | Would need a forged Apple device attestation, which this project does not do; music.apple.com in a browser works |
 
@@ -75,7 +75,7 @@ Read these three parts first; the rest is reference:
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
 | Sleep power | 🟡 | About 4 W with the cover closed; deeper sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | 🟡 | On `dev`, an entry of its own (key 3): the desktop comes up, the picture is garbled; the other entries do not use it |
+| Native Metal (no Vulkan in between) | 🟡 | On `dev`, an entry of its own (key 3): the desktop comes up garbled; the self-check found one kind of drawing that goes wrong now and then (reading the pixel underneath, as glass effects do); changed, to be run |
 | On the internal disk beside Windows | 🧪 | Written, with its write switch locked |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
@@ -259,6 +259,7 @@ Every one is noted here, so that each can be taken out when there is a way witho
 | 11 | The kernel and boot security | The kernel is built from Apple's published XNU source with patches (28 of this repository's, 72 of the upstream framework's); the system volume has no seal manifest of Apple's and is verified block by block by policies the owner signs; the bundle's programs run by the owner's own trust cache; without a Secure Enclave the system's authentication takes Apple's built-in software path (`acm_fastsim`) | What it takes to start on hardware that is not Apple's | Part of the framework; with upstream |
 | 12 | What macOS is told this machine is | No program changed. macOS here has no serial number, board number or network identifier. `tools/make-identity.py` makes three random, well-formed values once on the owner's computer (private file, in no repository or log; they belong to no real device and are registered nowhere); with the switch `id` (the start under test, and the everyday entry from the build after `aa133c7`) the kernel puts them where the system looks: the serial number, the board number and an NVRAM image holding MLB and ROM (`patches/xnu/surface-own-identity.patch`). The hardware UUID and the Wi‑Fi and Bluetooth addresses come from a fourth value, the chip number: every build had the same one, so every machine built from this repository shared them. An identity file made from now on has its own, with a ROM that is the Wi‑Fi address; an older file keeps the common number, and the UUID with it, until `make-identity.py --new-chip` is run (not yet on the device). On the device (build `9acee5b`) the start is as always and the serial number shows; signing in failed, and since then the account, FairPlay, push and messaging services are, in that entry, also not told of a virtual machine (the framework's `vmm-hide` list, filled in by this port's patch) | To sign in to an Apple account (asked for by the owner, who uses an account that does not matter for it) | Leave the switch out: the values are then in the bundle and used by nothing, except the chip number. For that one, put the file `identity.env.before-new-chip` back. Do not delete `private/identity.env`: the next build makes a new one, with another hardware UUID |
 | 13 | `wifip2pd` (the peer-to-peer service) ended once, so that it starts again | Unchanged. With `awdl=1` (the start under test only) the log job ends it by a signal 20 seconds after the AirDrop interface is there (`pkill`, `tools/build-wifi-log.py`), and launchd starts it again when a program asks for it | It tries to take the interface before the radio lets it answer, is refused and does not try again, so AirDrop finds nobody (measured, build `aa133c7`) | Not without `awdl=1`. Goes when the interface answers before the service starts |
+| 14 | AirDrop's six-figure codes (`com.apple.Sharing` `PINPairingAirDrop`) off | Unchanged; a setting of macOS's own. With `awdl=1` the log job writes it once, only if nobody has set it, and starts `sharingd` again | The codes lean on a registration with Apple that this machine cannot have; the OnePlus Pad 2 Pro port found that and sends and receives without them. Back: `sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true`, then restart |
 
 Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGENTS.md)). Every further change to an Apple program or service gets a row here.
 

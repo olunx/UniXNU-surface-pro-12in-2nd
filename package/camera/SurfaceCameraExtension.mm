@@ -86,6 +86,13 @@ extern "C" {
 //   too, where people ask for the same; Photo Booth and video calls turn their own preview round themselves. So nothing is turned here
 //   (writing would read backwards in every recording); kern.surface_camera_mirror=1 turns the front camera's picture for who wants it.
 //   Photo Booth ends with no cameras listed too: it is not the cameras (patches/adreno-metal/0003-core-image-kernels.patch).
+//
+// 2026-12-29, after build 9086de5 on the machine (boot 50): Photo Booth shows the rear camera live and of the front one the first picture only, for as
+// long as it runs, and again after changing over and back. This program handed on every picture of both (1268 of 1268), QuickTime Player shows the
+// front one live, and the two are made by the same code here; macOS is told two things about the front one that it is not told about the
+// rear one: that it is built in (its transport), and that it is the one to begin with. So now both are the same kind of camera, the rear one's,
+// and the front one is still the one to begin with; kern.surface_camera_way=3 has the front one built in, as before. More memory
+// at the start, so that a program sees a surface again later. The Metal plug-in has the other half (patches/adreno-metal/0005).
 static os_log_t gLog;
 
 namespace {
@@ -93,7 +100,7 @@ constexpr uint32_t kRawWidth = 1920, kRawHeight = 1080;     // cut from the midd
 struct Shape { uint32_t width, height; int thirds; };
 constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}};      // what is offered of it: three pixels made two, or as it is
 constexpr size_t kShapeCount = sizeof(kShapes) / sizeof(kShapes[0]);
-constexpr int kBuffers = 8;                                 // pictures' memory made at the start
+constexpr int kBuffers = 24;                                // pictures' memory made at the start (as the OnePlus Pad 2 Pro port has it: 33 MB)
 constexpr int kMostBuffers = 48;                            // at most so many pictures under way to programs: 66 MB of 1280x720
 constexpr uint16_t kNoLight = 64;                           // of 1023: this machine's dark pictures (the kernel's colour line shows it)
 constexpr size_t kSlices = 4;
@@ -212,7 +219,7 @@ public:
 Kernel gKernel;
 std::atomic<bool> gTaken{false};                            // one stream at a time: the kernel has one receiver
 
-// How the cameras are described to macOS: 0 as built into the machine, 1 as any added camera is, 2 not at all: there are none
+// How the cameras are described to macOS: 0 as cameras of another kind, 1 as added ones, 2 not at all: there are none, 3 the front one as built in
 // (kern.surface_camera_way, read once; a kernel without the value means 0).
 int way()
 {
@@ -220,7 +227,7 @@ int way()
     if (value < 0) {
         int read = 0;
         size_t size = sizeof(read);
-        value = sysctlbyname("kern.surface_camera_way", &read, &size, nullptr, 0) == 0 && read >= 1 && read <= 2 ? read : 0;
+        value = sysctlbyname("kern.surface_camera_way", &read, &size, nullptr, 0) == 0 && read >= 1 && read <= 3 ? read : 0;
     }
     return value;
 }
@@ -524,7 +531,7 @@ surface_colour_pattern pattern()
 - (CMIOExtensionDeviceProperties *)devicePropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
     CMIOExtensionDeviceProperties *answer = [CMIOExtensionDeviceProperties devicePropertiesWithDictionary:@{}];
     if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) answer.model = _model;
-    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) answer.transportType = @(way() == 1 ? kIOAudioDeviceTransportTypeVirtual : _first ? kIOAudioDeviceTransportTypeBuiltIn : kIOAudioDeviceTransportTypeOther);
+    if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) answer.transportType = @(way() == 1 ? kIOAudioDeviceTransportTypeVirtual : _first && way() == 3 ? kIOAudioDeviceTransportTypeBuiltIn : kIOAudioDeviceTransportTypeOther);
     if ([properties containsObject:CMIOExtensionPropertyDeviceIsSuspended]) answer.suspended = @NO;
     if ([properties containsObject:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice]) {
         [answer setPropertyState:[CMIOExtensionPropertyState propertyStateWithValue:@(_first)] forProperty:CMIOExtensionPropertyDeviceCanBeDefaultInputDevice];
@@ -563,7 +570,7 @@ surface_colour_pattern pattern()
         NSError *error = nil;
         if (![_provider addDevice:device.device error:&error]) os_log_error(gLog, "a camera was not added: %{public}@", error);
     }
-    os_log(gLog, "cameras from the kernel: %x; described the %{public}s way", cameras, way() == 1 ? "second" : way() == 2 ? "third (not at all)" : "first");
+    os_log(gLog, "cameras from the kernel: %x; described the %{public}s way", cameras, way() == 1 ? "second" : way() == 2 ? "third (not at all)" : way() == 3 ? "fourth" : "first");
     return self;
 }
 

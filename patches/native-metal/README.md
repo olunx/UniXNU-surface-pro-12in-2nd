@@ -10,7 +10,7 @@ patches here:
 | What | Where |
 | --- | --- |
 | Source | `olunx/NativeMetal`, branch `surface-x2-45` |
-| Revision | `69c5f7d413fb069bece12c46f6a330aabce69019` |
+| Revision | `1c07b72732581d806ee2bb304375738bade2a3a6` |
 | Base | `deanu/NativeMetal-A830` `9cf9cce` (the Gen8 work of `UniXNU/NativeMetal` pull request 97) |
 | Kernel side | the framework's `Adreno740` service with this repository's Gen8 backend (`patches/adreno740`); the userland is built **without** its `a830-direct` switch, so it speaks the same tunnel (open type 0x4147) AdrenoMetal uses today |
 
@@ -55,11 +55,17 @@ patches here:
 
 ## Finding the garbled picture's cause
 
-`package/gpu-check/main.m` (2026-12-28, not run on the device yet) draws 36 things whose every pixel is known, reads them back and
+`package/gpu-check/main.m` (2026-12-28) draws 38 things whose every pixel is known, reads them back and
 says which come out wrong, where, and in what pattern. `tools/build-gpu-check.py` runs it on the building Mac first, where all have to
-pass. With menu entry 3 it runs by itself 45 s into the start, six times: as any program, under the window server's name (the plug-in
+pass. With menu entry 3 it runs by itself 45 s into the start, ten times: as any program, under the window server's name (the plug-in
 goes by the name for some choices), and with one part of the plug-in switched off at a time (`CHECK_ROUNDS` in
 `tools/build-wifi-log.py`). The log lines begin with `Surface GPU check`.
+
+On the device (build `9086de5`, boot 51): the first round had `fetch` and `fetch-screen` wrong (16 draws that each add to the pixel
+underneath came out as 12, everywhere but in one pixel), the other five rounds everything right. The first round alone had to compile its
+shaders. Since then (not run): the X2-45 waits in two steps before such a draw (`1c07b72`, `NATIVE_METAL_FB_FETCH_DRAIN=3`; 1 is the old
+way), two more checks say which of the 16 draws are missing (the first ones: their shader was not there yet; here one, there another:
+they did not wait for each other), and three more rounds repeat these checks without the shader store.
 
 Ruled out by reading so far: the display driver does see this plug-in's submissions (28 frames were held for them in boot 49) and
 flushes the surface before it copies; the window server's commits are submitted before they return; colour targets are all linear on

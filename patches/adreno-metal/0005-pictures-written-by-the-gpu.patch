@@ -1,0 +1,60 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+Written for the Surface repository, 2026-12-29; not run on the device yet.
+
+Photo Booth showed the first picture of the front camera and stayed with it (build 9086de5, boot 50), while the camera's program handed on
+all 1268 pictures and the screen was drawn anew 30 times a second: a picture that is drawn again and does not change. This frontend turns
+a two-plane surface into colours once and does so again only when the surface's count of writes has moved. A GPU's writes do not move
+it, so a picture the GPU itself wrote into such a surface (one turned round, as Photo Booth does) could stay the first one for ever.
+Whether that is what happens there is not shown. In a program's own process they are now converted for each command buffer that reads
+them, the bridge's way for a surface without such a count; the window server keeps the shortcut. A few lines count such surfaces.
+
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 59278b2..241dc85 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1875,7 +1875,10 @@ static NBTexture *textureOnSurface(NBBuffer *buffer,MTLTextureDescriptor *d,IOSu
+  size_t computed[4];   // myron: a 'b3a8' surface without plane rows
+  if(!chromaRow && b3a8Planes(surface,IOSurfaceGetAllocSize(surface),computed)){chromaOffset=computed[2];chromaRow=computed[3];}
+  // Pass buffer.importedSurface (retained by the buffer's release callback), never the caller's temporary surface handle.
+- const void *seedContext=(const void *)buffer.importedSurface;
++ // The surface's own count of writes (its seed) moves when a processor writes, not when a GPU does. The window server's surfaces of this kind come from
++ // decoders; a program's own may have been drawn by the GPU just before (a camera's picture turned round), and then the count says
++ // "as it was" for ever and the first picture stays. So a program's are converted anew for each command buffer that reads them.
++ const void *seedContext=isRenderServer()?(const void *)buffer.importedSurface:nullptr;
+  NmbTexture *handle=nmb_texture_new_on_surface(gDevice,buffer.handle,&descriptor,offset,row,IOSurfaceGetPixelFormat(surface),plane,
+   IOSurfaceGetWidth(surface),IOSurfaceGetHeight(surface),chromaOffset,chromaRow,surfaceYCbCrMatrix(surface),
+   seedContext ? surfaceSeed : nullptr, seedContext);
+@@ -6485,6 +6488,25 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+ @interface NBDeviceMethods : NSObject
+ @end
+ static void fillBaseLimits(id device);
++// A program's pictures of two planes (cameras, films), told in few lines: how many textures were made over them, how many of the last sixteen
++// surfaces are different ones, and how many times one came again with its count of writes unmoved (a GPU wrote it, or nobody).
++static void notePicture(MTLTextureDescriptor *d,IOSurfaceRef surface) {
++ static std::mutex lock;static uint32_t ids[16],seeds[16];static uint64_t made,again,unmoved;
++ const uint32_t id=IOSurfaceGetID(surface),seed=IOSurfaceGetSeed(surface);
++ uint64_t n,a,u;unsigned different=0;
++ {
++  std::lock_guard<std::mutex> guard(lock);
++  unsigned at=0;while(at<16 && ids[at]!=id)++at;
++  if(at<16){++again;if(seeds[at]==seed)++unmoved;}
++  else {at=(unsigned)((made-again)%16);ids[at]=id;}
++  seeds[at]=seed;n=++made;a=again;u=unmoved;
++  for(const uint32_t i:ids)different+=i!=0;
++ }
++ if(n!=1 && n!=100 && n!=1000 && n!=4000)return;
++ os_log(OS_LOG_DEFAULT,"native-metal: surface-pictures: %llu made, the last of format %lu, %lux%lu; %u surfaces, seen again %llu times, unmoved %llu",(unsigned long long)n,(unsigned long)d.pixelFormat,
++  (unsigned long)d.width,(unsigned long)d.height,different,(unsigned long long)a,(unsigned long long)u);
++}
++
+ @implementation NBDeviceMethods
+ - (NSString *)name {return gName;}
+ // MPSCore reads the GPU core count of every Apple GPU family (no count: no MPS device, and its image cache is nil); the Adreno's
+@@ -6743,6 +6765,7 @@ static void fillBaseLimits(id device);
+    gFullScreenBgraStride.store(row,std::memory_order_relaxed);
+  }
+  gSurfaceTextures++;texture.surface=(IOSurfaceRef)CFRetain(surface);texture.surfacePlane=plane;
++ if(planes>=2 && !isRenderServer())notePicture(d,surface);
+  if(native_bridge_metal_line_hook) {   // the latest four surface-backed textures made, in turn
+   static std::atomic<unsigned> turn;
+   const uint32_t fourcc=IOSurfaceGetPixelFormat(surface);

@@ -19,7 +19,9 @@ from pathlib import Path
 
 tree, out = Path(sys.argv[1]), Path(sys.argv[2])
 FILES = {'dp': 'drivers/gpu/drm/msm/dp/dp_reg.h', 'ctrl': 'drivers/gpu/drm/msm/dp/dp_ctrl.c', 'rcg': 'drivers/clk/qcom/clk-rcg2.c',
-         'pll': 'drivers/clk/qcom/clk-alpha-pll.c', 'fixed': 'include/drm/drm_fixed.h'}
+         'pll': 'drivers/clk/qcom/clk-alpha-pll.c', 'fixed': 'include/drm/drm_fixed.h',
+         'hwio': 'drivers/gpu/drm/msm/disp/dpu1/dpu_hwio.h', 'pipe': 'drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c', 'intf': 'drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c',
+         'chip': 'drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_2_glymur.h'}
 text = {k: (tree / v).read_text() for k, v in FILES.items()}
 PANEL = {60: 213460, 90: 320190}                            # kHz of pixels; 2196 of 2356 pixels a line in both
 LINK = {'lclk': 270, 'hactive': 2196, 'hporch': 160, 'nlanes': 4, 'bpp': 24}
@@ -107,6 +109,11 @@ for hz, (boundary, size, second) in units.items():          # sanity: what goes 
 taycan = one(r'\[CLK_ALPHA_PLL_TYPE_TAYCAN_ELU\] = \{(.*?)\n\t\}', 'pll')
 offset = lambda name: int(re.search(r'\[' + name + r'\] = (0x[0-9a-f]+)', taycan).group(1), 16)
 
+screen = one(r'\.name = "intf_5", \.id = INTF_5,(.*?)\n\t\}', 'chip')   # the interface of the built-in screen's controller
+if 'MSM_DP_CONTROLLER_3' not in screen:
+    sys.exit('the built-in screen is on another interface')
+note = lambda name: 1 << int(re.search(r'\.intr_' + name + r' = DPU_IRQ_IDX\(MDP_SSPP_TOP0_INTR, (\d+)\)', screen).group(1))
+
 rows = [('kDpStatus2', define('dp', 'REG_DP_INTR_STATUS2'), 'REG_DP_INTR_STATUS2'),
         ('kDpVideoReady', define('dp', 'DP_INTR_READY_FOR_VIDEO'), 'DP_INTR_READY_FOR_VIDEO; its acknowledgement is one bit up, its mask two'),
         ('kDpIdleSent', define('dp', 'DP_INTR_IDLE_PATTERN_SENT'), 'DP_INTR_IDLE_PATTERN_SENT'),
@@ -120,7 +127,15 @@ rows = [('kDpStatus2', define('dp', 'REG_DP_INTR_STATUS2'), 'REG_DP_INTR_STATUS2
         ('kSourceUpdate', define('rcg', 'CMD_UPDATE'), 'CMD_UPDATE, in a clock source\'s first word'),
         ('kSourceM', define('rcg', 'M_REG'), 'M_REG'), ('kSourceN', define('rcg', 'N_REG'), 'N_REG'), ('kSourceD', define('rcg', 'D_REG'), 'D_REG'),
         ('kPllL', offset('PLL_OFF_L_VAL'), 'PLL_OFF_L_VAL of the display block\'s own oscillator (Taycan), which is at the start of its clock block'),
-        ('kPllAlpha', offset('PLL_OFF_ALPHA_VAL'), 'PLL_OFF_ALPHA_VAL, in 1/65536')]
+        ('kPllAlpha', offset('PLL_OFF_ALPHA_VAL'), 'PLL_OFF_ALPHA_VAL, in 1/65536'),
+        ('kNotes', define('hwio', 'INTR_STATUS'), 'INTR_STATUS, of the display block'),
+        ('kNotesClear', define('hwio', 'INTR_CLEAR'), 'INTR_CLEAR'),
+        ('kNoteUnderrun', note('underrun'), 'intr_underrun of INTF_5, the built-in screen\'s: a line was due and its pixels were not there'),
+        ('kNoteFrame', note('vsync'), 'intr_vsync of INTF_5'),
+        ('kIntfUnderrunColour', define('intf', 'INTF_UNDERFLOW_COLOR'), 'INTF_UNDERFLOW_COLOR'),
+        ('kIntfFetch', define('intf', 'INTF_PROG_FETCH_START'), 'INTF_PROG_FETCH_START'),
+        ('kPipeDanger', define('pipe', 'SSPP_DANGER_LUT'), 'SSPP_DANGER_LUT'), ('kPipeSafe', define('pipe', 'SSPP_SAFE_LUT'), 'SSPP_SAFE_LUT'),
+        ('kPipeOrder', define('pipe', 'SSPP_CREQ_LUT_0'), 'SSPP_CREQ_LUT_0, and _1 behind it'), ('kPipeOrderHow', define('pipe', 'SSPP_QOS_CTRL'), 'SSPP_QOS_CTRL')]
 sums = '\n'.join(f'//   {FILES[k]} sha256 {hashlib.sha256(text[k].encode()).hexdigest()}' for k in FILES)
 body = '\n'.join(f'constexpr uint32_t {n} = {v:#x};'.ljust(56) + f'// {w}' for n, v, w in rows)
 lines = '\n'.join(f'constexpr Units kUnits{hz} = {{{b:#x}, {s:#x}, {t:#x}}};'.ljust(56) + f'// {PANEL[hz]} kHz' for hz, (b, s, t) in units.items())

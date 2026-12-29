@@ -6,6 +6,10 @@
 //   drivers/clk/qcom/clk-rcg2.c sha256 98a2743853b4c4bf11bdf3edba96d813092e100a9da96948008a4fd8bfba464d
 //   drivers/clk/qcom/clk-alpha-pll.c sha256 3e7e2c84dfda96d377ac9cc4dc82b81dde8ec87846b4c549df53e6bf8f6b7d5c
 //   include/drm/drm_fixed.h sha256 b823afbb825492e228c581f60210696dac32ef50c43be3b9d1a3a69041fc0a6d
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hwio.h sha256 89ca70aafd0558e2a1cd17bc8b090664d361671f8e73b166e4b588713b8dbc08
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c sha256 0d71a8c897aae490f63cfc8306a9bf62157a6b3288dbf07e7da06e3a74e45c22
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c sha256 bfba5fb9089248f07e9e43b3dbc5a5a9c791ac24426efa1c237e053b033d8e21
+//   drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_2_glymur.h sha256 36a7304cfd7573eb917e3b9abc937044ca35329ae6184e931c91ad6448b2649a
 #pragma once
 #include <stdint.h>
 
@@ -26,6 +30,16 @@ constexpr uint32_t kSourceN = 0xc;                      // N_REG
 constexpr uint32_t kSourceD = 0x10;                     // D_REG
 constexpr uint32_t kPllL = 0x10;                        // PLL_OFF_L_VAL of the display block's own oscillator (Taycan), which is at the start of its clock block
 constexpr uint32_t kPllAlpha = 0x14;                    // PLL_OFF_ALPHA_VAL, in 1/65536
+constexpr uint32_t kNotes = 0x14;                       // INTR_STATUS, of the display block
+constexpr uint32_t kNotesClear = 0x18;                  // INTR_CLEAR
+constexpr uint32_t kNoteUnderrun = 0x400000;            // intr_underrun of INTF_5, the built-in screen's: a line was due and its pixels were not there
+constexpr uint32_t kNoteFrame = 0x800000;               // intr_vsync of INTF_5
+constexpr uint32_t kIntfUnderrunColour = 0x48;          // INTF_UNDERFLOW_COLOR
+constexpr uint32_t kIntfFetch = 0x170;                  // INTF_PROG_FETCH_START
+constexpr uint32_t kPipeDanger = 0x60;                  // SSPP_DANGER_LUT
+constexpr uint32_t kPipeSafe = 0x64;                    // SSPP_SAFE_LUT
+constexpr uint32_t kPipeOrder = 0x74;                   // SSPP_CREQ_LUT_0, and _1 behind it
+constexpr uint32_t kPipeOrderHow = 0x6c;                // SSPP_QOS_CTRL
 // How the panel's link (four lanes of 2.7 Gbit/s, 24 bits a pixel) packs the pixels: the words for kDpBoundary, kDpUnit and kDpBoundary2,
 // worked out by Linux's own algorithm for the panel's two timings.
 struct Units { uint32_t boundary, unit, boundary2; };

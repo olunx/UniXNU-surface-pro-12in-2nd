@@ -26,8 +26,8 @@
  *                                                picture to memory, 3 the front sensor, 4 the rear one (each about five seconds, with the
  *                                                indicator light's pin), 5 that pin alone for five seconds.
  *     sudo sysctl kern.surface_camera_way=N      how the cameras are described to macOS (package/camera reads it as it starts): 0 as
- *                                                built into the machine, 1 as any added camera is, 2 not at all (macOS has no camera
- *                                                then). By hand only: build aa133c7 ran with 1 and Photo Booth ended by itself all the
+ *                                                cameras of another kind, 1 as added ones, 2 not at all (macOS has no camera then), 3 the
+ *                                                front one as built into the machine (0 until 2026-12-29). By hand only: build aa133c7 ran with 1 and Photo Booth ended by itself all the
  *                                                same; 2 answers whether it does so without a camera. Read as the cameras' program
  *                                                starts: sudo killall SurfaceCamera after a change.
  *     sudo sysctl kern.surface_camera_pattern=N  which colour the sensor's first pixel sees, for the pictures macOS gets (package/camera
@@ -182,7 +182,7 @@ SYSCTL_PROC(_kern, OID_AUTO, surface_inner, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_L
 SYSCTL_PROC(_kern, OID_AUTO, surface_logs_copy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_logs, "I", "The internal disk's logs onto the USB system disk (1)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner_percent, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_inner_far, "I", "The copy onto the internal disk, percent");
 SYSCTL_PROC(_kern, OID_AUTO, surface_windows, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_windows, "I", "The next start goes to Windows, once (1)");
-SYSCTL_INT(_kern, OID_AUTO, surface_camera_way, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_way, 0, "Cameras for macOS described as built in (0), as added cameras (1), or none (2)");
+SYSCTL_INT(_kern, OID_AUTO, surface_camera_way, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_way, 0, "Cameras for macOS described as cameras of another kind (0), as added cameras (1), none (2), or the front one as built in (3)");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_pattern, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_pattern, 0, "The cameras' colour pattern for macOS: 0 the port's own, 1 to 4 by hand");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_mirror, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_mirror, 0, "The front camera's picture as the sensor sees it (0) or turned round left to right (1)");
 SYSCTL_INT(_kern, OID_AUTO, surface_airdrop_near, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_awdl_near_way, 0, "AirDrop's channel beside the network's: 1 while a device is near, 0 never, 2 always");

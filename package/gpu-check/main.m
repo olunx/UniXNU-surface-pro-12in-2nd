@@ -44,6 +44,7 @@ static NSString *const kShaders = @
 "    return t.read(uint2(in.at.xy)) + float4(1.0, 2.0, 3.0, 0.0) / 255.0;\n"
 "}\n"
 "fragment float4 f_fetch(float4 was [[color(0)]]) { return was + float4(1.0, 2.0, 3.0, 0.0) / 255.0; }\n"
+"fragment float4 f_fetch_one(float4 was [[color(0)]], constant float4 &more [[buffer(0)]]) { return was + more; }\n"
 "fragment float4 f_colour(constant float4 &c [[buffer(0)]]) { return c; }\n"
 "fragment float4 f_table(V in [[stage_in]], constant float4 *c [[buffer(0)]]) {\n"
 "    uint2 p = uint2(in.at.xy); return c[(p.x / 4 + (p.y / 4) * 16) & 255];\n"
@@ -188,6 +189,8 @@ static void pixel(const uint8_t *p, MTLPixelFormat format, int *c) {
 }
 static size_t bytesOf(MTLPixelFormat f) { return f == MTLPixelFormatRGBA16Float ? 8 : f == MTLPixelFormatR8Unorm ? 1 : 4; }
 
+static void (^spy)(const uint8_t *data, size_t row, int w, int h);      // one more look at a picture that came out wrong
+
 static void judge(const char *name, const uint8_t *data, size_t row, int w, int h, MTLPixelFormat format, int allowed, Want want) {
     long bad = 0;
     int most = 0, x0 = w, y0 = h, x1 = -1, y1 = -1, first[8] = {0};
@@ -225,6 +228,7 @@ static void judge(const char *name, const uint8_t *data, size_t row, int w, int 
     }
     say(name, [NSString stringWithFormat:@"WRONG in %ld of %ld pixels (%dx%d), by %d at most, box %d,%d-%d,%d, first at %d,%d: %d %d %d, should be %d %d %d, map %s",
                                          bad, (long)w * h, w, h, most, x0, y0, x1, y1, first[0], first[1], first[2], first[3], first[4], first[5], first[6], first[7], map]);
+    if (spy) spy(data, row, w, h);
 }
 // A texture back through a blit into a buffer the CPU reads.
 static void check(const char *name, id<MTLTexture> t, NSUInteger level, int allowed, Want want) {
@@ -513,6 +517,47 @@ static void fetches(int w, int h, const char *name) {
     finish(c);
     check(name, t, 0, 0, ^(int x, int y, int *o) { (void)x; (void)y; o[0] = 16; o[1] = 32; o[2] = 48; });
 }
+// The same, but every draw adds a bit of its own (eight of them red, eight green), so that a wrong picture says which draws are missing: the
+// first ones (their shader was not there yet), the last ones, or here one and there another (they did not wait for each other).
+static void fetchesWhich(int w, int h, const char *name) {
+    id<MTLTexture> t = target(w, h, MTLPixelFormatBGRA8Unorm);
+    id<MTLRenderPipelineState> state = simple(@"f_fetch_one", t.pixelFormat);
+    id<MTLCommandBuffer> c = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:pass(t, YES, MTLClearColorMake(0.0, 0.0, 0.0, 1.0))];
+    if (state) {
+        [e setRenderPipelineState:state];
+        for (int i = 0; i < 16; i++) {
+            float more[4] = {i < 8 ? (float)(1 << i) / 255.0f : 0.0f, i >= 8 ? (float)(1 << (i - 8)) / 255.0f : 0.0f, 0.0f, 0.0f};
+            [e setFragmentBytes:more length:sizeof more atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+    }
+    [e endEncoding];
+    finish(c);
+    spy = ^(const uint8_t *data, size_t row, int width, int height) {
+        static uint32_t seen[65536];
+        memset(seen, 0, sizeof seen);
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            const uint8_t *p = data + (size_t)y * row + (size_t)x * 4;
+            seen[(uint32_t)p[2] | (uint32_t)p[1] << 8]++;
+        }
+        NSMutableString *text = [NSMutableString stringWithString:@"draws that are there (. missing), most frequent first:"];
+        for (int n = 0; n < 4; n++) {
+            uint32_t best = 0;
+            for (uint32_t i = 0; i < 65536; i++) if (seen[i] > seen[best]) best = i;
+            if (!seen[best]) break;
+            char bits[17] = {0};
+            for (int i = 0; i < 16; i++) bits[i] = best >> i & 1 ? "0123456789abcdef"[i] : '.';
+            [text appendFormat:@" %s in %u", bits, seen[best]];
+            seen[best] = 0;
+        }
+        say(name, text);
+    };
+    check(name, t, 0, 0, ^(int x, int y, int *o) { (void)x; (void)y; o[0] = 255; o[1] = 255; o[2] = 0; });
+    spy = nil;
+}
+static void fetchWhich(const char *n) { fetchesWhich(733, 419, n); }
+static void fetchWhichScreen(const char *n) { fetchesWhich(2196, 1464, n); }
 static void fetch(const char *n) { fetches(733, 419, n); }
 static void fetchScreen(const char *n) { fetches(2196, 1464, n); }
 
@@ -726,7 +771,7 @@ static const struct { const char *name; Check run; } kChecks[] = {
     {"chain-one-buffer", chainOne}, {"chain-many-buffers", chainMany}, {"chain-screen", chainScreen},
     {"compute-texture", computes}, {"compute-and-draw", mixed}, {"compute-buffer", bufferWrites},
     {"instances", instances}, {"many-draws", manyDraws}, {"indexed", indexed}, {"parts", parts}, {"blend", blends},
-    {"fetch", fetch}, {"fetch-screen", fetchScreen}, {"resolve-4x", resolves}, {"depth-stencil", depthAndStencil}, {"mip-levels", levels},
+    {"fetch", fetch}, {"fetch-screen", fetchScreen}, {"fetch-which", fetchWhich}, {"fetch-which-screen", fetchWhichScreen}, {"resolve-4x", resolves}, {"depth-stencil", depthAndStencil}, {"mip-levels", levels},
     {"two-targets", twoTargets}, {"constants-4k", constants}, {"letter-atlas", atlas},
     {"surface-drawn", surfaceRead}, {"surface-screen", surfaceScreen}, {"surface-cpu", surfaceWritten},
 };
@@ -740,10 +785,14 @@ int main(int argc, const char *argv[]) {
         NSError *error = nil;
         lib = [dev newLibraryWithSource:kShaders options:nil error:&error];
         if (!lib) { printf("%s: the shaders did not compile: %s\n", dev.name.UTF8String, error.localizedDescription.UTF8String); return 3; }
-        int names = 0;
-        for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "-q")) quiet = 1; else names++;
+        int names = 0, times = 1;                      // -q: only what is wrong; -n 6: all of it six times
+        for (int i = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "-q")) quiet = 1;
+            else if (!strcmp(argv[i], "-n") && i + 1 < argc) times = MAX(1, MIN(50, atoi(argv[++i])));
+            else names++;
+        }
         const CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
-        for (size_t i = 0; i < sizeof kChecks / sizeof kChecks[0]; i++) {
+        for (int turn = 0; turn < times; turn++) for (size_t i = 0; i < sizeof kChecks / sizeof kChecks[0]; i++) {
             bool asked = names == 0;
             for (int k = 1; k < argc; k++) asked |= !strcmp(argv[k], kChecks[i].name);
             if (!asked) continue;

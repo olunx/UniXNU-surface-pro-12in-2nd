@@ -134,6 +134,20 @@ extern "C" int surface_level_off(const char *name)
     return 1;                                               // never asked for here: nothing of ours to take back
 }
 
+// What bcm-voter.c makes of the highest peak and no average (BCM_TCS_CMD: commit, valid, y = 0x3fff), as SurfaceAudio.cpp asks for LP0.
+extern "C" int surface_bus_on(const char *const *names, unsigned count)
+{
+    uint32_t addresses[4], values[4];
+    if (!count || count > 4 || !gController.open(kController, 0x10000)) return -1;
+    for (unsigned i = 0; i < count; ++i) {
+        QcomRpmhResource r = {};
+        if (!resourceOf(names[i], &r)) return -2;
+        addresses[i] = r.address;
+        values[i] = 1u << 30 | 1u << 29 | 0x3fffu;            // each in force by itself: they belong to different groups
+    }
+    return ask(addresses, values, count);
+}
+
 extern "C" int surface_aoss_send(const char *text)
 {
     if (!gMailbox.open(kMailbox, 0x1000) || !gDoorbell.open(kDoorbell, 0x1000)) return -1;

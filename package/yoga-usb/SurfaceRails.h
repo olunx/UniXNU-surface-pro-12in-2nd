@@ -14,6 +14,9 @@ int surface_level_on(const char *name, unsigned level);
 // This processor's request for it withdrawn, if surface_level_on was called for it once only since the start: the request is one for all
 // drivers here, and a second call is another driver's (the cameras ask for "mxc.lvl" and keep it). 0 withdrawn, 1 kept, or the step that failed.
 int surface_level_off(const char *name);
+// Up to four voters of the way to memory ("MM0", "SH0", "MC0") asked for all they have. There is no way back but the next start: what the
+// firmware had asked for cannot be read, and less than that could stop the machine. 0, or the step that failed.
+int surface_bus_on(const char *const *names, unsigned count);
 // One text message ("{class: gpu, res: acd, val: 1}") to its mailbox. 0, or the step that failed. Threads only.
 int surface_aoss_send(const char *text);
 #ifdef __cplusplus
