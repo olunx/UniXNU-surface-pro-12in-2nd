@@ -21,9 +21,14 @@ tree, out = Path(sys.argv[1]), Path(sys.argv[2])
 FILES = {'dp': 'drivers/gpu/drm/msm/dp/dp_reg.h', 'ctrl': 'drivers/gpu/drm/msm/dp/dp_ctrl.c', 'rcg': 'drivers/clk/qcom/clk-rcg2.c',
          'pll': 'drivers/clk/qcom/clk-alpha-pll.c', 'fixed': 'include/drm/drm_fixed.h',
          'hwio': 'drivers/gpu/drm/msm/disp/dpu1/dpu_hwio.h', 'pipe': 'drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c', 'intf': 'drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c',
-         'chip': 'drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_2_glymur.h'}
+         'chip': 'drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_2_glymur.h', 'ctl': 'drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c'}
 text = {k: (tree / v).read_text() for k, v in FILES.items()}
 PANEL = {60: 213460, 90: 320190}                            # kHz of pixels; 2196 of 2356 pixels a line in both
+FOUND = {'m': 2938, 'of': 18581, 'lines': 1510}             # the pixel clock's divider as the firmware leaves it (boots 46 to 51): M of N, of five times the link's 270 MHz
+# Timings to tell apart what the panel does not take at 90 Hz (kern.surface_hz=94): the divider's M, and the lines of a frame. A frame with
+# more lines than the panel's 1510 has them after the picture, which is how a panel that says it follows a varying timing (this one: 24 to
+# 90 Hz) is driven slower; 'plain' asks for the units of the algorithm's first pass, before its search for two alternating fillings.
+PROBES = [(2938, 1510, False), (3305, 1699, False), (4407, 2265, False), (4407, 2265, True), (4407, 1510, True), (3672, 1510, False), (4407, 1510, False)]
 LINK = {'lclk': 270, 'hactive': 2196, 'hporch': 160, 'nlanes': 4, 'bpp': 24}
 
 
@@ -43,7 +48,7 @@ def function(name):                                         # a whole function, 
     return one(r'\n(static [^\n;]*\b' + name + r'\([^;{]*\)\n\{.*?\n\}\n)', 'ctrl')
 
 
-def transfer_units():
+def transfer_units(clocks, plain=False):
     inputs = one(r'\n(struct msm_dp_tu_calc_input \{.*?\n\};)', 'ctrl')
     table = one(r'\n(struct msm_dp_vc_tu_mapping_table \{.*?\n\};)', 'ctrl')
     state = one(r'\n(struct tu_algo_data \{.*?\n\};)', 'ctrl')
@@ -94,18 +99,39 @@ int main(int argc, char **argv)
     return 0;
 }
 ''' % LINK
+    if plain:                                               # the first pass alone: the search that follows it is not entered
+        search = 'if ((tu->diff_abs_fp != 0 &&'
+        if source.count(search) != 1:
+            sys.exit('dp_ctrl.c enters its search another way')
+        source = source.replace(search, 'if (0 && (tu->diff_abs_fp != 0 &&')
     with tempfile.TemporaryDirectory() as work:
         (Path(work) / 'tu.c').write_text(source)
         subprocess.run(['cc', '-std=gnu11', '-O1', '-w', '-Werror=implicit-function-declaration', '-o', f'{work}/tu', f'{work}/tu.c'], check=True)
-        lines = subprocess.run([f'{work}/tu', *(str(k) for k in PANEL.values())], check=True, capture_output=True, text=True).stdout.split('\n')
-    return {hz: tuple(int(v) for v in line.split()) for hz, line in zip(PANEL, lines)}
+        lines = subprocess.run([f'{work}/tu', *(str(k) for k in clocks)], check=True, capture_output=True, text=True).stdout.split('\n')
+    return {khz: tuple(int(v) for v in line.split()) for khz, line in zip(clocks, lines)}
 
 
-units = transfer_units()
-for hz, (boundary, size, second) in units.items():          # sanity: what goes in a unit is what the timing needs
-    need = (size + 1) * PANEL[hz] * LINK['bpp'] / 8 / (LINK['lclk'] * 1000 * LINK['nlanes'])
-    if not (size in range(31, 64) and need <= (boundary & 0xff) <= size + 1 and (boundary & 0xff) - need < 1.01):
-        sys.exit(f'{hz} Hz: {boundary:#x} {size:#x} {second:#x} does not fit the timing ({need:.2f} of {size + 1})')
+def fitting(found):                                         # sanity: what goes in a unit is what the timing needs, and no less
+    for khz, (boundary, size, second) in found.items():
+        need = (size + 1) * khz * LINK['bpp'] / 8 / (LINK['lclk'] * 1000 * LINK['nlanes'])
+        most, alternating = boundary & 0xff, second & 1
+        up, low = (second >> 16 & 0xf, second >> 20 & 0xf) if alternating else (1, 0)
+        mean = (up * most + low * (most - 1)) / (up + low)
+        if alternating and (second >> 1 & 0x7f) != most - 1 or not alternating and second:
+            sys.exit(f'{khz} kHz: {boundary:#x} {size:#x} {second:#x}: the second word is not of the shape expected')
+        if not (size in range(31, 64) and need <= mean <= size + 1 and most - need < 1.01 and (boundary >> 16) in range(1, LINK['hporch'] * LINK['lclk'] * 1000 // khz)):
+            sys.exit(f'{khz} kHz: {boundary:#x} {size:#x} {second:#x} does not fit the timing ({need:.2f} of {size + 1})')
+    return found
+
+
+pixels = lambda m: round(LINK['lclk'] * 5000 * m / FOUND['of'])     # kHz
+if pixels(FOUND['m']) != PANEL[60] or pixels(FOUND['m'] * 3 // 2) != PANEL[90]:
+    sys.exit('the divider found does not make the panel\'s clocks')
+units = {hz: u for hz, u in zip(PANEL, fitting(transfer_units(PANEL.values())).values())}
+searched = fitting(transfer_units(sorted({pixels(m) for m, _, plain in PROBES if not plain})))
+first = fitting(transfer_units(sorted({pixels(m) for m, _, plain in PROBES if plain}), plain=True))
+if searched[PANEL[60]] != units[60] or searched[PANEL[90]] != units[90] or any(u[2] for u in first.values()) or first[PANEL[90]] == units[90]:
+    sys.exit('the probes\' units are not what they are meant to be')
 taycan = one(r'\[CLK_ALPHA_PLL_TYPE_TAYCAN_ELU\] = \{(.*?)\n\t\}', 'pll')
 offset = lambda name: int(re.search(r'\[' + name + r'\] = (0x[0-9a-f]+)', taycan).group(1), 16)
 
@@ -140,10 +166,26 @@ rows = [('kDpStatus2', define('dp', 'REG_DP_INTR_STATUS2'), 'REG_DP_INTR_STATUS2
         ('kIntfUnderrunColour', define('intf', 'INTF_UNDERFLOW_COLOR'), 'INTF_UNDERFLOW_COLOR'),
         ('kIntfFetch', define('intf', 'INTF_PROG_FETCH_START'), 'INTF_PROG_FETCH_START'),
         ('kPipeDanger', define('pipe', 'SSPP_DANGER_LUT'), 'SSPP_DANGER_LUT'), ('kPipeSafe', define('pipe', 'SSPP_SAFE_LUT'), 'SSPP_SAFE_LUT'),
-        ('kPipeOrder', define('pipe', 'SSPP_CREQ_LUT_0'), 'SSPP_CREQ_LUT_0, and _1 behind it'), ('kPipeOrderHow', define('pipe', 'SSPP_QOS_CTRL'), 'SSPP_QOS_CTRL')]
+        ('kPipeOrder', define('pipe', 'SSPP_CREQ_LUT_0'), 'SSPP_CREQ_LUT_0, and _1 behind it'), ('kPipeOrderHow', define('pipe', 'SSPP_QOS_CTRL'), 'SSPP_QOS_CTRL'),
+        ('kCtlFlush', define('ctl', 'CTL_FLUSH'), 'CTL_FLUSH, of a path: which blocks take up what was written for them at the next frame'),
+        ('kCtlFlushIntf', 1 << define('ctl', 'INTF_IDX'), 'INTF_IDX in it: the timing interfaces named in CTL_INTF_FLUSH'),
+        ('kCtlIntfFlush', define('ctl', 'CTL_INTF_FLUSH'), 'CTL_INTF_FLUSH'),
+        ('kCtlScreen', 1 << 5, 'INTF_5 in CTL_INTF_FLUSH and CTL_INTF_ACTIVE (BIT(intf - INTF_0)), the built-in screen\'s'),
+        ('kFoundM', FOUND['m'], 'the pixel clock\'s divider as the firmware leaves it, which the probes below are worked out for'),
+        ('kFoundOf', FOUND['of'], 'and what it divides by')]
+if 'ctx->pending_intf_flush_mask |= BIT(intf - INTF_0);' not in text['ctl'] or 'DPU_REG_WRITE(&ctx->hw, CTL_FLUSH, ctx->pending_flush_mask);' not in text['ctl']:
+    sys.exit('dpu_hw_ctl.c flushes a timing interface another way')
 sums = '\n'.join(f'//   {FILES[k]} sha256 {hashlib.sha256(text[k].encode()).hexdigest()}' for k in FILES)
 body = '\n'.join(f'constexpr uint32_t {n} = {v:#x};'.ljust(56) + f'// {w}' for n, v, w in rows)
 lines = '\n'.join(f'constexpr Units kUnits{hz} = {{{b:#x}, {s:#x}, {t:#x}}};'.ljust(56) + f'// {PANEL[hz]} kHz' for hz, (b, s, t) in units.items())
+probes = []
+for m, down, plain in PROBES:
+    khz = pixels(m)
+    b, s, t = (first if plain else searched)[khz]
+    hz = khz * 1000 / (2356 * down)
+    probes.append(f'    {{{m}, {down}, {khz}, {{{b:#x}, {s:#x}, {t:#x}}}}},'.ljust(56) + f'// {hz:.2f} Hz, {khz * LINK["bpp"] / 8 / (LINK["lclk"] * 10 * LINK["nlanes"]):.1f} % of the link'
+                  + (', first pass' if plain else ', alternating' if t else ''))
+probes = '\n'.join(probes)
 out.write_text(f'''// SPDX-License-Identifier: GPL-2.0-only
 // Generated by tools/gen-surface-hz-tables.py. Do not edit.
 // Sources, all of Linux:
@@ -157,6 +199,12 @@ namespace surfaceHz {{
 // worked out by Linux's own algorithm for the panel's two timings.
 struct Units {{ uint32_t boundary, unit, boundary2; }};
 {lines}
+// Timings to tell apart what the panel does not take at 90 Hz: the divider's M, the lines of a frame (more than 1510: the rest after the
+// picture), the pixel clock in kHz, and the units: Linux's, or those of its algorithm's first pass, which fills every unit alike.
+struct Probe {{ uint32_t m, lines, khz; Units units; }};
+constexpr Probe kProbes[] = {{
+{probes}
+}};
 }}  // namespace surfaceHz
 ''')
-print(f'{out}: {len(rows)} registers, transfer units {units}')
+print(f'{out}: {len(rows)} registers, transfer units {units}, {len(PROBES)} probes')

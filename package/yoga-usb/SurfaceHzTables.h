@@ -10,6 +10,7 @@
 //   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c sha256 0d71a8c897aae490f63cfc8306a9bf62157a6b3288dbf07e7da06e3a74e45c22
 //   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c sha256 bfba5fb9089248f07e9e43b3dbc5a5a9c791ac24426efa1c237e053b033d8e21
 //   drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_2_glymur.h sha256 36a7304cfd7573eb917e3b9abc937044ca35329ae6184e931c91ad6448b2649a
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c sha256 d9c585e20e88d47a79911f15100eec2beaac0a5a6c202f6e80fa30e7fcf79909
 #pragma once
 #include <stdint.h>
 
@@ -45,9 +46,27 @@ constexpr uint32_t kPipeDanger = 0x60;                  // SSPP_DANGER_LUT
 constexpr uint32_t kPipeSafe = 0x64;                    // SSPP_SAFE_LUT
 constexpr uint32_t kPipeOrder = 0x74;                   // SSPP_CREQ_LUT_0, and _1 behind it
 constexpr uint32_t kPipeOrderHow = 0x6c;                // SSPP_QOS_CTRL
+constexpr uint32_t kCtlFlush = 0x18;                    // CTL_FLUSH, of a path: which blocks take up what was written for them at the next frame
+constexpr uint32_t kCtlFlushIntf = 0x80000000;          // INTF_IDX in it: the timing interfaces named in CTL_INTF_FLUSH
+constexpr uint32_t kCtlIntfFlush = 0x110;               // CTL_INTF_FLUSH
+constexpr uint32_t kCtlScreen = 0x20;                   // INTF_5 in CTL_INTF_FLUSH and CTL_INTF_ACTIVE (BIT(intf - INTF_0)), the built-in screen's
+constexpr uint32_t kFoundM = 0xb7a;                     // the pixel clock's divider as the firmware leaves it, which the probes below are worked out for
+constexpr uint32_t kFoundOf = 0x4895;                   // and what it divides by
 // How the panel's link (four lanes of 2.7 Gbit/s, 24 bits a pixel) packs the pixels: the words for kDpBoundary, kDpUnit and kDpBoundary2,
 // worked out by Linux's own algorithm for the panel's two timings.
 struct Units { uint32_t boundary, unit, boundary2; };
 constexpr Units kUnits60 = {0x210023, 0x3a, 0x0};       // 213460 kHz
 constexpr Units kUnits90 = {0xd001e, 0x20, 0x95003b};   // 320190 kHz
+// Timings to tell apart what the panel does not take at 90 Hz: the divider's M, the lines of a frame (more than 1510: the rest after the
+// picture), the pixel clock in kHz, and the units: Linux's, or those of its algorithm's first pass, which fills every unit alike.
+struct Probe { uint32_t m, lines, khz; Units units; };
+constexpr Probe kProbes[] = {
+    {2938, 1510, 213460, {0x210023, 0x3a, 0x0}},        // 60.00 Hz, 59.3 % of the link
+    {3305, 1699, 240124, {0x1b001e, 0x2b, 0x95003b}},   // 59.99 Hz, 66.7 % of the link, alternating
+    {4407, 2265, 320190, {0xd001e, 0x20, 0x95003b}},    // 60.00 Hz, 88.9 % of the link, alternating
+    {4407, 2265, 320190, {0xe0039, 0x3f, 0x0}},         // 60.00 Hz, 88.9 % of the link, first pass
+    {4407, 1510, 320190, {0xe0039, 0x3f, 0x0}},         // 90.00 Hz, 88.9 % of the link, first pass
+    {3672, 1510, 266789, {0x11001a, 0x21, 0x410033}},   // 74.99 Hz, 74.1 % of the link, alternating
+    {4407, 1510, 320190, {0xd001e, 0x20, 0x95003b}},    // 90.00 Hz, 88.9 % of the link, alternating
+};
 }  // namespace surfaceHz

@@ -51,7 +51,7 @@ Read these three parts first; the rest is reference:
 | Auto brightness, auto rotation | 🧪 | The settings are read to the end now and the register is written; the sensors can only appear in the start after that. Not run |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
 | Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right; playback is still decoded by the processor |
-| 90 Hz | 🟡 | The panel can do it, the rate is reached and the link is good, but the picture flickers, the same in all three ways tried. The cause is not found |
+| 90 Hz | 🟡 | The panel can do it, the rate is reached and the link is good, but most of the screen shows bands or a displaced picture. The cause is not found; the next build takes it apart with seven timings |
 
 ### System features
 

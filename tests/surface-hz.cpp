@@ -37,6 +37,8 @@ using namespace surfaceHz;
 static std::map<uint64_t, uint32_t> regs, found;
 static uint32_t m, n;                                              // what the clock really divides by: taken over with the update bit
 static double frames;
+static uint32_t periodNow, flushes;                                // the frame's length the timing interface really counts to; how often its path was told
+static bool lazy, picky, named;                                    // lazy: the interface takes a new period only when its path is told; picky: a panel that makes no picture of units of two fillings; named: CTL_INTF_FLUSH has the screen's bit
 static bool idle, video, panelSlow, silent, stuck, noSums, summing, asleep, sulky, vague, slept, deaf;      // slept: it was put to sleep at some time; deaf: it gives no word of its lanes
 static uint8_t levels[4], spread; static bool clocked; static int patternNow, trainFails; static bool eq, recovered, varies; static double trainedFor; static uint8_t dpcd[0x800];   // the link's training as the panel sees it; trainedFor: the pixel clock it took up then. The link's state; a panel that does not take 90 Hz; one that does not answer; a clock that never updates; one without sums; one that sleeps; one that does not wake; one that shows 90 Hz only when told that the timing may vary
 static struct { uint32_t control, enables, status, out_n, in_n, in_at; bool first; uint8_t out[20], in[20]; } aux;
@@ -46,14 +48,21 @@ static double mhz() { return 1350.0 * m / (m + (~n & 0xffff)); }
 static bool fits()                                                 // the ratio the panel is told, and the units, belong to the clock
 {
     const double told = 270.0 * regs[kDp3 + kDpMvid] / regs[kDp3 + kDpNvid];
-    const Units u = mhz() > 300 ? kUnits90 : kUnits60;
-    return told / mhz() > 0.9999 && told / mhz() < 1.0001 && regs[kDp3 + kDpBoundary] == u.boundary && regs[kDp3 + kDpUnit] == u.unit && regs[kDp3 + kDpBoundary2] == u.boundary2;
+    bool units = false;                                            // one of the sets worked out for this clock
+    for (const Probe &p : kProbes) units |= p.khz > mhz() * 999.9 && p.khz < mhz() * 1000.1 && regs[kDp3 + kDpBoundary] == p.units.boundary && regs[kDp3 + kDpUnit] == p.units.unit && regs[kDp3 + kDpBoundary2] == p.units.boundary2;
+    return told / mhz() > 0.9999 && told / mhz() < 1.0001 && units;
 }
+static uint32_t linesNow() { return periodNow / 1178; }
+static bool listed() { return linesNow() == 1510 && ((mhz() > 213.4 && mhz() < 213.5) || (mhz() > 320.1 && mhz() < 320.3)); }
 static bool shows() { return (regs[kI + kIntfEnable] & 1) && video && fits() && !(panelSlow && mhz() > 300); }
-static void passes(uint64_t us) { now_us += us; if (shows()) frames += double(us) * mhz() / (2356.0 * 1510); }
+static void passes(uint64_t us) { now_us += us; if (shows()) frames += double(us) * mhz() / (2.0 * periodNow); }
 static bool ticks(uint32_t r) { const uint32_t v = regs[kDispcc + r]; return (v & 1) && !(v >> 31); }
 // The panel's own controller has taken up the timing that is on the link: trained with it, or told to follow whatever comes.
-static bool follows() { return shows() && !asleep && (trainedFor == mhz() || varies) && !(vague && mhz() > 300 && !varies); }
+// A timing that is not in its list it follows only when told that the timing may vary, and never one whose lines are not what the link says.
+static bool follows()
+{
+    return shows() && !asleep && (trainedFor == mhz() || varies) && !(vague && mhz() > 300 && !varies) && (listed() || varies) && regs[kDp3 + kDpTotal] >> 16 == linesNow() && !(picky && (regs[kDp3 + kDpBoundary2] & 1));
+}
 static uint32_t notes()
 {
     return regs[kDp3 + kDpStatus2];
@@ -64,6 +73,7 @@ extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *p, uint32_t *out, u
     if (at >= kDispcc && at < kDispcc + 0x10000) { *out = regs[at]; return true; }
     if (at == kDpu + kNotes) { *out = shows() ? kNoteFrame | 0x101 : 0x101; return true; }
     for (const uint32_t p : kPipes) if (at >= kDpu + p && at < kDpu + p + 0x100) { assert(ticks(kDispMdp)); *out = regs[at]; return true; }
+    for (const uint32_t c : kCtls) if (at == kDpu + c + kCtlIntf) { assert(ticks(kDispMdp)); *out = regs[at]; return true; }
     if (at >= kI && at < kI + 0x300) { assert(ticks(kDispAhb) && ticks(kDispMdp)); *out = at == kI + kIntfFrames ? uint32_t(frames) : at == kI + kIntfStatus ? regs[kI + kIntfEnable] & 1 : regs[at]; return true; }
     assert(at >= kDp3 && at < kDp3 + 0x2000 && ticks(kDispLink) && ticks(kDispLinkBus) && ticks(kDispAux));
     const uint32_t r = uint32_t(at - kDp3);
@@ -79,6 +89,9 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
     if (at == kP) { assert(still && v == (regs[at] | 1)); if (stuck) regs[at] |= 1; else { m = regs[kP + kSourceM]; n = regs[kP + kSourceN]; } return true; }
     if (at == kDpu + kNotesClear) { assert(!(v & ~(kNoteUnderrun | kNoteFrame))); return true; }                                            // nobody else's notes
     if (at == kI + kIntfEnable) { assert(v ? video : idle); regs[at] = v; return true; }
+    if (at == kI + kIntfVperiod) { assert(still && v % 1178 == 0 && v / 1178 >= 1510); regs[at] = v; if (!lazy) periodNow = v; return true; }     // never fewer lines than the picture and its blanking
+    if (at == kDpu + kCtls[2] + kCtlIntfFlush) { assert(v == kCtlScreen); named = true; return true; }                                        // the screen's own path, its own interface, nothing else
+    if (at == kDpu + kCtls[2] + kCtlFlush) { assert(v == kCtlFlushIntf && named); named = false; periodNow = regs[kI + kIntfVperiod]; ++flushes; return true; }
     const uint32_t r = uint32_t(at - kDp3);
     if (r == kDpMainLink) {                                 // the sender's reset takes some of its words along
         assert(still || !video);
@@ -86,6 +99,7 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
         regs[at] = v; return true;
     }
     if (r == kDpMvid || r == kDpBoundary || r == kDpUnit || r == kDpBoundary2) { assert(still); regs[at] = v; return true; }
+    if (r == kDpTotal) { assert(still && (v & 0xffff) == 2356); regs[at] = v; return true; }
     if (r == kDpState) {
         assert(v == kDpPushIdle || v == kDpSendVideo || ((!v || v == kDpPattern1 || v == kDpPattern4) && !(regs[kI + kIntfEnable] & 1)));
         // A panel that hears nothing over the side channel locks to the patterns themselves, the first and then the other, if it is awake.
@@ -129,10 +143,12 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
                 return true;
             }
             uint8_t in[16] = {};
-            memcpy(in, dpcd + where, n);
+            if (where + n <= sizeof dpcd) memcpy(in, dpcd + where, n);
             if (where == 0x240) { const uint8_t sums[7] = {7, 1, 2, 3, 4, 5, uint8_t((noSums ? 0 : 0x20) | (summing && follows() ? 3 : 0))}; memcpy(in, sums, 7); }
             else if (where == 0x202) { in[0] = in[1] = deaf ? 0 : eq ? 0x77 : recovered ? 0x11 : 0; in[2] = eq && !deaf; }
             else if (where == 0x200) { const uint8_t good[8] = {0x41, 0, 0x77, 0x77, 0x81, 1, 0, 0}, lost[8] = {0x41, 0, 0x77, 0x77, 0x80, 0, 0, 0}; memcpy(in, shows() && eq ? good : lost, 8); }
+            else if (where == 0x70 || where == 0x170 || where == 0x2006 || where == 0xb0 || where == 0x60) assert(n <= 3);
+            else if (where == 0x210) { assert(n == 8); const uint8_t none[8] = {0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80}; memcpy(in, none, 8); }
             else assert(where == 0x100 || where == 0x103 || where == 0x107 || where == 0x10a);
             memcpy(aux.in, in, n);
             aux.in_n = n;
@@ -158,6 +174,8 @@ static void begin()
     regs[kDp3 + kDpMvid] = 0x72c4; regs[kDp3 + kDpNvid] = 0x912a; regs[kDp3 + kDpBoundary] = kUnits60.boundary; regs[kDp3 + kDpUnit] = kUnits60.unit; regs[kDp3 + kDpBoundary2] = kUnits60.boundary2;
     regs[kDpu + kPipes[1] + kPipeSize] = 0x5b80894; regs[kDpu + kPipes[1] + kPipeAddress] = 0x9000;
     regs[kDp3 + kDpMainLink] = kDpLinkOn; regs[kDp3 + kDpReady] = 1; trainedFor = mhz();
+    regs[kDp3 + kDpTotal] = 1510u << 16 | 2356; periodNow = regs[kI + kIntfVperiod]; regs[kDpu + kCtls[2] + kCtlIntf] = kCtlScreen | 2; regs[kDpu + kCtls[0] + kCtlIntf] = 2;      // the screen's path is the third; another interface is on it too
+    flushes = 0; lazy = picky = named = false; gFlush = false; dpcd[0x70] = 1; dpcd[0x71] = 3;
     aux.control = 1; gNow = 60; gHaveFound = false;
     found = regs;
 }
@@ -224,7 +242,7 @@ int main()
     // A panel whose registers do not say how it was trained: what boot 46 read.
     begin(); dpcd[0x100] = 0; assert(!surface_hz_set(91) && said("as it was (NOT heard, boot 46's): 0a 84, levels 00 00 00 00, spread 00, eDP 01") && surface_hz_now() == 90 && follows() && !surface_hz_set(60)); asFound();
     // Nothing to go back from; not a rate.
-    begin(); assert(!surface_hz_set(60) && said("nothing was changed") && surface_hz_set(120) == 1 && surface_hz_set(94) == 1 && surface_hz_set(89) == 1); asFound();
+    begin(); assert(!surface_hz_set(60) && said("nothing was changed") && surface_hz_set(120) == 1 && surface_hz_set(95) == 1 && surface_hz_set(89) == 1); asFound();
     // A panel that loses the picture at 90 Hz: back at once.
     begin(); panelSlow = true; const uint64_t then = now_us; assert(!surface_hz_set(91) && said("0.0 Hz now: it does not; back") && said("LOST") && now_us - then < 7000000); asFound(); assert(follows());
     // A training that fails: at 90 Hz back at once; on the way back tried again, four times at most.
@@ -242,5 +260,34 @@ int main()
     begin(); regs[kP + kSourceM]++; assert(!surface_hz_set(90) && said("half as much again"));
     // A clock that never takes the new divider: the rate stays, so it is seen and put back.
     begin(); stuck = true; assert(!surface_hz_set(90) && said("clock NOT taken") && said("it does not; back"));
+    // The seven timings (94), each for about four seconds, then every word as it was. The interface takes the new period by itself: its path is not told.
+    begin();
+    { const uint64_t at = now_us; assert(!surface_hz_set(94) && now_us - at > 24000000 && now_us - at < 45000000); }
+    asFound(); assert(follows() && !flushes && !gFlush && !said("its path told") && !said("NOT") && !said("FAILED") && !said("LOST") && periodNow == found[kI + kIntfVperiod]);
+    assert(said("timing 1 of 7: 213460 kHz of pixels, frames of 1510 lines, units 210023 3a 0: link good, 60.0 Hz counted, 60.0 due"));
+    assert(said("timing 2 of 7: 240124 kHz of pixels, frames of 1699 lines, units 1b001e 2b 95003b, the timing may vary: link good, 60.0 Hz counted, 59.9 due"));
+    assert(said("timing 3 of 7: 320190 kHz of pixels, frames of 2265 lines, units d001e 20 95003b, the timing may vary: link good, 60.0 Hz counted, 60.0 due"));
+    assert(said("timing 4 of 7: 320190 kHz of pixels, frames of 2265 lines, units e0039 3f 0, the timing may vary: link good, 60.0 Hz counted, 60.0 due"));
+    assert(said("timing 5 of 7: 320190 kHz of pixels, frames of 1510 lines, units e0039 3f 0: link good, 90.0 Hz counted, 90.0 due"));
+    assert(said("timing 6 of 7: 266789 kHz of pixels, frames of 1510 lines, units 11001a 21 410033, the timing may vary: link good, 75.0 Hz counted, 74.9 due"));
+    assert(said("timing 7 of 7: 320190 kHz of pixels, frames of 1510 lines, units d001e 20 95003b: link good, 90.0 Hz counted, 90.0 due"));
+    assert(said("the panel (heard): self refresh 01 03, set 00, state 00 00 00; replay 00 00; compression 00 00"));
+    assert(said("timing 7 of 7: symbols the panel could not read: lanes 8000 8000 8000 8000") && said("back at the firmware's timing: pixels missing at 0 of") && !said("-2 of 11") && !said("-1 of 11"));
+    // A panel that makes no picture of units of two fillings: its checksums say which timings those are.
+    begin(); picky = true; assert(!surface_hz_set(94));
+    for (unsigned n = 1; n <= 7; ++n) {
+        char name[40]; snprintf(name, sizeof name, "timing %u of 7: pixels missing", n);
+        const size_t at = lines.find(name), end = lines.find('\n', at);
+        assert(at != std::string::npos && (lines.substr(at, end - at).find("-2 of 11") != std::string::npos) == (n == 2 || n == 3 || n == 6 || n == 7));
+    }
+    asFound(); assert(follows());
+    // An interface that takes a new period only when its path is told: seen at the first longer frame by the rate, told, and from then on with every change, the way back included.
+    begin(); lazy = true; assert(!surface_hz_set(94) && said("timing 2 of 7: 67.0 Hz with the new period only written; its path told (done): 60.0 Hz") && gFlush && flushes == 3);
+    assert(said("timing 3 of 7: 320190 kHz of pixels, frames of 2265 lines, units d001e 20 95003b, the timing may vary: link good, 60.0 Hz counted, 60.0 due") && said("timing 5 of 7: 320190 kHz of pixels, frames of 1510 lines, units e0039 3f 0: link good, 90.0 Hz counted"));
+    asFound(); assert(follows() && periodNow == found[kI + kIntfVperiod] && lines.find("its path told") == lines.rfind("its path told"));
+    // No path with the screen's interface on it: said, and the rest goes on; a clock that is not the one the timings were worked out for: not begun.
+    begin(); lazy = true; regs[kDpu + kCtls[2] + kCtlIntf] = 2; found = regs; assert(!surface_hz_set(94) && said("its path told (NOT found)") && !flushes && said("timing 7 of 7: 320190 kHz"));
+    begin(); regs[kP + kSourceM] += 2; m += 2; regs[kDp3 + kDpMvid] += 20; found = regs; assert(!surface_hz_set(94) && said("timings: not done: the firmware's clock or frame is not the one they were worked out for") && !said("timing 1 of 7") && !said("trained anew"));
+    for (auto &r : regs) assert(r.first == kDp3 + kDpStatus2 || r.first == kDp3 + kDpReady || r.second == found[r.first]);
     puts("PASS: the built-in screen at 90 Hz: tried and taken back, kept, refused, and given up when the panel does not follow");
 }

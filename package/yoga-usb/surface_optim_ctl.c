@@ -44,7 +44,7 @@
  *                                                1 its channel beside the network's while a device is near, a minute at the most; 0 short
  *                                                visits alone, as before; 2 beside the network's all the time AirDrop is on (slower network).
  *     sudo sysctl kern.surface_hz=90             the built-in screen at 90 Hz for 20 seconds, then back (SurfaceHz.cpp); 91 and 92 stay there, 60 goes
- *                                                back; 93 a try with the panel put to sleep first. macOS still draws 60 pictures a second: this is about the panel. Reads the rate now.
+ *                                                back; 93 a try with the panel put to sleep first; 94 seven timings of four seconds each, to tell apart what the panel does not take. macOS still draws 60 pictures a second: this is about the panel. Reads the rate now.
  *     sudo sysctl kern.surface_video=N           the video unit by hand, once (SurfaceVideo.cpp): 1 power, 2 its view of the memory, 3 its firmware,
  *                                                4 one small picture decoded; all of it taken back at the end. Reads how far the last run came,
  *                                                or minus the reason it did not. macOS's playback does not use the unit yet.
@@ -236,5 +236,5 @@ surface_sleep_save SYSCTL_HANDLER_ARGS
 }
 
 SYSCTL_PROC(_kern, OID_AUTO, surface_sleep_save, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_sleep_save, "I", "What is switched off while the system sleeps: 0 to 4");
-SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 and 92 stay, 93 tries with a sleep, 60 goes back");
+SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 and 92 stay, 93 tries with a sleep, 94 tries seven timings, 60 goes back");
 SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded");

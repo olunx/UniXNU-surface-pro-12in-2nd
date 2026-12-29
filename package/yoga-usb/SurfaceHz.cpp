@@ -5,6 +5,7 @@
 //     sudo sysctl kern.surface_hz=91     stay there, the first part's way, until kern.surface_hz=60 or the next start; macOS is told of 90 refreshes a second
 //     sudo sysctl kern.surface_hz=92     the same, the second part's way
 //     sudo sysctl kern.surface_hz=93     one more try of eight seconds, with the panel put to sleep before the change; then back
+//     sudo sysctl kern.surface_hz=94     seven timings of four seconds each, to tell apart what the panel does not take (below); then back
 //     sudo sysctl kern.surface_hz=60     back
 //
 // The picture is the firmware's and stays it: same memory, same path, same timing interface. The panel's own list (read in boot 46) has two
@@ -34,6 +35,21 @@
 // four times at most.
 // Linux does not put a built-in panel to sleep for this (D3 is for a dock whose monitor is gone). Whether this panel's own controller needs it
 // to take a new timing up is not known, and what a panel does on waking is its own affair, so that is a try by itself (93) and no part of the first.
+//
+// Third time on the machine (build 4ee52ed, 2026-12-29): the link trained anew every time and the panel said lock and sync, with and without the
+// varying timing and after a sleep; still no checksums at 90 Hz, and to the owner bands or a displaced picture over three quarters of the screen,
+// drawn again and again. So the panel gets a stream it reports as good and does not make a picture of. Its capabilities (boot 46) leave no other
+// link to try: 2.7 Gbit/s is the fastest of its four rates. What 90 Hz changes against 60 is three things at once, and 94 takes them apart,
+// each timing judged by the panel's own checksums and by the eye:
+//     the link's filling (59 % at 60 Hz, 89 % at 90), which alone decides how the units are packed: the 90 Hz clock with half as many lines
+//     again after the picture is 60 pictures a second packed exactly as at 90;
+//     units of two alternating fillings, which Linux's algorithm gives for every clock but the firmware's own and which this sender has never
+//     been seen to send: a clock an eighth faster with an eighth more lines has them at 67 % filling and 60 pictures a second; and the units
+//     of the algorithm's first pass, all filled alike, are tried at 90 Hz and in the long frame;
+//     the frame's length in time: 75 Hz lies between.
+// Timings that are not in the panel's list go out with the panel told that the timing may vary. A frame's lines are in the timing interface's
+// period and in what the link tells the panel (REG_DP_TOTAL_HOR_VER); should the interface not take a new period up by itself, its path is
+// told to (CTL_FLUSH, as Linux does at every mode set), and from then on with every change of it.
 #include "SurfaceLook.h"
 #include "SurfaceLookTables.h"
 #include "SurfaceHzTables.h"
@@ -99,7 +115,8 @@ uint32_t sideRead(void *c, uint32_t at) { return static_cast<const Block *>(c)->
 void sideWrite(void *c, uint32_t at, uint32_t v) { static_cast<const Block *>(c)->write(at, v); }
 void sideWait(void *, uint32_t us) { if (us >= 1000) IOSleep((us + 999) / 1000); else IODelay(us); }
 
-struct Words { uint32_t m, n, video, boundary, unit, boundary2; };   // all that differs between the two rates
+struct Words { uint32_t m, n, video, boundary, unit, boundary2, period, total; };   // all that differs between the timings: the clock, what the link is told of it, its units, a frame's lines
+bool gFlush;                                                // the timing interface takes a new period only when its path is told
 Words gFound;                                               // the firmware's, taken before the first change
 bool gHaveFound;
 volatile int gNow = 60, gWanted, gBusy;
@@ -107,6 +124,8 @@ volatile int gNow = 60, gWanted, gBusy;
 constexpr uint32_t kAcross = 2356, kDown = 1510;            // the panel's timing, blanking included, in both rates
 constexpr uint32_t kTestStart = 0x270, kTestSums = 0x240, kTestCan = 0x20;     // DisplayPort's TEST_SINK, TEST_CRC_R_CR and (at 0x246) TEST_CRC_SUPPORTED
 constexpr uint32_t kRateSet = 0x100, kPatternSet = 0x102, kSpreadSet = 0x107, kEdpSet = 0x10a, kLaneStatus = 0x202, kPowerSet = 0x600;    // LINK_BW_SET, TRAINING_PATTERN_SET (the lanes' levels follow it), DOWNSPREAD_CTRL, EDP_CONFIGURATION_SET, LANE0_1_STATUS, SET_POWER
+constexpr uint32_t kLaneErrors = 0x210;                     // SYMBOL_ERROR_COUNT_LANE0, two bytes a lane
+constexpr uint32_t kSelfRefresh = 0x70, kSelfRefreshSet = 0x170, kSelfRefreshState = 0x2006, kReplay = 0xb0, kPacked = 0x60;   // PSR_SUPPORT and its capabilities, PSR_EN_CFG, PSR_ERROR_STATUS to PSR_STATUS, PANEL_REPLAY_CAP, DSC_SUPPORT
 constexpr uint8_t kMayVary = 0x80;                          // MSA_TIMING_PAR_IGNORE_EN, in DOWNSPREAD_CTRL
 constexpr uint32_t kCoreNeeded = 313000;                    // kHz: a full-width picture of kDown lines 90 times a second, and Linux's 5 % on top
 
@@ -118,7 +137,19 @@ struct Screen {
     explicit operator bool() const { return clocks && dpu && link; }
     Words words() const
     {
-        return {clocks.read(kDispPixelSource + kSourceM) & 0xffff, clocks.read(kDispPixelSource + kSourceN) & 0xffff, link.read(kDpMvid), link.read(kDpBoundary), link.read(kDpUnit), link.read(kDpBoundary2)};
+        return {clocks.read(kDispPixelSource + kSourceM) & 0xffff, clocks.read(kDispPixelSource + kSourceN) & 0xffff, link.read(kDpMvid), link.read(kDpBoundary), link.read(kDpUnit), link.read(kDpBoundary2),
+                dpu.read(kIntf + kIntfVperiod), link.read(kDpTotal)};
+    }
+    // The screen's path told to take up what was written for its timing interface, at the next frame (Linux: dpu_hw_ctl_trigger_flush_v1).
+    bool flush() const
+    {
+        for (const uint32_t c : kCtls) {
+            if (!(dpu.read(c + kCtlIntf) & kCtlScreen)) continue;
+            dpu.write(c + kCtlIntfFlush, kCtlScreen);
+            dpu.write(c + kCtlFlush, kCtlFlushIntf);
+            return !gFaults;
+        }
+        return false;
     }
     // Tenths of a hertz, from the timing interface's own count of frames.
     uint32_t rate(unsigned ms) const
@@ -227,6 +258,11 @@ struct Screen {
         link.write(kDpBoundary, w.boundary);
         link.write(kDpUnit, w.unit);
         link.write(kDpBoundary2, w.boundary2);
+        if (dpu.read(kIntf + kIntfVperiod) != w.period) {   // a frame of other length: only the 94 timings, and the way back from them
+            dpu.write(kIntf + kIntfVperiod, w.period);
+            if (gFlush) (void)flush();
+        }
+        if (link.read(kDpTotal) != w.total) link.write(kDpTotal, w.total);
         bool awake = false;                                 // Linux's first step of every start; a panel asleep may miss the first calls
         for (unsigned n = 0; n < 5 && !awake; ++n) if (!(awake = tell(kPowerSet, 1))) IOSleep(4);
         IOSleep(how == Slept ? 20 : 2);
@@ -283,6 +319,21 @@ struct Screen {
         (void)tell(kTestStart, 0);
         return well ? differ : -2;
     }
+    // The panel's count of symbols it could not read, lane by lane, since it was last asked (SYMBOL_ERROR_COUNT_LANE0 and on; bit 15: the count is valid).
+    void errors(const char *what) const
+    {
+        uint8_t said[8] = {};
+        const bool heard = ask(1, kLaneErrors, said, 8);
+        IOLog("Surface 90 Hz: %s: symbols the panel could not read: %s %x %x %x %x\n", what, heard ? "lanes" : "NOT heard", said[0] | said[1] << 8, said[2] | said[3] << 8, said[4] | said[5] << 8, said[6] | said[7] << 8);
+    }
+    // What else the panel can do with a picture, and has been set to: asked once, for what the next step has to reckon with.
+    void abilities() const
+    {
+        uint8_t self[2] = {}, set = 0, state[3] = {}, replay[2] = {}, packed[2] = {};
+        const bool heard = ask(1, kSelfRefresh, self, 2) && ask(1, kSelfRefreshSet, &set, 1) && ask(1, kSelfRefreshState, state, 3) && ask(1, kReplay, replay, 2) && ask(1, kPacked, packed, 2);
+        IOLog("Surface 90 Hz: the panel (%s): self refresh %02x %02x, set %02x, state %02x %02x %02x; replay %02x %02x; compression %02x %02x\n", heard ? "heard" : "NOT all heard", self[0], self[1], set, state[0], state[1], state[2],
+              replay[0], replay[1], packed[0], packed[1]);
+    }
     void part(const char *what, unsigned ms) const
     {
         const Count c = watch(ms);
@@ -338,7 +389,7 @@ void body(void *, wait_result_t)
             gFound = s.words();
             gHaveFound = true;
             const uint32_t m = gFound.m * 3 / 2, of = (~gFound.n & 0xffff) + gFound.m;
-            const Words fast = {m, ~(of - m) & 0xffff, gFound.video * 3 / 2, kUnits90.boundary, kUnits90.unit, kUnits90.boundary2};
+            const Words fast = {m, ~(of - m) & 0xffff, gFound.video * 3 / 2, kUnits90.boundary, kUnits90.unit, kUnits90.boundary2, gFound.period, gFound.total};
             const uint32_t before = s.rate(1000);
             s.part("at 60 Hz", 1000);
             const auto reach = [&](Screen::How how, const char *what) {
@@ -356,6 +407,39 @@ void body(void *, wait_result_t)
             } else if (wanted == 93) {
                 if (reach(Screen::Slept, "the panel put to sleep first")) s.part("after a sleep", 7000);
                 s.home(gFound);
+            } else if (wanted == 94) {
+                if (gFound.m != kFoundM || of != kFoundOf || gFound.video % gFound.m || gFound.period % kDown || gFound.total >> 16 != kDown) IOLog("Surface 90 Hz: timings: not done: the firmware's clock or frame is not the one they were worked out for\n");
+                else {
+                    const unsigned count = sizeof(kProbes) / sizeof(kProbes[0]);
+                    uint32_t period = gFound.period;
+                    s.abilities();
+                    for (unsigned n = 0; n < count && !gFaults; ++n) {
+                        const Probe &p = kProbes[n];
+                        const bool listed = p.lines == kDown && (p.m == kFoundM || p.m == kFoundM * 3 / 2);
+                        const Words w = {p.m, ~(of - p.m) & 0xffff, gFound.video / gFound.m * p.m, p.units.boundary, p.units.unit, p.units.boundary2, gFound.period / kDown * p.lines, (gFound.total & 0xffff) | p.lines << 16};
+                        const uint32_t due = static_cast<uint32_t>(p.khz * 10000ull / (kAcross * p.lines));
+                        char name[24];
+                        snprintf(name, sizeof(name), "timing %u of %u", n + 1, count);
+                        const bool trained = s.put(w, name, listed ? Screen::Trained : Screen::Varying);
+                        uint32_t counted = s.rate(1000);
+                        if (w.period != period && (counted * 100 < due * 97 || counted * 100 > due * 103)) {      // the frame's new length was not taken up
+                            const bool told = s.flush();
+                            const uint32_t first = counted;
+                            counted = s.rate(1000);
+                            IOLog("Surface 90 Hz: %s: %u.%u Hz with the new period %s; its path told (%s): %u.%u Hz\n", name, first / 10, first % 10, gFlush ? "written and its path told before the start" : "only written",
+                                  told ? "done" : "NOT found", counted / 10, counted % 10);
+                            gFlush = gFlush || told;
+                        }
+                        period = w.period;
+                        const bool content = s.panelContent();
+                        IOLog("Surface 90 Hz: %s: %u kHz of pixels, frames of %u lines, units %x %x %x%s: link %s, %u.%u Hz counted, %u.%u due\n", name, p.khz, p.lines, p.units.boundary, p.units.unit, p.units.boundary2,
+                              listed ? "" : ", the timing may vary", trained && content ? "good" : "NOT good", counted / 10, counted % 10, due / 10, due % 10);
+                        s.part(name, 2000);
+                        s.errors(name);
+                    }
+                    s.home(gFound);
+                    s.part("back at the firmware's timing", 1000);
+                }
             } else if (reach(wanted == 92 ? Screen::Varying : Screen::Trained, "to 90 Hz")) {
                 gNow = 90;
                 s.part("at 90 Hz, to stay", 3000);
@@ -375,10 +459,10 @@ void body(void *, wait_result_t)
 }
 }  // namespace
 
-// 60, 90 (20 seconds), 91 or 92 (stay), 93 (8 seconds). 0 done or on its way, 1 not one of these, 2 the one before is still under way.
+// 60, 90 (20 seconds), 91 or 92 (stay), 93 (8 seconds), 94 (seven timings, half a minute). 0 done or on its way, 1 not one of these, 2 the one before is still under way.
 extern "C" int surface_hz_set(int wanted)
 {
-    if (wanted != 60 && (wanted < 90 || wanted > 93)) return 1;
+    if (wanted != 60 && (wanted < 90 || wanted > 94)) return 1;
     int idle = 0;
     if (!__atomic_compare_exchange_n(&gBusy, &idle, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 2;
     gWanted = wanted;

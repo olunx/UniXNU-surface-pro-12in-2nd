@@ -20,7 +20,7 @@ typedef struct thread *thread_t;
 enum { KERN_SUCCESS = 0, kIOMapAnywhere = 1, kIOMapInhibitCache = 2 };
 extern "C" { void IOLog(const char *, ...) __attribute__((format(printf, 1, 2))); void IOSleep(unsigned); void IODelay(unsigned); uint64_t mach_absolute_time(void);
 void absolutetime_to_nanoseconds(uint64_t, uint64_t *); void thread_deallocate(thread_t); thread_t current_thread(void); kern_return_t thread_terminate(thread_t);
-kern_return_t kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *); }
+kern_return_t kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *); int snprintf(char *, size_t, const char *, ...) __attribute__((format(printf, 3, 4))); }
 struct IOMemoryMap { uint64_t getVirtualAddress(); void release(); };
 struct IODeviceMemory { static IODeviceMemory *withRange(uint64_t, uint64_t); IOMemoryMap *map(unsigned); void release(); };
 STUB
