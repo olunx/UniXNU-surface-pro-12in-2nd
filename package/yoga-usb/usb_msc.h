@@ -28,6 +28,9 @@ int yoga_usb_msc_read(struct yoga_usb_msc *msc, uint32_t lba, uint32_t sectors);
 int yoga_usb_msc_write(struct yoga_usb_msc *msc, uint32_t lba, uint32_t sectors);
 int yoga_usb_msc_sync(struct yoga_usb_msc *msc);
 void yoga_usb_msc_clear(struct yoga_usb_msc *msc);
+/* The disk's link to rest for a sleep of the system, after its cache is written out, and back. 0, or the step that failed. */
+int yoga_usb_msc_rest(struct yoga_usb_msc *msc);
+int yoga_usb_msc_wake(struct yoga_usb_msc *msc);
 
 #ifdef __cplusplus
 }

@@ -45,12 +45,16 @@ extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_
 int surface_hz_set(int wanted);
 int surface_hz_now(void);
 unsigned surface_hz_tick(void);
+int surface_screen_rest_ready(void);
+int surface_screen_rest(int rest);
+void surface_screen_rest_report(void);
 }
 
 using namespace surfaceLook;
 using namespace surfaceHz;
 namespace {
 uint32_t gFaults;                                           // accesses that did not answer
+bool gMayNotSleep;                                          // the last core on its way into a sleep of the system or out of it (surface_screen_rest)
 class Block {
     IOMemoryMap *map = nullptr;
     volatile uint8_t *at = nullptr;
@@ -62,7 +66,9 @@ public:
         if (memory) memory->release();
         if (map) at = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
     }
+    explicit Block(volatile uint8_t *mapped) : at(mapped) {}      // somebody else's, for the length of a call
     ~Block() { if (map) map->release(); }
+    volatile uint8_t *keep() { map = nullptr; return at; }       // stays mapped
     explicit operator bool() const { return at != nullptr; }
     uint32_t read(uint32_t offset) const
     {
@@ -98,8 +104,11 @@ constexpr uint32_t kAcross = 2356, kDown = 1510;            // the panel's timin
 constexpr uint32_t kTestStart = 0x270, kTestSums = 0x240, kTestCan = 0x20;     // DisplayPort's TEST_SINK, TEST_CRC_R_CR and (at 0x246) TEST_CRC_SUPPORTED
 constexpr uint32_t kCoreNeeded = 313000;                    // kHz: a full-width picture of kDown lines 90 times a second, and Linux's 5 % on top
 
+struct Kept { volatile uint8_t *clocks, *dpu, *link; } gKept;
 struct Screen {
-    Block clocks{kDispcc, 0x10000}, dpu{kDpu, 0x93000}, link{kDp3, 0x2000};
+    Block clocks, dpu, link;
+    Screen() : clocks{kDispcc, 0x10000}, dpu{kDpu, 0x93000}, link{kDp3, 0x2000} {}
+    explicit Screen(const Kept &k) : clocks{k.clocks}, dpu{k.dpu}, link{k.link} {}
     explicit operator bool() const { return clocks && dpu && link; }
     Words words() const
     {
@@ -119,7 +128,8 @@ struct Screen {
     {
         for (unsigned n = 0; n < ms && !gFaults; ++n) {
             if ((b.read(at) & mask) == value) return true;
-            IOSleep(1);
+            if (gMayNotSleep) IODelay(1000);
+            else IOSleep(1);
         }
         return (b.read(at) & mask) == value && !gFaults;
     }
@@ -349,6 +359,97 @@ extern "C" int surface_hz_set(int wanted)
     return 0;
 }
 extern "C" int surface_hz_now(void) { return gNow; }
+
+// ---- The picture off for the length of a sleep of the system (kern.surface_sleep_save, SurfaceSave.cpp) ------------------------------------------
+// With the panel's light out the display block went on fetching the picture from memory sixty times a second and the link went on sending
+// it, all through every sleep. The first half of the way to 90 Hz and back stops both (put() above; boot 50 ran it four times on the
+// machine): the link sends its idle pattern, the timing interface ends at a frame's end, and without it nothing is fetched. The link keeps
+// its training, so coming back is the second half: send video, start the interface. Clocks, the panel's own power and the link's
+// lanes stay on: those need the link trained anew, which this port cannot do yet.
+// Called on the last core with interrupts masked, so nothing here sleeps, maps or logs. 0 done; -1 not made ready, -2 90 Hz is being tried,
+// -3 the picture does not run (or one of its clocks), -4 it would not stop and was started again, -5 it did not come back.
+namespace {
+struct ScreenNap { int why; unsigned stopUs, startUs, tries, frames; bool down; } gNap;
+uint64_t microseconds() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000; }
+bool halt(const Screen &s)
+{
+    s.takeBack();
+    s.link.write(kDpState, kDpPushIdle);
+    const bool idle = s.wait(s.link, kDpStatus2, kDpIdleSent, kDpIdleSent, 60);
+    s.dpu.write(kIntf + kIntfEnable, 0);
+    return s.wait(s.dpu, kIntf + kIntfStatus, 1, 0, 60) && idle;
+}
+bool go(const Screen &s)
+{
+    s.takeBack();
+    s.link.write(kDpState, kDpSendVideo);
+    const bool video = s.wait(s.link, kDpStatus2, kDpVideoReady, kDpVideoReady, 60);
+    const uint32_t before = s.dpu.read(kIntf + kIntfFrames);
+    s.dpu.write(kIntf + kIntfEnable, 1);
+    for (unsigned n = 0; n < 100 && !gFaults; ++n) {        // two frames begun: it runs
+        gNap.frames = s.dpu.read(kIntf + kIntfFrames) - before;
+        if (gNap.frames >= 2) return video;
+        IODelay(1000);
+    }
+    return false;
+}
+}
+extern "C" int surface_screen_rest_ready(void)
+{
+    if (gKept.clocks) return 0;
+    Screen s{};
+    if (!s) return -1;
+    gKept = {s.clocks.keep(), s.dpu.keep(), s.link.keep()};
+    return 0;
+}
+extern "C" int surface_screen_rest(int rest)
+{
+    ScreenNap &n = gNap;
+    if (!gKept.clocks) return n.why = -1;
+    if (rest && __atomic_load_n(&gBusy, __ATOMIC_ACQUIRE)) return n.why = -2;
+    if (!rest && !n.down) return 0;
+    const Screen s{gKept};
+    const uint64_t began = microseconds();
+    gFaults = 0;
+    gMayNotSleep = true;
+    if (rest) {
+        constexpr uint32_t branches[] = {kDispAhb, kDispMdp, kDispAux, kDispLink, kDispLinkBus, kDispPixel};
+        bool well = true;
+        for (const uint32_t c : branches) well = well && runs(s.clocks.read(c));
+        n.why = !well || !(s.dpu.read(kIntf + kIntfEnable) & 1) ? -3 : 0;
+        n.tries = 0;
+        if (!n.why) {
+            n.down = halt(s);
+            if (!n.down) {
+                n.why = -4;
+                for (n.tries = 1; n.tries < 4 && !go(s); ++n.tries) (void)halt(s);
+            }
+        }
+        n.stopUs = static_cast<unsigned>(microseconds() - began);
+    } else {
+        bool back = go(s);
+        for (n.tries = 1; !back && n.tries < 4; ++n.tries) {
+            gFaults = 0;
+            (void)halt(s);
+            back = go(s);
+        }
+        n.why = back ? 0 : -5;
+        n.down = false;
+        n.startUs = static_cast<unsigned>(microseconds() - began);
+    }
+    gMayNotSleep = false;
+    return n.why;
+}
+extern "C" void surface_screen_rest_report(void)
+{
+    const ScreenNap &n = gNap;
+    IOLog("Surface save: screen: %s (%d), stopped in %u us, started in %u us, try %u, %u frames seen, %u accesses not answered\n",
+          n.why == -5 ? "DID NOT COME BACK" : n.why ? "left on" : "stopped and running again", n.why, n.stopUs, n.startUs, n.tries, n.frames, gFaults);
+    if (!gKept.clocks || n.why) return;
+    const Screen s{gKept};
+    gFaults = 0;
+    (void)s.panelContent();
+}
 // How often macOS is to be told of a refresh, when that is not the usual 60: only while 90 Hz stays (91), not during the measuring run,
 // whose counts of missing pixels would otherwise be taken under half as much work again. For scripts/build-yoga-display.py.
 extern "C" unsigned surface_hz_tick(void) { return gNow == 90 && gWanted == 91 ? 90u : 0u; }

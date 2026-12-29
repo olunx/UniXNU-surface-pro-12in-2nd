@@ -93,6 +93,11 @@ extern "C" unsigned surface_idle_row(unsigned index, char *row, unsigned size)
     return 0;
 }
 
+// One wait of the last core in a sleep of the system (SurfaceSave.cpp), interrupts masked: until something is pending. The firmware's answer; 1
+// when the entry address is not known (the hook below was never set up).
+extern "C" int surface_idle_wait(uint32_t state);
+extern "C" int surface_idle_wait(uint32_t state) { return gEntry ? suspend(state, gEntry) : 1; }
+
 extern "C" void surface_wifi_rest_set(unsigned on);        // SurfaceWifiStack.cpp
 void surfaceIdleInstall()
 {

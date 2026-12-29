@@ -10,7 +10,8 @@
 // operating point, then the GPU_SET out-of-band request that makes the GMU power the GX domain. It reads the
 // power status and RBBM_STATUS, and shuts down as a6xx_gmu_shutdown does: release the request, prepare-slumber,
 // reset the core, RSC sleep request. In every mode the SMMU entry is removed and every clock bit that was changed
-// is restored before it returns.
+// is restored before it returns. Mode 5 is mode 4 for a core that rest() has switched off for a sleep of the system: the I/O memory
+// unit still has the driver's entries (streams 0 and 1) and the GMU's own, which are left or written again; anything else there stops it.
 //
 // Register offsets: a6xx_gmu.xml and a6xx.xml (dwords from the GPU base 0x03d00000), gpucc-glymur.c,
 // gcc-glymur.c (gcc_gpu_gemnoc_gfx_clk).
@@ -444,6 +445,48 @@ struct SurfaceGpuGmu {
         return count;
     }
 
+    // The core that mode 4 left running, off for a sleep of the system: steps 9 and 6 of the bounded start below, in their order (boots
+    // 12 and 13 ran them on the machine), without taking anything back that the driver needs again: the I/O memory unit's
+    // entries and the clock branches stay. The caller has seen the ring empty and masked the core's interrupts. Mode 5 of run()
+    // brings the core up again. Nothing here sleeps: it is called on the last core with interrupts masked.
+    struct Rest { uint32_t gbifAck[2], busy, rsc, power, domain; int32_t slumber; bool quiet, slept; };
+    template <typename Rd, typename Wr, typename Clean, typename DelayUs>
+    static Rest rest(uint8_t *hfiVa, Rd &&readGpu, Wr &&writeGpu, Clean &&cleanVa, DelayUs &&delayUs, SurfaceGmuReport &rep) {
+        Rest r = {};
+        writeGpu(kH2gIrqSet, 1u << 31);                     // GPU_SET released
+        delayUs(5000u);
+        for (unsigned k = 0; k < 2u; ++k) {
+            writeGpu(kGbifHalt, 1u << k);
+            for (unsigned t = 0; t < 1000u; ++t) {
+                r.gbifAck[k] = readGpu(kGbifHaltAck);
+                if (r.gbifAck[k] & (1u << k)) break;
+                delayUs(100u);
+            }
+        }
+        writeGpu(kGbifHalt, 0u);
+        writeGpu(kPowerCounterEnable, 0u);
+        const uint32_t zero[2] = {0u, 0u};
+        r.slumber = hfiMessage(hfiVa, 33u, zero, 2u, readGpu, writeGpu, cleanVa, delayUs, rep);
+        writeGpu(kAoAhbFenceCtrl, 0u);
+        writeGpu(kFalNextIntf, 1u);
+        for (unsigned t = 0; !r.slumber && t < 1000u && !r.quiet; ++t) {
+            r.busy = readGpu(kCxBusyStatus);
+            r.quiet = !(r.busy & (1u << 30));
+            if (!r.quiet) delayUs(100u);
+        }
+        r.power = readGpu(kPwrClkStatus);
+        r.domain = readGpu(kGxGdscr);
+        writeGpu(kCm3SysReset, 1u);
+        writeGpu(kRscControlReq, 1u);
+        for (unsigned t = 0; t < 1000u && !r.slept; ++t) {
+            r.rsc = readGpu(kRscStatus0Drv0);
+            r.slept = r.rsc >> 16 & 1u;
+            if (!r.slept) delayUs(100u);
+        }
+        writeGpu(kRscControlReq, 0u);
+        return r;
+    }
+
     template <typename RdCc, typename WrCc, typename RdGpu, typename WrGpu, typename RdSmmu, typename WrSmmu,
               typename RdGcc, typename WrGcc, typename RdCxMisc, typename RdCmdDb,
               typename IcachePagePa, typename CleanVa, typename DelayUs, typename Stage>
@@ -583,7 +626,13 @@ struct SurfaceGpuGmu {
             restoreClocks();
             return;
         }
-        if (numCb < 2u || numSmr < 6u || pageSz != 0x1000u || cbBase != 0x20000u || rep.smmuValidSmr != 0u) {
+        uint32_t strange = rep.smmuValidSmr;
+        if (mode == 5u) {
+            strange = rep.smmuValidSmr > 3u ? 1u : 0u;
+            for (uint32_t i = 0; i < rep.smmuValidSmr && i < 3u; ++i)
+                if (rep.validSmrIndex[i] > 1u && rep.validSmrIndex[i] != 5u) strange = 1u;
+        }
+        if (numCb < 2u || numSmr < 6u || pageSz != 0x1000u || cbBase != 0x20000u || strange) {
             rep.phase = "smmu-guard";
             restoreClocks();
             return;
@@ -1020,7 +1069,7 @@ struct SurfaceGpuGmu {
 
         // Mode 4: the caller is a driver that keeps the core. GPU_SET stays requested, so the GMU keeps the GX
         // domain on; the GMU, its SMMU context and the clock bits are left as they are.
-        if (mode == 4u && rep.gxOn && rep.faultCount == faultsBeforeTables) {
+        if ((mode == 4u || mode == 5u) && rep.gxOn && rep.faultCount == faultsBeforeTables) {
             rep.phase = "gx-held";
             return;
         }

@@ -49,6 +49,8 @@
 //   client of its own that does not answer (boot 64: "PM response took 28012 ms (110, powerd)", after which the machine slept). The kernel has a
 //   setting for how long it waits, kern.pmtimeout, 30 seconds when 0; everybody else had answered within 1.2 seconds. It is set to 6
 //   here unless a boot argument did. sudo sysctl kern.pmtimeout=30: as before. Who did not answer is then in the log ("PM notification timeout").
+// - 2026-12-29, kern.surface_sleep_save (SurfaceSave.cpp; not run on the machine yet): what else is switched off for the length of the wait, and
+//   the wait itself in the firmware's rest state with interrupts for the pins and the key (SurfaceWakes.h). With 0 everything here is as before.
 // Pins, switch and key: Linux glymur.dtsi, pmk8850.dtsi, pinctrl-glymur.c, spmi-pmic-arb.c (version 8), pm8941-pwrkey.c, and the Omarchy device
 // tree for this model. The order of the sleep and wake calls: UniXNU-sheng's ShengSleep.cpp.
 #include "SurfaceButtons.h"
@@ -112,10 +114,19 @@ void surface_modem_sleep(int sleeping);                    // SurfaceModem.cpp
 uint32_t surface_battery_reading(uint32_t out[4]);         // SurfaceBattery.cpp: readings so far; what is left, when full, on external power, unit (0 mWh, 1 mAh)
 uint32_t surface_sleep_waking(void);
 extern int cpu_number(void);
+extern int armcpu_spi_share(uint32_t intid, void (*handler)(void *), void *context);      // ArmCpu.cpp: a level interrupt with a handler, and its mask at the distributor
+extern int armcpu_spi_mask(uint32_t intid, bool masked);
+int surface_save_set(int level);                           // SurfaceSave.cpp
+int surface_save_level(void);
+void surface_save_down(void);
+void surface_save_up(void);
+int surface_save_wait(void);
+void surface_save_report(void);
 }
 
 namespace {
-constexpr uint64_t kPins = 0x0f100000, kArbiter = 0x0c400000, kArbiterMap = 0x0c403000, kArbiterOwner = 0x0c42a000, kArbiterRead = 0x0c4c0000;
+constexpr uint64_t kPins = 0x0f100000, kArbiter = 0x0c400000, kArbiterMap = 0x0c403000, kArbiterOwner = 0x0c42a000, kArbiterRead = 0x0c4c0000, kArbiterWrite = 0x0c900000,
+                   kWakeup = 0x0b220000;
 constexpr uint32_t kCover = 2, kLight = 18, kTouch = 43, kWakeLine = 71;   // 71: the Surface controller's wake line (the device tree's ssam_wakeup-int)
 constexpr uint32_t kPowerKey = 0x1310, kPressed = 1u << 7;  // chip 0, block 0x13, real-time status; its power key bit
 constexpr IOOptionBits kWakeEvent = 1;                      // kIOPMWakeEventSource (IOPMPrivate.h)
@@ -503,6 +514,19 @@ void look()
         if (surface_cover_listen(0, gHeard) && !closed && !gReason) gReason = Keys;      // a report of the keys or the pad
     }
 }
+#include "SurfaceWakes.h"
+Wakes gWakes;
+// Awake nothing here is wanted: whoever calls is masked again and counted.
+void Wakes::stray(void *self)
+{
+    Wakes &w = *static_cast<Wakes *>(self);
+    w.awake = w.awake + 1;
+    if (w.pinLine) (void)armcpu_spi_mask(kPinLine, true);
+    if (w.keyLine) (void)armcpu_spi_mask(kKeyLine, true);
+}
+// The highest interrupt pending at this core, 1023 for none; and the wait for the next, or for the timer set for `until`.
+uint32_t pendingLine() { uint64_t id = 0; __asm__ volatile("mrs %0, icc_hppir1_el1" : "=r"(id)); return static_cast<uint32_t>(id & 0xffffff); }
+void rest(uint64_t) { if (!surface_save_wait()) __asm__ volatile("dsb sy\n wfi\n isb" ::: "memory"); }
 void prepare()
 {
     gReason = Nothing;
@@ -513,10 +537,15 @@ void prepare()
     gLineLow = gHeld && !(gLineUsable && high(kWakeLine));
     if (gHeld) (void)surface_cover_listen(1, gHeard);
     lightOff();
+    surface_save_down();
+    if (surface_save_level()) gWakes.arm(gHeld && gLineUsable);
 }
-int shouldWake(uint32_t) { return gReason != Nothing; }
+// Asked with the number of what is pending (one of the wait's own lines, SurfaceWakes.h), or with 1023 after each round of looks.
+int shouldWake(uint32_t line) { (void)gWakes.serve(line); return gReason != Nothing; }
 void restore()
 {
+    gWakes.disarm();
+    surface_save_up();                                      // the picture runs again before the light comes on
     // The light comes back at once only when a person ended the sleep. macOS also wakes by itself for a moment now and then ("Maintenance
     // Sleep" in the log) and draws nothing then: the lit panel showed the old picture (boot 32). For those the light waits for afterWake().
     // The same for the controller's line: whether a person is there is known only when its event has come (surface_sleep_person).
@@ -529,19 +558,26 @@ void restore()
     surface_slept_ticks = surface_slept_ticks + (ticks() - gBegan);
     gSleeps = gSleeps + 1;
 }
-// Once a second for 0.9 seconds: a look, then the core waits 20 ms for its own timer, 45 times. The CPU driver sets that timer again afterwards.
+// Once a second for 0.9 seconds: a look, then the core waits 20 ms for its own timer, 45 times (or 100 ms, nine times, with the interrupts there).
+// The CPU driver sets that timer again afterwards.
 void tick()
 {
-    const uint64_t step = rate() / 50;
-    for (unsigned n = 0; n < 45; ++n) {
+    const bool rare = gWakes.rare();
+    const uint64_t step = rate() / (rare ? 10 : 50);
+    for (unsigned n = 0; n < (rare ? 9u : 45u); ++n) {
         look();
-        if (gReason) return;
+        ++gWakes.looks;
+        if (gReason) { if (!gWakes.first) gWakes.first = 2; return; }
         const uint64_t until = ticks() + step, on = 1;
         __asm__ volatile("msr cntv_cval_el0, %0\n msr cntv_ctl_el0, %1\n isb" :: "r"(until), "r"(on) : "memory");
-        while (ticks() < until) __asm__ volatile("dsb sy\n wfi\n isb" ::: "memory");
+        while (ticks() < until) {
+            rest(until);
+            if (gWakes.serve(pendingLine()) && gReason) return;
+        }
     }
 }
-const armcpu_sleep_board kBoard = {prepare, shouldWake, restore, nullptr, 0, tick, 1};
+constexpr uint32_t kWakeLines[] = {Wakes::kPinLine, Wakes::kKeyLine};
+const armcpu_sleep_board kBoard = {prepare, shouldWake, restore, kWakeLines, 2, tick, 1};
 
 // ---- macOS's side ---------------------------------------------------------------------------------------------------------------------------
 // The drivers that have something to do about a sleep, on the power management's thread: each returns within about a second and a half.
@@ -604,6 +640,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         surface_sleep_actions_report();
         stays(true);
         charge(true);
+        if (surface_save_level()) gWakes.prepare(gKeyChannel);
         if (gLightMode >= 2) lightOff();                   // dark from now on, not only when the cores stop (round 82)
         tell(1);
         break;
@@ -624,6 +661,7 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         IOLog("Surface sleep: the controller's line: display told off %u, looked at %u times, high %u, low as the wait began %u; heard on the cover's serial port in the last wait: %u bytes, %u reports of keys or pad, %u other messages (last of category %x)\n",
               unsigned(gHeld), gLineLooks, gLineHigh, unsigned(gLineLow), gHeard[0], gHeard[1], gHeard[2], gHeard[3]);
         gLineLooks = gLineHigh = 0;
+        if (gSleeps != before) { gWakes.report(); surface_save_report(); }
         if (root && message == kIOMessageSystemHasPoweredOn) root->requestUserActive(root, "surface wake");
         if (message == kIOMessageSystemHasPoweredOn) surface_trackpad_woke();
         tell(0);
@@ -715,6 +753,7 @@ void body(void *, wait_result_t)
     if (!gSleepAckTimeout) gSleepAckTimeout = 6;
     IOLog("Surface sleep: CPU driver %d, notifications %u, cover %s, touch pin %s\n", r, unsigned(notifier != nullptr), high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
     if (r || !notifier) thread_terminate(current_thread());
+    if (const unsigned nap = surface_switch_get("nap", 0u); nap > 0) (void)surface_save_set(static_cast<int>(nap) - 1);
     IOSleep(60000);                                         // not while the desktop is still coming up
     bool wasDown = true, wasClosed = true, armed = false;
     uint64_t down = 0, closed = 0;
