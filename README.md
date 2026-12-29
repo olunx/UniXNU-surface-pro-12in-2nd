@@ -173,6 +173,8 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
        --update-loader --bundle bundles/surface-pro-12in-2nd-usb-root-esp.zip
    ```
 
+   A second disk that still has an older macOS of this port can be made anew with everything saved on the present one: attach both and run the command of step 3 with `--move` in place of `--disk diskN`. The older disk is ERASED, the present one is only read.
+
 6. **When something goes wrong.** If the desktop does not come, hold the power key to switch off, switch on and press 2. Plug the disk back into the Mac and export the logs:
 
    ```sh

@@ -6,6 +6,7 @@
         --bundle surface-pro-12in-2nd-usb-root-esp.zip --disk diskN
     sudo python3 make-surface-usb-disk.py --update-loader --bundle surface-pro-12in-2nd-usb-root-esp.zip
     sudo python3 make-surface-usb-disk.py --update-loader --new-data --bundle surface-pro-12in-2nd-usb-root-esp.zip
+    sudo python3 make-surface-usb-disk.py --move --ipsw UniversalMac_27.3.1_26C91_Restore.ipsw --bundle surface-pro-12in-2nd-usb-root-esp.zip
     sudo python3 make-surface-usb-disk.py --dump-log surface-logs.zip
 
 --update-loader replaces only the loader, kernel and boot menu on partition 1 of a disk this tool made;
@@ -17,6 +18,9 @@ nothing else on the disk moves), or marks the one that is there to be started ov
 kernel then keeps the Data volume there instead of in memory, and later --update-loader runs leave it alone. The saved Data belongs
 to the first-install volume inside the bundle, so a bundle with another one (another run of add-macos-account.py) is refused
 unless --new-data is given.
+--move, with both disks attached: makes the disk that still has an older macOS of this port anew (it is ERASED) and gives it everything
+saved in macOS on the other one, the disk with this version's system, which is only read. Both are recognised by what is on them; if a first
+try stopped half way, name the disk to be erased with --disk. The bundle must be the one the other disk runs, or a later one with the same account.
 --for-internal, with --update-loader (branch optim), also lays down on partition 4 the loader's volume for the Surface's internal disk, for the installer in
 the kernel to copy there (package/yoga-usb/SurfaceInstall.cpp); it changes nothing outside this USB disk. That installer is shut until the owner opens it.
 --update-loader and --dump-log need no --disk: they use the one attached external USB disk that carries
@@ -213,6 +217,42 @@ def find_disk():
         raise Refused('More than one attached disk carries the layout of this tool (' + ', '.join(found) + '); give one with --disk.')
     say(f'Using {found[0]}: the only attached disk with the layout of this tool')
     return found[0]
+
+
+def find_move(wanted):
+    """For --move: (disk to read, disk to erase). The first has this version's system; the second is the one named, or the only attached disk
+    this tool made that has another release on it."""
+    result = run('diskutil', 'list', '-plist', 'external', 'physical', capture=True)
+    present, older = [], []
+    for candidate in plistlib.loads(result.stdout).get('WholeDisks', []):
+        if candidate == wanted:
+            continue
+        try:
+            name, _ = check_disk(candidate)
+            fd = open_disk(name, write=False)
+            try:
+                parts = inspect_disk(fd)[0]
+                head = read_at(fd, parts[2][0] * SECTOR, HEADER_SIZE)
+            finally:
+                os.close(fd)
+        except (Refused, OSError, struct.error, KeyError):
+            continue
+        try:
+            check_system(head)
+            present.append(name)
+        except Refused:
+            older.append(name)
+    return choose_move(present, older, wanted)
+
+
+def choose_move(present, older, wanted):
+    if len(present) != 1:
+        raise Refused('--move needs exactly one attached disk with this version\'s system to copy from; found: ' + (', '.join(present) or 'none') +
+                      '. If one of them is the disk to be erased, name it with --disk.')
+    if not wanted and len(older) != 1:
+        raise Refused('--move needs exactly one attached disk of this port with an older system to make anew; found: ' + (', '.join(older) or 'none') +
+                      '. Attach it, or name the disk to be erased with --disk (see --list).')
+    return present[0], wanted or older[0]
 
 
 def confirm(name, info, need_bytes, assume_yes):
@@ -742,6 +782,48 @@ def mark_data_new(fd, first):
         raise Refused('Data partition readback mismatch')
 
 
+def copy_data(source, source_first, target, target_first, logical):
+    """The saved Data of one disk onto another (UniXNU RamBlock, PersistOverlay.h): its bitmap says which pages there are, places are relative to the
+    partition. Read back; the header goes last, so a copy that stopped is no Data. Returns the bytes written."""
+    pages = logical // 4096
+    bitmap_blocks = (pages + 32767) // 32768
+    here, there = source_first * SECTOR, target_first * SECTOR
+    head, bits = read_at(source, here, 4096), read_at(source, here + 4096, bitmap_blocks * 4096)
+    write_at(target, there, bytes(4096))
+    os.fsync(target)
+    write_at(target, there + 4096, bits)
+    spans = []
+    group = CHUNK // 4096
+    for first in range(0, pages, group):
+        part = bits[first // 8:(first + group) // 8]
+        if not any(part):
+            continue
+        value = int.from_bytes(part, 'little')
+        low, high = (value & -value).bit_length() - 1, value.bit_length()        # what lies between two saved pages goes along
+        spans.append(((1 + bitmap_blocks + first + low) * 4096, (min(high, pages - first) - low) * 4096))
+    total, done, written, back = sum(size for _, size in spans), 0, hashlib.sha256(), hashlib.sha256()
+    for at, size in spans:
+        block = read_at(source, here + at, size)
+        written.update(block)
+        write_at(target, there + at, block)
+        if (done + size) // (1024 * MIB) > done // (1024 * MIB) or done + size == total:
+            say(f'  Data: wrote {(done + size) / 1e9:.1f} of {total / 1e9:.1f} GB')
+        done += size
+    os.fsync(target)
+    say('  Data: reading back')
+    for at, size in spans:
+        back.update(read_at(target, there + at, size))
+    if back.digest() != written.digest() or read_at(target, there + 4096, len(bits)) != bits:
+        raise Refused('Data: readback mismatch on the disk')
+    if read_at(source, here, 4096) != head:
+        raise Refused('the disk that is copied from changed meanwhile')
+    write_at(target, there, head)
+    os.fsync(target)
+    if read_at(target, there, 4096) != head:
+        raise Refused('Data: header readback mismatch')
+    return total
+
+
 def confirm_data(name, state, count, assume_yes):
     say('')
     if state == 'none':
@@ -970,6 +1052,8 @@ def main():
                         help='replace only the loader bundle on a disk this tool made; needs --bundle')
     parser.add_argument('--new-data', action='store_true',
                         help='with --update-loader: make the partition that keeps the macOS Data volume, or start it over')
+    parser.add_argument('--move', action='store_true',
+                        help='make the attached disk with the older macOS anew (ERASED), with what is saved on the other attached one; needs --ipsw and --bundle')
     parser.add_argument('--for-internal', action='store_true',
                         help='with --update-loader: also lay down the loader volume for the internal disk, for the installer on the Surface')
     parser.add_argument('--dump-log', type=Path, metavar='FILE',
@@ -981,6 +1065,8 @@ def main():
             raise Refused('This tool runs on macOS.')
         if args.new_data and not args.update_loader:
             raise Refused('--new-data goes with --update-loader and --bundle.')
+        if args.move and (args.update_loader or args.dump_log or args.list or args.images_only):
+            raise Refused('--move goes with --ipsw and --bundle only.')
         if args.clear_logs and not args.update_loader:
             raise Refused('--clear-logs goes with --update-loader and --bundle.')
         if args.for_internal and not args.update_loader:
@@ -1121,15 +1207,28 @@ def main():
         say(f'Root windows: {total / 1e9:.1f} GB in {len(placed)} images')
         if args.images_only:
             return
-        if not args.bundle or not args.bundle.exists() or not args.disk:
+        if not args.bundle or not args.bundle.exists() or not (args.disk or args.move):
             raise Refused('Give --bundle and --disk, or --images-only.')
         if os.geteuid() != 0:
             raise Refused('Writing the disk needs root: run the same command with sudo.')
         with tempfile.TemporaryDirectory() as scratch:
             bundle = open_bundle(args.bundle, Path(scratch))
             manifest, files, config, line = check_bundle(bundle)
-            name, info = check_disk(args.disk)
+            source = None
+            if args.move:
+                source, target = find_move(args.disk.replace('/dev/', '') if args.disk else None)
+                seed = seed_identity(bundle / 'esp/EFI/UniXNU/Payloads/scratch-data.img')
+            name, info = check_disk(target if args.move else args.disk)
             end = ESP_START + ESP_SECTORS + total // SECTOR + LOG_SECTORS + JOURNAL_SECTORS + 2048
+            if args.move:
+                run('diskutil', 'unmountDisk', 'force', f'/dev/{source}', check=False, capture=True)
+                old = open_disk(source, write=False)
+                old_parts = inspect_disk(old)[0]
+                if data_state(old, old_parts, seed) != 'ours':
+                    raise Refused(f'What is saved on {source} does not belong to the first-install volume in this bundle. Nothing was changed.')
+                end += store_sectors(seed[0]) + 2048
+                other = disk_info(source)
+                say(f'Copied from (only read): {source}  "{other.get("MediaName", "?")}"  {int(other.get("TotalSize") or 0) / 1e9:.1f} GB')
             confirm(name, info, end * SECTOR, args.yes)
             run('diskutil', 'unmountDisk', 'force', f'/dev/{name}', check=False, capture=True)
             fd = open_disk(name, write=True)
@@ -1140,6 +1239,18 @@ def main():
                 write_root(fd, starts[2][0] * SECTOR, placed, header, total)
                 log_id = prepare_logs(fd, starts, True)[0]
                 write_firmware(fd, starts, bundle, manifest)
+                write_note(fd, starts, manifest)
+                if args.move:
+                    say(f'Copying what is saved on {source}')
+                    place = plan_data(fd, starts, seed[0])
+                    add_data_partition(fd, *place)
+                    copy_data(old, old_parts[5][0], fd, place[0], seed[0])
+                    sensors = read_at(old, old_parts[4][0] * SECTOR + SENSORS_OFFSET, MIB)
+                    write_at(fd, starts[4][0] * SECTOR + SENSORS_OFFSET, sensors)
+                    os.fsync(fd)
+                    starts = inspect_disk(fd)[0]
+                    os.close(old)
+                    run('diskutil', 'eject', f'/dev/{source}', check=False, capture=True)
             finally:
                 os.close(fd)   # the last close of the writable whole-disk node makes macOS read the new table
             format_esp(name)
@@ -1160,6 +1271,8 @@ def main():
             run('diskutil', 'eject', f'/dev/{name}', check=False, capture=True)
         say('')
         say(f'Done. Boot arguments added: {storage_args}')
+        if source:
+            say(f'Data: everything saved on {source} is on {name} too, on partition 5. {source} is as it was. Start with one of the two attached, not both.')
         say('The disk is ejected and can be moved to the Surface.')
     except Refused as error:
         say(f'STOPPED: {error}')
