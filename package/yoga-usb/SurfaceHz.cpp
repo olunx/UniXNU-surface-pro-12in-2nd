@@ -157,7 +157,8 @@ const char *refusal(const Screen &s)
     const uint32_t khz = source == 1 && divide ? static_cast<uint32_t>((19200ull * (l & 0xffff) + (19200ull * (alpha & 0xffff) >> 16)) / divide) : 0;
     IOLog("Surface 90 Hz: core clock %x, source %x, oscillator %x/%x: %u kHz, %u needed\n", core, config, l, alpha, khz, kCoreNeeded);
     if (gFaults) return "the display's clock block does not answer";
-    for (const uint32_t c : {kDispAhb, kDispMdp, kDispAux, kDispLink, kDispLinkBus, kDispPixel}) if (!runs(s.clocks.read(c))) return "one of the display's clocks stands still";
+    constexpr uint32_t branches[] = {kDispAhb, kDispMdp, kDispAux, kDispLink, kDispLinkBus, kDispPixel};
+    for (const uint32_t c : branches) if (!runs(s.clocks.read(c))) return "one of the display's clocks stands still";
     if (khz < kCoreNeeded) return "the display block's core clock is too slow for 90 Hz (it would have to be raised first)";
     const auto at = [&](uint32_t offset) { return s.dpu.read(kIntf + offset); };
     const Timing t = timing(at(kIntfHsync), at(kIntfVperiod), at(kIntfVstart), at(kIntfVend), at(kIntfHdisplay), at(kIntfConfig2));
