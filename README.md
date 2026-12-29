@@ -49,7 +49,7 @@ Read these three parts first; the rest is reference:
 | Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
 | Auto brightness, auto rotation | ⬜ | The sensors are not connected yet |
-| Hardware video decoding | ⬜ | The processor decodes; the video unit can be read, its driver is not written |
+| Hardware video decoding | 🧪 | The processor still decodes. Written, not run yet: the video unit switched on by hand, its firmware started and one built-in picture decoded (`sudo sysctl kern.surface_video=1` to `4`). Joining it to macOS's playback comes after that |
 | 90 Hz | 🟡 | The panel runs at 90 Hz (counted, link good) and the picture flickers all the while. The next 20-second try (`sudo sysctl kern.surface_hz=90`) has three parts that say what it lacks; it goes back to 60 Hz by itself |
 
 ### System features
@@ -285,4 +285,4 @@ Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGE
 - Mesa (Turnip): the GPU's user-space driver.
 - [Snapintosh](https://github.com/Snapintosh): read for comparison on the X2 GPU.
 
-Files carry their own licence headers, and inherited packages keep their `LICENSE` files. Register settings that exist only in Linux drivers (the GPU's, the USB 3 PHY's, the speaker amplifiers', DisplayPort's, the cameras', the video unit's) are generated from those files by `tools/gen-surface-*.py`; the generated headers and the code written directly from them (`package/yoga-usb/Surface*Tables.h`, `surface_wsa884x.*`, `surface_camera.*`, `SurfaceCamera.cpp`, `SurfaceLook.cpp`) carry the licence of their source, GPL-2.0-only. This project is independent and has no connection to Apple, Microsoft or Qualcomm. Everything is provided as it is, with no warranty.
+Files carry their own licence headers, and inherited packages keep their `LICENSE` files. Register settings that exist only in Linux drivers (the GPU's, the USB 3 PHY's, the speaker amplifiers', DisplayPort's, the cameras', the video unit's) are generated from those files by `tools/gen-surface-*.py`; the generated headers and the code written directly from them (`package/yoga-usb/Surface*Tables.h`, `surface_wsa884x.*`, `surface_camera.*`, `SurfaceCamera.cpp`, `SurfaceLook.cpp`, `SurfaceVideo.cpp`, and three files in [`package/video`](package/video/README.md)) carry the licence of their source, GPL-2.0-only. This project is independent and has no connection to Apple, Microsoft or Qualcomm. Everything is provided as it is, with no warranty.

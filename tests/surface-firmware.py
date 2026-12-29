@@ -3,6 +3,7 @@
 """The firmware image as tools/fetch-wireless-fw.py packs it, read by the kernel's package/yoga-usb/surface_firmware_list.cpp, whole and damaged."""
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -83,4 +84,40 @@ with tempfile.TemporaryDirectory() as temp:
     package('surface.inf_arm64_5', 'DriverVer = 09/15/2026,1.1\nPCI\\VEN_17CB&DEV_1107&SUBSYS_00AC1414\n', {wanted: b'MZ' + bytes(50000)})
     data, said = look()                                         # the newest for this machine is not board data: nothing taken, not the next best either
     assert data is None and 'surface.inf_arm64_5/' + wanted + ' is not board data as expected (50002 bytes)' in said
-print('PASS: firmware image packed, found, and refused when damaged; this machine\'s Wi-Fi board data chosen from exported driver packages')
+# The video unit's firmware: the newest graphics driver's that has it; anything that would not go into its memory is refused.
+import struct
+with tempfile.TemporaryDirectory() as temp:
+    drivers = Path(temp)
+
+    def video(name, date, low=0xf500000, size=0xbff020, flags=0x8000005, head=b'\x7fELF\x01', encoding='latin-1', version=b'video-firmware.3.6-abc'):
+        data = bytearray(head + bytes(23) + struct.pack('<I', 52) + bytes(12) + struct.pack('<H', 3) + bytes(6))
+        for part in ((0, 0, 0, 0, 148, 0, 0x7000000, 0), (1, 4096, 0, low, 16, size, flags, 1), (0, 4096, 0, 0, 16, 16, 0x2000000, 1)):
+            data += struct.pack('<8I', *part)
+        data += b'QC_IMAGE_VERSION_STRING=' + version + b'\0'
+        (drivers / name).mkdir()
+        (drivers / name / 'qcdx8480.inf').write_bytes(f'DriverVer = {date},32.0\r\n'.encode(encoding))
+        (drivers / name / 'qcvss8480.mbn').write_bytes(data)
+        return bytes(data)
+
+    def look():
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            return fw.video_firmware(drivers), said.getvalue()
+
+    assert look() == ([], '') and fw.video_firmware(None) == []
+    video('qcdx8480.inf_arm64_1', '06/25/2026')
+    new = video('qcdx8480.inf_arm64_2', '07/23/2026', encoding='utf-16', version=b'video-firmware.3.6-new')
+    (drivers / 'qcdx8480.inf_arm64_3').mkdir()                  # a package without the file
+    (drivers / 'qcdx8480.inf_arm64_3' / 'qcdx8480.inf').write_text('DriverVer = 01/01/2030,1\n')
+    found, said = look()
+    assert found == [('vss.mbn', new)] and 'video-firmware.3.6-new of 2026-07-23' in said and 'not for passing on' in said
+    for wrong in ({'size': 0xc00001}, {'flags': 5}, {'head': b'MZ\0\0\0'}, {'flags': 0x2000000}):
+        video('qcdx8480.inf_arm64_4', '08/01/2026', **wrong)
+        try:
+            look()
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError(wrong)
+        shutil.rmtree(drivers / 'qcdx8480.inf_arm64_4')
+print('PASS: firmware image packed, found, and refused when damaged; this machine\'s Wi-Fi board data chosen from exported driver packages, and the video unit\'s firmware')

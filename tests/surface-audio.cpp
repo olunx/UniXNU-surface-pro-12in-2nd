@@ -28,7 +28,7 @@ static std::vector<std::string> calls;
 static std::string log_;
 static uint64_t now, nextHandle = 100, headerAt[2], headerSize[2];
 static std::map<uint64_t, IOBufferMemoryDescriptor *> made;  // every buffer by its address
-constexpr uint64_t kLowBuffer = 0x934f0000ull;               // the end of the video firmware's region
+static uint64_t kLowBuffer = 0x928f0000ull;                  // the end of the AV1 encoder's region; the video firmware's if that one is the kernel's
 static bool stuck;                                           // that memory takes no write
 static bool started, wantBridges, refuse, blocked, crash, noFirmware, silent, lite, plain;
 static unsigned level;
@@ -72,7 +72,7 @@ bool yoga_safe_mmio_wr32(volatile uint32_t *a, uint32_t v, uint64_t *)
     const uint8_t *unit = chip.count(kSmmu) ? chip[kSmmu].data() : nullptr;
     const uint8_t *p = reinterpret_cast<const uint8_t *>(const_cast<uint32_t *>(a));
     if (unit && p >= unit + 0x10000 && p < unit + chip[kSmmu].size() && ((p - unit) & 0xfff) == 0x58) *a = *a & ~v;
-    else if (stuck && chip.count(kLowBuffer) && p >= chip[kLowBuffer].data() && p < chip[kLowBuffer].data() + chip[kLowBuffer].size()) {}   // memory that takes no write
+    else if (stuck && ((p >= chip[0x928f0000ull].data() && p < chip[0x928f0000ull].data() + 0x10000) || (p >= chip[0x934f0000ull].data() && p < chip[0x934f0000ull].data() + 0x10000))) {}   // memory that takes no write
     else *a = v;
     return true;
 }
@@ -396,7 +396,7 @@ static void reset()
 {
     chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0; gTranslated = nullptr; gSound = nullptr; gTonePlayed = false; gGraphQuiet = false;
     played.clear(); playedAt.clear(); serverTurns = 0; serverWritten = 0; reads.clear(); captured = 0; captureDue = 0; heard.clear(); serverRead = 0; classesRegistered = 0; for (auto &word : native_audio_service) word = 0;
-    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {kMicPins, 0x2000}, {0x07660000ull, 0x1000}, {kLowBuffer, 0x10000}})
+    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {kMicPins, 0x2000}, {0x07660000ull, 0x1000}, {0x928f0000ull, 0x10000}, {0x934f0000ull, 0x10000}})
         chip[r.first].assign(r.second, r.first == kCode || r.first == kTree ? 0xee : 0);
     uint32_t *m = words(kSmem); const uint32_t toc = (kSmemBytes - 0x1000) / 4;
     m[toc] = 0x434f5424; m[toc + 1] = 1; m[toc + 2] = 2;
@@ -470,10 +470,10 @@ int main()
     assert(dsp.graph.empty());
     // Level 6, the tone: the device and the stream opened and set, the buffer made known with the stream's number above its address,
     // prepared and started device first, three buffers, stopped and closed stream first, the buffer forgotten. The buffer is the end
-    // of the video firmware's region below 4 GiB, tried page by page, and its two streams pass through the unit; no context is touched.
+    // of the AV1 encoder firmware's region below 4 GiB, tried page by page, and its two streams pass through the unit; no context is touched.
     assert(run(6) == 1);
     assert(said("I/O memory unit: entries: 3:1000/80>10000") && said("1 entries in use of 128: 0 sent to a context, 1 let through, 0 refused"));
-    assert(said("tone: buffer in the video firmware's unused memory at 934f0000: opened 1, every page reads and writes 1; stream entries 1 1"));
+    assert(said("tone: buffer in memory kept for a firmware that is not loaded, at 928f0000: opened 1, every page reads and writes 1; stream entries 1 1"));
     assert(said("buffer 3 taken after") && said("buffer 12 taken after") && !said("buffer 7 taken") && said("tone: buffer forgotten: answer 2001005, status 0") && !said("translation") && !said("next:"));
     assert(said("amplifier 1 while the tone plays: -1") && said("amplifier 2 while the tone plays"));                      // read in the middle; the model's devices answer no read
     refuseAt = 13;                                          // the third buffer is refused: the tone ends there, and everything is stopped and closed
@@ -507,6 +507,11 @@ int main()
     assert(run(6) == 1 && said("opened 1, every page reads and writes 0; stream entries 0 0") && !said("device opened") && dsp.graph.empty() && said("streams off: 0"));
     assert(!words(kSmmu)[0x200 + 127] && !words(kSmmu)[0x300 + 127]);
     stuck = false;
+    kernelsPage = 0x928f3;                                  // one page of the first place is the kernel's: the old one, beside the video firmware
+    kLowBuffer = 0x934f0000ull;
+    assert(run(6) == 1 && said("at 934f0000: opened 1, every page reads and writes 1; stream entries 1 1") && dsp.graph == whole && surface_audio_buffer() == kLowBuffer);
+    kernelsPage = 0;
+    kLowBuffer = 0x928f0000ull;
     // Level 7, the translated way (not in the menu since boots 54 and 55): the buffer lies above 4 GiB, as all of this machine's
     // kernel memory does; the unit's highest free context translates the address the processor is told to it, page by page, and
     // both of the buffer's streams are sent to that context. Every step is named before it is taken.

@@ -922,7 +922,11 @@ bool usable(const Window &memory, uint32_t bytes)
 // buffer forgotten; only what was reached is undone. Every answer is logged under `label`; `slow` puts each line on the disk before
 // the next step (the tone, where time does not matter).
 constexpr uint32_t kGraphPort = 0x2001, kLowBytes = 64 * 1024;
-constexpr uint64_t kLow = 0x92900000ull + 0xc00000ull - 0x10000ull;
+// 2026-12-29: the video firmware is loaded now (SurfaceVideo.cpp) and fills its region to the last page but one, so the buffer lies at the end of
+// the region in front of it, which the memory map keeps for the firmware of the AV1 encoder (glymur.dtsi av1_encoder_mem, 0x92200000 + 0x700000);
+// nothing here loads that. If that place does not take it, the old one is used, and the video unit then stays off.
+constexpr uint64_t kLowPlaces[2] = {0x92200000ull + 0x700000ull - 0x10000ull, 0x92900000ull + 0xc00000ull - 0x10000ull};
+uint64_t gLowAt = kLowPlaces[0];
 Window gLow;                                                // stays open: the processor may have been told of it
 uint8_t gPacket[GPR_MAX_PACKET];
 bool gTonePlayed;                                           // the whole tone went through: the path is known to work in this boot
@@ -995,13 +999,23 @@ void tone(ArAnswer *a, uint32_t *token, unsigned level, void (*during)(void *), 
         at = kAddress;
         samples = static_cast<int16_t *>(memory->getBytesNoCopy());
     } else {
-        const bool there = gLow.open(kLow, kBytes, kIOMapWriteCombineCache), fit = there && usable(gLow, kBytes);
+        bool there = false, fit = false;
+        for (const uint64_t place : kLowPlaces) {
+            bool kernels = false;
+            for (uint64_t page = place; page < place + kBytes; page += 4096) kernels = kernels || pmap_valid_page(static_cast<ppnum_t>(page >> 12));
+            if (kernels) continue;
+            gLow.close();
+            gLowAt = place;
+            there = gLow.open(place, kBytes, kIOMapWriteCombineCache);
+            fit = there && usable(gLow, kBytes);
+            if (fit) break;
+        }
         const bool first = fit && letThrough(0x1001, 0x80), second = first && letThrough(0x1061, 0x20);
-        IOLog("Surface audio: tone: buffer in the video firmware's unused memory at %llx: opened %u, every page reads and writes %u; stream entries %u %u\n", kLow, unsigned(there),
+        IOLog("Surface audio: tone: buffer in memory kept for a firmware that is not loaded, at %llx: opened %u, every page reads and writes %u; stream entries %u %u\n", gLowAt, unsigned(there),
               unsigned(fit), unsigned(first), unsigned(second));
         onDisk();
         if (!first || !second) return;
-        at = kLow;
+        at = gLowAt;
         samples = const_cast<int16_t *>(reinterpret_cast<volatile int16_t *>(gLow.at));
         bzero(samples, kBytes);
     }
@@ -1163,7 +1177,7 @@ void amplifiers(const Speakers *r, int on, bool say)
 // One buffer to the audio processor, not waited for: its answer frees the buffer (soundAnswer).
 bool soundSend(Sound *s, uint32_t *token, unsigned slot)
 {
-    const uint32_t length = ar_write(gPacket, sizeof gPacket, kGraphPort, ++*token, (kLow + slot * surfaceSound::kSlotBytes) | 1ull << 32, s->graph.handle, surfaceSound::kPeriodBytes);
+    const uint32_t length = ar_write(gPacket, sizeof gPacket, kGraphPort, ++*token, (gLowAt + slot * surfaceSound::kSlotBytes) | 1ull << 32, s->graph.handle, surfaceSound::kPeriodBytes);
     if (!length || qcom_glink_send(&g->link, g->packets, gPacket, length) != QcomGlinkOk) return false;
     s->token[slot] = *token;
     return true;
@@ -1242,7 +1256,7 @@ bool micAnswer(const GprPacket &p)
 bool micAsk(Sound *s, uint32_t *token, unsigned i)
 {
     using namespace surfaceSound;
-    const uint32_t length = ar_read(gPacket, sizeof gPacket, kGraphPort, ++*token, (kLow + (kSlots + i) * kSlotBytes) | 1ull << 32, s->graph.handle, kCapBytes);
+    const uint32_t length = ar_read(gPacket, sizeof gPacket, kGraphPort, ++*token, (gLowAt + (kSlots + i) * kSlotBytes) | 1ull << 32, s->graph.handle, kCapBytes);
     if (!length || qcom_glink_send(&g->link, g->packets, gPacket, length) != QcomGlinkOk) return false;
     gMic.token[i] = *token;
     gMic.slot[i] = 1;
@@ -1545,7 +1559,7 @@ bool soundStart(Sound *s, ArAnswer *a, uint32_t *token, const Speakers *r, bool 
     gGraphQuiet = !say;
     bzero(soundBuffer(0), kSlots * kSlotBytes);
     publish();
-    const bool up = graphUp(&s->graph, "sound", false, a, token, kLow, kLowBytes);
+    const bool up = graphUp(&s->graph, "sound", false, a, token, gLowAt, kLowBytes);
     bool sent = up;
     for (unsigned i = 0; sent && i < kDepth; ++i) sent = soundSend(s, token, i);    // silence first
     // Round 83: the amplifiers' output stages come on now, into a graph that already plays silence; until round 82 they came on first
@@ -1636,12 +1650,12 @@ void toneAgain(ArAnswer *a, uint32_t *token, const Speakers *r, uint32_t percent
     amplifiers(r, 1, true);
     bzero(samples, kLowBytes);
     publish();
-    if (graphUp(&graph, "tone again", false, a, token, kLow, kLowBytes)) {
+    if (graphUp(&graph, "tone again", false, a, token, gLowAt, kLowBytes)) {
         for (; n < 12; ++n) {
             surfaceTone::fill(samples, kLowBytes / 4, &phase);
             for (uint32_t i = 0; i < kLowBytes / 2; ++i) samples[i] = static_cast<int16_t>(samples[i] * static_cast<int32_t>(percent) / 10);
             publish();
-            if (!request(gPacket, ar_write(gPacket, sizeof gPacket, kGraphPort, ++*token, kLow | 1ull << 32, graph.handle, kLowBytes), AR_OP_WRITE_DONE, a) || a->opcode != AR_OP_WRITE_DONE || a->status) break;
+            if (!request(gPacket, ar_write(gPacket, sizeof gPacket, kGraphPort, ++*token, gLowAt | 1ull << 32, graph.handle, kLowBytes), AR_OP_WRITE_DONE, a) || a->opcode != AR_OP_WRITE_DONE || a->status) break;
         }
         IOSleep(400);
     }
@@ -1982,6 +1996,9 @@ extern "C" int sheng_audio_request(uint32_t selector)
 // The system's sleep (SurfaceSleep.cpp, round 79): when it is announced, what plays is stopped the whole way (graph down, the
 // amplifiers' output stages off) on the driver's thread, and this waits up to 1.2 s for that; nothing is started until the system is
 // awake again, when the audio server's wish, if it still has one, is taken up as a new start. Without the sound device: nothing.
+// Where the sound buffer lies, 0 before it is made. The video unit's driver asks before it loads its firmware beside it.
+extern "C" uint64_t surface_audio_buffer(void) { return gLow.at ? gLowAt : 0; }
+
 extern "C" void surface_audio_sleep(int sleeping)
 {
     Sound *s = gSound;

@@ -9,7 +9,7 @@ not committed to this repository. Files that are in --cache already and match ar
 
 --local: the owner's own export of this machine's Windows drivers. The audio processor only takes firmware that Microsoft has signed for this machine, and
 that is nowhere to be downloaded from; its two files are taken from there if they are there. They are not redistributable: an image with them, and the
-bundle it goes into, stay with the owner.
+bundle it goes into, stay with the owner. Since 2026-12-29 the video unit's firmware (qcvss8480.mbn, kern.surface_video) is taken from there as well.
 
 Since round 82 board data for the Wi-Fi card (its antennas, power tables and calibration layout) is taken from there too, when the export
 has it (round 83: not the package's default file, which linux-firmware's firmware does not survive, but the one named at BOARD_FILE): linux-firmware has none for this machine (subsystem 1414:00ac), and with Qualcomm's reference module's the card joined a network
@@ -143,6 +143,36 @@ def audio_firmware(drivers):
     return found
 
 
+def video_firmware(drivers):
+    """vss.mbn: qcvss8480.mbn, the video unit's firmware, of the newest graphics driver among the owner's own that has it, or nothing. The secure world
+    starts only what Microsoft or Qualcomm has signed; package/video/README.md says what is known about the versions."""
+    newest = None
+    for folder in sorted(drivers.glob('qcdx8480.inf*')) if drivers and drivers.is_dir() else ():
+        code, inf = folder / 'qcvss8480.mbn', folder / 'qcdx8480.inf'
+        if not (code.is_file() and inf.is_file()):
+            continue
+        raw = inf.read_bytes()
+        text = raw.decode('utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'latin-1')
+        dated = re.search(r'(?mi)^\s*DriverVer\s*=\s*(\d+)/(\d+)/(\d+)', text)
+        date = (int(dated[3]), int(dated[1]), int(dated[2])) if dated else (0, 0, 0)
+        if newest is None or date > newest[0]:
+            newest = date, code
+    if not newest:
+        return []
+    data = newest[1].read_bytes()
+    if data[:5] != b'\x7fELF\x01':
+        raise SystemExit(f'{newest[1]}: not a 32-bit ELF image')
+    at, count = struct.unpack_from('<I', data, 28)[0], struct.unpack_from('<H', data, 44)[0]
+    loaded = [(p[3], p[3] + p[5], p[6]) for p in (struct.unpack_from('<8I', data, at + 32 * i) for i in range(count)) if p[0] == 1 and p[6] >> 24 & 7 != 2 and p[5]]
+    # It goes anywhere (bit 27 of a part's flags), into the 12 MiB kept for it at 0x92900000 (glymur.dtsi video_mem).
+    if not loaded or max(high for _, high, _ in loaded) - min(low for low, _, _ in loaded) > 0xc00000 or not any(flags >> 27 & 1 for _, _, flags in loaded):
+        raise SystemExit(f'{newest[1]}: does not go into the memory this machine has for it')
+    version = re.search(rb'QC_IMAGE_VERSION_STRING=([\x21-\x7e]+)', data)
+    print('video unit: firmware {} of {}-{:02}-{:02}, from the owner\'s own drivers: this image and the bundle with it are not for passing on'.format(
+        version[1].decode() if version else 'without a version', *newest[0]))
+    return [('vss.mbn', data)]
+
+
 def pack(files):
     """Block 0: SURFFW01, count, total blocks, CRC-32 of the entries; then per file name[48], first block, bytes, CRC-32. Files follow on blocks."""
     entries, bodies, block = b'', b'', 1
@@ -183,6 +213,9 @@ def main():
     audio = audio_firmware(args.local)
     if not audio:
         print('audio processor: no firmware found (--local): the entry for it will only look')
+    video = video_firmware(args.local)
+    if not video:
+        print('video unit: no firmware found (--local): kern.surface_video goes to 2')
     # Round 85: only when a file is named. Both files tried from the owner's drivers (the package's default in boot 62, the NCM825 module's
     # in boot 66) ended the card's firmware 170 ms into taking them; they belong to another firmware than linux-firmware's.
     wanted = os.environ.get('SURFACE_WIFI_BOARD')
@@ -193,11 +226,11 @@ def main():
         files = [(('board-ref.bin', data) if name == 'board.bin' else (name, data)) for name, data in files] + [('board.bin', own)]
     else:
         print('Wi-Fi board data: nothing new from the owner\'s drivers (--local): Qualcomm\'s reference module\'s is used in every entry')
-    image = pack([*files, *audio])
+    image = pack([*files, *audio, *video])
     args.output.write_bytes(image)
     if len(image) > 64 << 20:
         raise SystemExit('the image is larger than its place on the disk')
-    print(f'{args.output}: {len(files) + len(audio)} files, {len(image)} bytes')
+    print(f'{args.output}: {len(files) + len(audio) + len(video)} files, {len(image)} bytes')
 
 
 if __name__ == '__main__':

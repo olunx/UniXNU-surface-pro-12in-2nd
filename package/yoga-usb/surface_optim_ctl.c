@@ -43,6 +43,9 @@
  *                                                visits alone, as before; 2 beside the network's all the time AirDrop is on (slower network).
  *     sudo sysctl kern.surface_hz=90             the built-in screen at 90 Hz for 20 seconds, then back (SurfaceHz.cpp); 91 stays there, 60 goes
  *                                                back. macOS still draws 60 pictures a second: this is about the panel. Reads the rate now.
+ *     sudo sysctl kern.surface_video=N           the video unit by hand, once (SurfaceVideo.cpp): 1 power, 2 its view of the memory, 3 its firmware,
+ *                                                4 one small picture decoded; all of it taken back at the end. Reads how far the last run came,
+ *                                                or minus the reason it did not. macOS's playback does not use the unit yet.
  * Built with the BSD side's flags, as surface_cell_ctl.c is. */
 #include <sys/param.h>
 #include <sys/sysctl.h>
@@ -65,6 +68,8 @@ extern int surface_camera_try(int);
 extern int surface_temperature(int gpu);
 extern int surface_hz_set(int);
 extern int surface_hz_now(void);
+extern int surface_video_set(int);
+extern int surface_video_now(void);
 
 static int
 surface_inner SYSCTL_HANDLER_ARGS
@@ -176,6 +181,25 @@ surface_hz SYSCTL_HANDLER_ARGS
 	}
 }
 
+static int
+surface_video SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_video_now();
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	switch (surface_video_set(value)) {
+	case 0:
+		return 0;
+	case 1:
+		return EINVAL;
+	default:
+		return EBUSY;
+	}
+}
+
 SYSCTL_INT(_kern, OID_AUTO, surface_touch_fingers, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_touch_fingers, 0, "Touchscreen fingers to macOS as a touch screen (1) or as one pointer (0)");
 SYSCTL_INT(_kern, OID_AUTO, surface_dp, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_dp_stage, 0, "External display: 1 log the ports' reports, 2 ask the display");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_inner, "I", "The internal disk: 1 look, 2 plan (both read only), 3 install, 4 update, 9 install anew (shut)");
@@ -192,3 +216,4 @@ SYSCTL_PROC(_kern, OID_AUTO, surface_temp_chip, CTLTYPE_INT | CTLFLAG_RD | CTLFL
 SYSCTL_PROC(_kern, OID_AUTO, surface_temp_gpu, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, surface_temp, "I", "The GPU's hottest temperature sensor, tenths of a degree C");
 SYSCTL_PROC(_kern, OID_AUTO, surface_camera, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_camera, "I", "Cameras, once: 1 clocks, 2 the chip's test picture, 3 front sensor, 4 rear sensor; 5 the indicator light alone");
 SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 stays, 60 goes back");
+SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded");
