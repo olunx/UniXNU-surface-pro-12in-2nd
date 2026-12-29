@@ -8,8 +8,7 @@ The kernel is linked statically, at the very end of a build of an hour; a name t
 This looks, in a second: every function of the reference board's package it calls is defined in a file this port builds (upstream's
 ShengEthernet.cpp, or this port's SurfaceWifiStack.cpp), every function of the Wi-Fi component it calls is among the names the
 component's build keeps visible (scripts/build-surface-wifi.py), it defines no class (so it needs no place in the late-class list),
-the build compiles and links it, the Wi-Fi stack starts it after the network side, and the menu has awdl=1 in the start under test
-only."""
+the build compiles and links it, the Wi-Fi stack starts it after the network side, and the menu has awdl=1 in the start under test and in the everyday entry."""
 from pathlib import Path
 import re
 import sys
@@ -51,7 +50,8 @@ assert len(with_address) == 2 and all(any(line.startswith(w) and f'has(line, "{w
                                      for line in with_address), with_address
 args = tomllib.loads((root / 'board.toml').read_text())['payload']['kernel_args']
 menu = tomllib.loads((root / 'boot-menu.toml').read_text())
-assert 'awdl=1' in args and all('awdl' in v['remove'] and not any(a.startswith('awdl') for a in v.get('add', [])) for v in menu['variant'])
+# Since 2026-12-29 the everyday entry has AirDrop too (it leaves awdl=1 in); the entry for native Metal takes it out, for want of room.
+assert 'awdl=1' in args and [('awdl' in v['remove']) for v in menu['variant']] == [False, True] and not any(a.startswith('awdl') for v in menu['variant'] for a in v.get('add', []))
 patch = (root / 'patches/xnu/surface-own-identity.patch').read_text()
 assert '"sharingd,rapportd,wifip2pd"' in patch and 'PE_parse_boot_argn("awdl"' in patch
-print(f'PASS: AirDrop wiring: {len(package_names)} package functions and {len(component)} component functions found, no class, built and started, awdl=1 under test only')
+print(f'PASS: AirDrop wiring: {len(package_names)} package functions and {len(component)} component functions found, no class, built and started, awdl=1 under test and every day')
