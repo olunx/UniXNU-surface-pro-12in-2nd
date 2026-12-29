@@ -114,24 +114,8 @@ int main()
     both.isUp = false; both.other = kPressed; both.pass(300, kLetGo);
     assert(both.sent.back().second == kUp);
 
-    // Finding it: five lines, looked at every 100 ms. Line 3 is the button, line 1 a chip's interrupt that blips, line 4 rests low.
-    Quiet lines[5] = {};
-    uint64_t t = 1000;
-    int level[5] = {1, 1, 1, 1, 0}, found = -1;
-    auto pass = [&](uint32_t ms) { for (uint64_t end = t + ms; t < end; t += 100) for (uint32_t n = 0; n < 5; ++n) if (learn(lines, 5, n, level[n], t)) found = int(n); };
-    auto press = [&](int n, uint32_t ms, uint32_t then) { level[n] ^= 1; pass(ms); level[n] ^= 1; pass(then); };
-    pass(5000);
-    press(3, 400, 20000); press(3, 400, 1000);                          // two presses, far apart: not it
-    assert(found < 0);
-    pass(10000); press(3, 6000, 500); press(3, 400, 5000);              // one held for long, then a short one: not it
-    assert(found < 0);
-    pass(10000); press(3, 400, 500); press(1, 200, 500); press(3, 400, 10000);      // another line moved meanwhile: not it
-    assert(found < 0);
-    press(4, 400, 500); press(4, 400, 10000);                           // rests low, so it is no button that pulls its line down
-    assert(found < 0);
-    press(3, 400, 500); press(3, 400, 500);
-    assert(found == 3);
-    assert(!learn(lines, 5, 0, -1, t));
-    puts("PASS: volume button: the device's presses, glitches, no answer, held too long, pressed from the start, after a sleep, turned round; the other one beside it, and found by two presses");
+    // Chip 11 line 5 on the second bus, and not the line there that moves by itself (chip 3, line 12: block 0x93).
+    assert(kFarBus == 1 && kFarChip == 11 && kFarBlock == 0x8c);
+    puts("PASS: volume button: the device's presses, glitches, no answer, held too long, pressed from the start, after a sleep, turned round; the other one beside it");
     return 0;
 }
