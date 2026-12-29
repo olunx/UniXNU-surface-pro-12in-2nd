@@ -59,7 +59,7 @@ assert "'com.apple.private.cmio.extension.configuration': True" in script and "'
 assert 'extension == kOSBooleanTrue && named' in service and 'kClientClass[] = "SurfaceCameraClient"' in service
 assert 'IOServiceMatching("SurfaceCamera")' in extension and 'service->setName("SurfaceCamera")' in service
 # Off unless asked for, and published once; the pictures' memory goes out read-only.
-assert 'surfaceSwitch("camera") != 1u' in service and 'kIOMapReadOnly | kIOMapWriteCombineCache' in service
+assert 'surfaceSwitch("camera", 1) != 1u' in service and 'kIOMapReadOnly | kIOMapWriteCombineCache' in service
 # One client; when it goes, the stream stops: every way out of the client calls let().
 assert len(re.findall(r'\blet\(\);', service)) >= 4 and 'if (streaming_) surface_camera_stream_stop();' in service
 # The kernel's stream: sensor and light off and the memory wiped when it ends, by any way; an end after five silent seconds.
@@ -102,4 +102,4 @@ for selector, inputs, outputs in ((0, 0, 3), (1, 1, 4), (2, 0, 0), (3, 2, 3), (4
     assert f'selector == {selector} && a->scalarInputCount == {inputs} && a->scalarOutputCount == {outputs}' in service
 assert 'IOConnectCallScalarMethod(connection_, 0, nullptr, 0, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 1, in, 1, out, &count)' in extension
 assert 'IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 3, in, 2, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 4, said, 8, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 5, seen, 8, nullptr, nullptr)' in extension
-print('PASS: cameras for macOS: the build and its three ways to fail, the job and the rights, off unless asked for, one client, sensor off and memory wiped at the end')
+print('PASS: cameras for macOS: the build and its three ways to fail, the job and the rights, on unless switched off, one client, sensor off and memory wiped at the end')

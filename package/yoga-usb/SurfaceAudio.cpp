@@ -608,8 +608,9 @@ void sensorsTurn()
         s->barren = some ? 0 : was + 1;
         s->again = s->barren != was;
         const auto &f = s->session;
-        IOLog("Surface sensors: after three minutes: light %u, colour %u, motion %u; files: %u calls, %u opened, %u not there, %u bytes written, %u renamed, %u calls not served, %s\n", unsigned(s->streams.found(surfaceSensors::Light)),
-              unsigned(s->streams.found(surfaceSensors::Colour)), unsigned(s->streams.found(surfaceSensors::Motion)), f.calls, f.opened, f.missing, f.wrote, f.renamed, f.unknown, surfaceSensorFiles::kStages[f.stage]);
+        IOLog("Surface sensors: after three minutes: light %u, colour %u, motion %u; files: %u calls, %u opened, %u not there, %u bytes written, %u renamed, %u calls not served, %s; asked by name: %u answers with a sensor, %u without, others found %x of %u asked\n", unsigned(s->streams.found(surfaceSensors::Light)),
+              unsigned(s->streams.found(surfaceSensors::Colour)), unsigned(s->streams.found(surfaceSensors::Motion)), f.calls, f.opened, f.missing, f.wrote, f.renamed, f.unknown, surfaceSensorFiles::kStages[f.stage],
+              s->streams.answers, s->streams.empty, s->streams.otherThere, s->streams.others);
     }
     if (s->served && !playing()) sensorsKeep(s, now);
 }

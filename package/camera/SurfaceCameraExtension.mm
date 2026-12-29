@@ -98,7 +98,11 @@ static os_log_t gLog;
 namespace {
 constexpr uint32_t kRawWidth = 1920, kRawHeight = 1080;     // cut from the middle of the sensor's picture
 struct Shape { uint32_t width, height; int thirds; };
-constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}};      // what is offered of it: three pixels made two, or as it is
+// What is offered of it: three pixels made two, or as it is; the whole width, or the middle 1440 of it. The two of 4:3 since 2026-12-29:
+// with 16:9 alone Photo Booth, whose view is 3:2, drew the picture at the top of its view with a white band under it and said in the log
+// that a transform of its own "contains NAN values" (build 4ee52ed, the owner's photo). The OnePlus Pad 2 Pro port, where Photo Booth is
+// reported right, offers 1280x720 with 1280x960 and 640x480 (userland/camera-extension/ErhaiCameraExtension.m, 4c19514f).
+constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}, {960, 720, 1}, {1440, 1080, 0}};
 constexpr size_t kShapeCount = sizeof(kShapes) / sizeof(kShapes[0]);
 constexpr int kBuffers = 24;                                // pictures' memory made at the start (as the OnePlus Pad 2 Pro port has it: 33 MB)
 constexpr int kMostBuffers = 48;                            // at most so many pictures under way to programs: 66 MB of 1280x720
@@ -363,7 +367,8 @@ surface_colour_pattern pattern()
 - (BOOL)hand:(const surface_colour_raw *)rawShape weights:(const surface_colour *)weights at:(uint64_t)at flags:(CMIOExtensionStreamDiscontinuityFlags)flags madeAt:(uint64_t *)madeAt {
     const uint32_t chosen = _chosen.load();
     const Shape shape = kShapes[chosen];
-    const uint32_t left = ((rawShape->width - kRawWidth) / 2) & ~1u, top = ((rawShape->height - kRawHeight) / 2) & ~1u;
+    const uint32_t across = shape.thirds ? shape.width / 2 * 3 : shape.width, down = shape.thirds ? shape.height / 2 * 3 : shape.height;     // of the sensor's picture
+    const uint32_t left = ((rawShape->width - across) / 2) & ~1u, top = ((rawShape->height - down) / 2) & ~1u;
     CVPixelBufferRef buffer = nullptr;
     NSDictionary *most = @{ (id)kCVPixelBufferPoolAllocationThresholdKey : @(kMostBuffers) };        // a program that holds on to pictures loses new ones, no memory
     if (!_pools[chosen] || CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, _pools[chosen], (__bridge CFDictionaryRef)most, &buffer) != kCVReturnSuccess || !buffer) return NO;

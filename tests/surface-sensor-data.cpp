@@ -75,7 +75,9 @@ int main()
     fresh(); s.service(400, 5, 77, true, now); run(5000); assert(!requests);                        // not begun
     s.begin(now); run(5000); assert(!requests); s.service(74, 5, 1, true, now); run(1000); assert(!requests);
     s.service(400, 5, 77, true, now); full = 3; run(20000); const unsigned early = requests; assert(early >= 12 && early <= 24);     // asked for again and again: nothing is up yet
-    has = {{"ambient_light", {1, 2}}, {"accel", {3, 4}}, {"color", {5, 6}}}; run(8000); assert(s.found(Light) && s.found(Motion) && s.found(Colour) && s.resting() && said("accel is there"));
+    has = {{"ambient_light", {1, 2}}, {"accel", {3, 4}}, {"color", {5, 6}}, {"gyro", {7, 8}}}; run(8000); assert(s.found(Light) && s.found(Motion) && s.found(Colour) && s.resting() && said("accel is there"));
+    // What else there is, asked for once by name and only named: the gyroscope here, none of the others.
+    assert(s.others == kOtherCount && s.otherThere == 1 && said("also there: gyro") && !said("also there: mag") && s.answers == 4 && s.empty >= kOtherCount - 1);
     const unsigned found = requests; run(20000); assert(requests == found);                         // all there, nobody wants any
     wish = {true, false}; run(1000); assert(on["ambient_light"] && on["color"] && !on["accel"] && !s.lit);
 

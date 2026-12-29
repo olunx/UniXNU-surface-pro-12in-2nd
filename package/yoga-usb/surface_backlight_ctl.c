@@ -166,25 +166,14 @@ SYSCTL_INT(_kern, OID_AUTO, surface_display_off, CTLFLAG_RW | CTLFLAG_LOCKED, &s
 /*
  * 2026-12-29: sysctl kern.surface_osk, 1 "On-Screen Keyboard" in the menu bar app is on: macOS's own Accessibility Keyboard is on the
  * desktop. The kernel only keeps the number: the menu bar app sets it, package/touch-keyboard/surface-osk.m does it and sets it back to 0 when
- * the keyboard is closed with its own button. That program runs in the start under test alone, and so there is no such value in the others.
+ * the keyboard is closed with its own button. In every entry since it ran on build 4ee52ed.
  */
-extern char *PE_boot_args(void);
 static int gScreenKeyboard;
 
 static int
 surface_osk SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2)
-	static const char entry[] = "surface-entry=";
-	for (const char *at = PE_boot_args(); at && *at; at++) {
-		size_t n = 0;
-		while (entry[n] && at[n] == entry[n]) {
-			n++;
-		}
-		if (!entry[n]) {
-			return ENXIO;
-		}
-	}
 	int value = gScreenKeyboard;
 	const int error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error || !req->newptr) {

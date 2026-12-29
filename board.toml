@@ -156,8 +156,9 @@ kernel_args = [
   # run on the device, and the way back), key 3 is Windows; the other ways back are gone. So this list has the switches under test
   # after the three everyday ones, and boot-menu.toml's entry "day" puts the everyday list in its place. What an installer would
   # put on the internal disk is the entry "day", not this line.
-  #   camera  the cameras as cameras of macOS        5gx  5G called 5G, not LTE        id  this machine's own serial number
-  #   nap     a record of what is running as the machine goes to sleep and comes back (reads only)
+  #   5gx  5G called 5G, not LTE        id  this machine's own serial number
+  #   nap     a record of what is running as the machine goes to sleep and comes back (reads only); nap:1 keeps everything on over a sleep
+  #           (level 0 of kern.surface_sleep_save), nap:3 to nap:5 are its levels 2 to 4
   #   keys    the wide look for the volume buttons: every block of the power chips, read only, for fifteen minutes (SurfaceSleep.cpp)
   # awdl=1 below is AirDrop: the framework's kernel and UniXNU-sheng's files read it by that name.
   # 2026-12-28, after build e534c46 on the device (boot 43): gc (the GPU's share of the chip's system cache) and turn (the upright
@@ -174,9 +175,11 @@ kernel_args = [
   #   sens    the light and the motion sensor: the audio processor is served their settings (SurfaceSensorFiles.h), macOS gets the light for its
   #           automatic brightness, and the picture turns with the tablet, by the motion sensor alone; "Lock Rotation" in the menu bar app (2026-12-29)
   #   ss      a SuperSpeed disk or stick plugged into the port without the system disk gets that port's fast lanes (usb_hid.c)
-  #   vol:2   volume down as well, on the line written in on 2026-12-29 and not yet pressed under a build that reads it (SurfaceButtons.h); the
-  #           everyday entry's vol is volume up alone, as it ran
-  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol:2,perf:6,ss,sens",
+  #   vol     both volume buttons (vol:3 the one by the power key alone, as it was until volume down ran)
+  # 2026-12-29, after build 4ee52ed on the device (the D500): volume down, the cameras with the rear one turned, the on-screen keyboard, the
+  # screen stopped over a sleep (level 1) and the system disk's reads in cached memory ran. They are the drivers' defaults now and named
+  # in no list: surface-camera=0, surface-vol=3, surface-osk=0, kern.surface_sleep_save=0 and surface-read=0 are the ways back.
+  "surface-on=wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

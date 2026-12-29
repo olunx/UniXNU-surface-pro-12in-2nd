@@ -36,11 +36,10 @@ for case in (dict(fails='surface-osk.m'), dict(page='16384'), dict(env={'SURFACE
     assert files == ['Library/LaunchAgents/org.surface.osk.plist'] and job['Disabled'] is True and ('WARNING' in said) == ('env' not in case), case
 
 program = (root / 'package/touch-keyboard/surface-osk.m').read_text()
-assert '!strstr(line, "surface-entry=")' in program and '!underTest()) return 0;' in program
-assert "f'surface-entry={identifier}'" in (root / 'tools/pack-stage1-esp.py').read_text()
+assert '!strstr(line, "surface-osk=0")' in program and '!wanted()) return 0;' in program and 'surface-entry' not in program
 assert 'OSDefineMetaClassAndStructors(SurfaceUsbHid, IOHIDDevice)' in (root / 'package/yoga-usb/SurfaceUsbInput.cpp').read_text() and '#define OUR_HID_CLASS "SurfaceUsbHid"' in program
 control = (root / 'package/yoga-usb/surface_backlight_ctl.c').read_text()
-assert 'surface_osk, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY' in control and '#define WISH "kern.surface_osk"' in program and '"surface-entry="' in control
+assert 'surface_osk, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY' in control and '#define WISH "kern.surface_osk"' in program and '"surface-entry="' not in control
 local = (root / 'tools/build-local.sh').read_text()
 assert 'build-touch-keyboard.py "$RUNNER_TEMP/touch-keyboard"' in local and '--extra "$RUNNER_TEMP/touch-keyboard"' in local
-print('PASS: the on-screen keyboard: its files and jobs, left out when it cannot be built, the start under test only')
+print('PASS: the on-screen keyboard: its files and jobs, left out when it cannot be built, every entry unless surface-osk=0')

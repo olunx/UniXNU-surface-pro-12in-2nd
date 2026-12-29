@@ -361,7 +361,7 @@ int main()
 
     // 2026-12-28, the volume button for macOS (switch vol). Without the switch nothing was looked for above.
     assert(!gButtonChannel && !gButtonsClient && volumeReports.empty());
-    keysOn = 0; volOn = 1; gBlockCount = 0;
+    keysOn = 0; volOn = 3; gBlockCount = 0;
     // Chip 1, block 0x8d, twice in the table: channel 100 of the table above, and 110, another owner's. At rest it reads 1.
     regs[0x0c403000 + 4 * 110] = 0x18d; regs[0x0c42a000 + 4 * 110] = 2; regs[0x0c403000 + 4 * 111] = 0x048;
     blocks[111] = {{0x10, 0}, {4, 7}, {5, 9}}; blocks[100] = {{0x10, 1}, {4, 0x10}, {5, 0x13}, {0x40, 0}, {0x42, 0}, {0x46, 0x80}};
@@ -399,7 +399,7 @@ int main()
     for (auto &f : far) { regs[0x0c403000 + 4 * f.channel] = f.entry; blocks[f.channel] = {{0x10, 1}, {5, 0x12}, {0x40, 0}, {0x42, 0}, {0x46, 0x80}}; }
     regs[0x0c42a000 + 4 * 210] = 2;                                              // named twice: this side's channel is the second
     assert(findKey() && !gFarChannel && strstr(lines, "the other one on channel 0 (status ffffffff)"));     // every day's switch: volume up alone
-    volOn = 2; lines[0] = 0;
+    volOn = 1; lines[0] = 0;
     assert(findKey() && gFarChannel == 0x20 * 211 && strstr(lines, "the other one on channel 211 (status 1)"));
     blocks[100][0x10] = 1; presses(40);
     auto far2 = [&](unsigned channel) { blocks[channel][0x10] = 0; presses(20); blocks[channel][0x10] = 1; presses(20); };

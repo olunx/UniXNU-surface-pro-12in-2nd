@@ -254,7 +254,7 @@ void publish(void *, wait_result_t)
 void surface_camera_service_probe(void)
 {
     static uint32_t once;
-    if (surfaceSwitch("camera") != 1u || __atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
+    if (surfaceSwitch("camera", 1) != 1u || __atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(publish, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else IOLog("Surface camera: no thread for the service: no cameras for macOS in this start\n");

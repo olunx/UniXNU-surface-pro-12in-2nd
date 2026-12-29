@@ -450,11 +450,11 @@ static void scanSnapshot(bool verboseProbe) {
     }
 }
 
-// The start without a key is the one under test; every other menu entry carries its name (tools/pack-stage1-esp.py).
-static bool underTest(void) {
+// In every entry since it ran on build 4ee52ed; surface-osk=0 in the boot arguments keeps it away.
+static bool wanted(void) {
     char line[1024] = "";
     size_t size = sizeof(line) - 1;
-    return sysctlbyname("kern.bootargs", line, &size, NULL, 0) == 0 && !strstr(line, "surface-entry=");
+    return sysctlbyname("kern.bootargs", line, &size, NULL, 0) != 0 || !strstr(line, "surface-osk=0");
 }
 
 int main(int argc, char **argv) {
@@ -471,7 +471,7 @@ int main(int argc, char **argv) {
         }
 
         gLog = os_log_create(APP_ID, "daemon");
-        if (!doProbe && !doOnce && !underTest()) return 0;
+        if (!doProbe && !doOnce && !wanted()) return 0;
         loadUaBackend();
 
         if (doProbe) {

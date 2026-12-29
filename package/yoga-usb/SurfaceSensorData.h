@@ -20,6 +20,13 @@ enum Side : uint8_t { Unknown, Upright, LeftUp, RightUp, Reversed };        // h
 constexpr uint32_t kDataPort = 0x4002, kPause = 200, kSilent = 3000, kSoon = 3000, kLater = 60000, kEager = 180000, kHold = 400;
 struct Source { const char *name; uint16_t start; };
 constexpr Source kSources[Kinds] = {{"ambient_light", QSH_MSGID_STD_ON_CHANGE_CFG}, {"color", QSH_MSGID_STD_ON_CHANGE_CFG}, {"accel", QSH_MSGID_STD_SENSOR_CFG}};
+// What else the processor may have, asked for by name once each time its service appears and named in the log; nothing is done with
+// them. (Build 4ee52ed: the settings were read at last, 3046 calls, and none of the three above was there three minutes later. Omarchy's
+// package for the Laptop 8 says the processor looks for its sensors when it starts, so the start after the register is first written
+// is the one that tells; this list is so that that start also says what the machine has at all.)
+constexpr const char *kOthers[] = {"gyro", "mag", "gravity", "device_orient", "amd", "hall", "proximity", "sar", "pressure", "rgb", "humidity", "sensor_temperature"};
+constexpr unsigned kOtherCount = sizeof(kOthers) / sizeof(kOthers[0]);
+constexpr uint32_t kCensus = 20000;
 
 // Which side is up, from what the motion sensor measures at rest: the push of the ground, 9.81 m/s2 upwards, in the axes Android gives a device (x to
 // the right of the picture as a laptop shows it, y to its top, z out of the glass). Standing on its right side the left edge is up, and x
@@ -60,6 +67,8 @@ struct Streams {
     Kind believed;
     uint32_t lights, turns;                                 // new values for whoever passes them on
     uint32_t refused, unread;
+    unsigned others;                                        // of kOthers: asked for so far
+    uint32_t otherThere, answers, empty;                    // those found; answers by name with a sensor and without
 
     void begin(uint64_t now) { *this = {}; begun = true; since = now; believed = Light; }
     void service(uint32_t number, uint32_t atNode, uint32_t atPort, bool added, uint64_t now)
@@ -68,6 +77,7 @@ struct Streams {
         if (!added && atPort != port) return;
         const uint32_t had = port;
         for (auto &s : source) s = {};                      // another service, other numbers
+        others = otherThere = 0;
         node = atNode;
         port = added ? atPort : 0;
         since = now;
@@ -113,6 +123,17 @@ struct Streams {
             looked = k;
             return;
         }
+        if (others < kOtherCount && now - since > kCensus) {
+            uint8_t inner[64];
+            qshpb_writer w;
+            uint32_t length = 0;
+            while (kOthers[others][length]) ++length;
+            qshpb_writer_init(&w, inner, sizeof(inner));
+            qshpb_put_bytes(&w, 1, reinterpret_cast<const uint8_t *>(kOthers[others]), length);
+            qshpb_put_bool(&w, 2, 0);
+            qshpb_put_bool(&w, 3, 1);
+            if (ask(send, now, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH}, QSH_MSGID_SUID_REQ, inner, w.pos)) ++others;
+        }
     }
     void packet(uint64_t now, const uint8_t *bytes, uint32_t length)
     {
@@ -129,7 +150,8 @@ struct Streams {
             return;
         }
         if (qsh_suid_eq(event.src_suid, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH})) {
-            if (event.has_suid_resp && (event.found_suid.low || event.found_suid.high)) name(event);
+            if (event.has_suid_resp && (event.found_suid.low || event.found_suid.high)) { ++answers; name(event); }
+            else ++empty;
             return;
         }
         for (unsigned k = 0; k < Kinds; ++k) {
@@ -165,6 +187,11 @@ private:
             source[k].found = true;
             source[k].asked = source[k].heard = 0;
             IOLog("Surface sensors: %s is there\n", kSources[k].name);
+        }
+        for (unsigned k = 0; k < kOtherCount; ++k) {
+            if (!Look::same(kOthers[k], event.suid_data_type) || otherThere >> k & 1u) continue;
+            otherThere |= 1u << k;
+            IOLog("Surface sensors: also there: %s\n", kOthers[k]);
         }
     }
     void light(Kind k)

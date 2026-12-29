@@ -1,9 +1,10 @@
 # Native Metal for the Adreno X2-45: work in progress
 
 **Where it stands (2026-12-29).** An entry of its own in the boot menu (key 3, switch `metal:1`); the everyday graphics path stays
-AdrenoMetal with Turnip. Built on the owner's Mac and run three times (builds `c67f21a`, `9086de5`, `8d4626a`): the desktop comes up and is
-garbled in many places, while the contents of web pages and video are right. The likeliest cause is found and corrected in revision
-`4f4084c`, which has not run yet ("Finding the garbled picture's cause" below).
+AdrenoMetal with Turnip. Built on the owner's Mac and run four times. In builds `c67f21a`, `9086de5` and `8d4626a` the desktop came up garbled in many places,
+while the contents of web pages and video were right. Revision `4f4084c` corrected the likeliest cause ("Finding the garbled picture's
+cause" below) and ran in build `4ee52ed` (2026-12-29): nothing garbled, the self-check 38 of 38 right. The owner found it not smooth enough
+in that start of 198 s, in which every shader was compiled for the first time; a second start of the same build is to show whether that was it.
 
 The userland lives in the owner's fork of the component, and no longer as
 patches here:
@@ -77,7 +78,7 @@ its corners where a wrong `w` of the position puts them. So the triangles were w
 position (its `w` of 1.0) is one of the shader's immediates, and this plug-in loaded those with `CP_LOAD_STATE6`; Mesa's driver never does
 on this generation (`load_shader_consts_via_preamble`), and the Adreno 840 port found the same cause for its trails and
 woven menus (`mzakamin-hub/UniXNU-iceland`, its patch 0044, already in this fork for that chip). When the X2-45 was added here that option
-was left to the A840; since `4f4084c` the X2-45 has it too. Not run. The round `loaded` draws the old way, to compare.
+was left to the A840; since `4f4084c` the X2-45 has it too, and build `4ee52ed` ran without the garbling. The round `loaded` draws the old way, to compare.
 
 Ruled out by reading so far: the display driver does see this plug-in's submissions (28 frames were held for them in boot 49) and
 flushes the surface before it copies; the window server's commits are submitted before they return; colour targets are all linear on

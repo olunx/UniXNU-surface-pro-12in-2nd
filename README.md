@@ -12,13 +12,13 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2026-12-29: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi, Bluetooth, 5G, sound, microphones, sleep, the Apple account and location work, AirDrop and the cameras mostly. Still being worked on: 90 Hz, native Metal, the sensors and hardware video decoding; battery life can still get better.
+**2026-12-29: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi, Bluetooth, 5G, sound, microphones, sleep, the Apple account and location work, AirDrop, the cameras, both volume buttons and the on-screen keyboard too. Still being worked on: the sensors, native Metal and hardware video decoding; 90 Hz is reached but the picture flickers, and the cause is not found; battery life can still get better.
 
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
-| Last build run on the machine | `8d4626a` (2026-12-29). The changes marked 🧪 below were written after it and have not been built or run |
-| Branches | `main` is at `7da774c` (merged 2026-12-29); `dev` has one thing more, the reads of the system disk |
+| Last build run on the machine | `4ee52ed` (2026-12-29). The changes marked 🧪 below were written after it and have not been built or run |
+| Branches | `main` is at `4ee52ed`, the last build run on the machine; `dev` is what came after it |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -46,12 +46,12 @@ Read these three parts first; the rest is reference:
 | Bluetooth | 🟡 | A Bluetooth mouse works; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
-| Cameras | 🟡 | Preview and recording work in QuickTime and Photo Booth; the rear picture's direction is corrected, not run; Photo Booth has a white strip at the bottom |
-| Volume buttons | 🟡 | Volume up works; volume down is corrected, not run |
-| Auto brightness, auto rotation | 🧪 | Run once without values: the settings file has Windows line ends. Corrected, not run |
+| Cameras | 🟡 | Preview and recording work in QuickTime and Photo Booth, both the right way up; Photo Booth has a white strip at the bottom, corrected, not run |
+| Volume buttons | ✅ | Volume up and volume down work |
+| Auto brightness, auto rotation | 🧪 | The settings are read to the end now and the register is written; the sensors can only appear in the start after that. Not run |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
 | Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right; playback is still decoded by the processor |
-| 90 Hz | 🧪 | The panel can do it and the rate is reached, but the picture flickers. The link is now trained anew for the change, as Linux does; not run |
+| 90 Hz | 🟡 | The panel can do it, the rate is reached and the link is good, but the picture flickers, the same in all three ways tried. The cause is not found |
 
 ### System features
 
@@ -61,7 +61,7 @@ Read these three parts first; the rest is reference:
 | Apple account | ✅ | Signing in works (iCloud and so on) |
 | Location | ✅ | Apple Maps finds the machine |
 | AirDrop | 🟡 | Files go both ways with an iPhone with Wi‑Fi left or a router on channel 149; on other channels the two do not see each other yet |
-| On-screen keyboard | 🧪 | Apple's own Accessibility Keyboard: switched in the menu bar tool on the desktop, by itself at the login window and on the lock screen while no keyboard is there. Not run |
+| On-screen keyboard | ✅ | Apple's own Accessibility Keyboard: switched in the menu bar tool on the desktop, by itself at the login window and on the lock screen while no keyboard is there |
 | Restart to Windows | ✅ | Key 4 in the boot menu, or one command; for one start only |
 | Apple Music's own player | ❌ | Would need a forged Apple device attestation, which this project does not do; music.apple.com in a browser works |
 
@@ -69,16 +69,16 @@ Read these three parts first; the rest is reference:
 
 | Item | | In one line |
 | --- | :-: | --- |
-| Start-up time | ✅ | About 55 seconds to the desktop (86 before) |
-| System disk reads | 🧪 | The data of a read goes into ordinary memory and a command reads up to 128 KiB; about twice as fast is expected |
+| Start-up time | ✅ | About 55 seconds to the desktop (86 before); with the faster disk reads the login window is another 5 seconds earlier |
+| System disk reads | ✅ | The data of a read goes into ordinary memory and a command reads up to 128 KiB: the system gets 60 to 73 MB/s where it had about 35 |
 | GPU frequency | 🟡 | Follows the load between 410 and 760 MHz |
 | The chip's system cache for the GPU | ✅ | In use |
 | Processor at rest | ✅ | Idle cores go to a retention state: about 1 W less with the screen on and nothing to do |
 | Processor speed following the load | ✅ | Down to its lowest step at rest, up to the firmware's 3.9 GHz under load; smooth and not hot |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
-| Sleep power | 🟡 | About 4 W with the cover closed. Four levels that switch more off for the sleep are written, not run; the chip's own deep sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | 🟡 | An entry of its own (key 3): the desktop comes up garbled. The likeliest cause is corrected, not run |
+| Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep ran and is the default; three more levels are not run; the chip's own deep sleep needs the system on the internal disk |
+| Native Metal (no Vulkan in between) | 🟡 | An entry of its own (key 3): the garbled drawing is gone; how smooth it is has still to be seen |
 | On the internal disk beside Windows | 🧪 | Written, with its write switch locked |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
@@ -102,7 +102,7 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2026-12-29 (`7da774c`); what is not confirmed yet is in the start without a key only |
+| `main` | The main line: what is done is merged here. Last merged on 2026-12-29 (`4ee52ed`, which ran); what is not confirmed yet is in the start without a key only |
 | `native-metal`, `macos-27.3.1`, `sleep-power` | Merged into `dev`, no longer updated on their own |
 
 **Get the code and build.** The repository has no prebuilt output; the build takes the system from Apple's restore image on your Mac.
@@ -148,7 +148,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Running it and getting logs.** Steps 3 to 6 of the next part. The log of every start stays on the disk (the last 64), and `--dump-log` exports them all.
 
-**What is next.** First the batch marked 🧪 on the machine (volume down, the sensors, the on-screen keyboard, 90 Hz, native Metal, less power asleep); then the second half of hardware video decoding, the fast lanes of USB 3, the red lock, and the internal disk. The order: [detailed status](docs/status.md#what-is-next).
+**What is next.** First the batch marked 🧪 on the machine (4:3 pictures for Photo Booth, the second start of the sensors, levels 2 to 4 of the sleep); then the second half of hardware video decoding, the fast lanes of USB 3, the red lock, and the internal disk. The order: [detailed status](docs/status.md#what-is-next).
 
 ## If you want to run it on your own machine
 
@@ -197,7 +197,7 @@ A number key starts its entry at once; without a key the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Everything under test, in one start: the cameras, volume down, the sensors, the on-screen keyboard, a USB 3 device plugged in while running, and the record of a sleep. Otherwise as the everyday entry (**uses the SIM's data plan**) |
+| none | Everything under test, in one start: the sensors, a USB 3 device plugged in while running, and the record of a sleep. Otherwise as the everyday entry (**uses the SIM's data plan**) |
 | 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**) |
 | 3 | Under test: native Metal, NativeMetal built for the X2‑45 in place of Turnip, on the everyday start (without AirDrop). It may not reach a desktop: restart and press 2 |
 | 4 | Windows, for this one start |
@@ -266,7 +266,7 @@ Every one is noted here, so that each can be taken out when there is a way witho
 | 12 | What macOS is told this machine is | No program changed. macOS here has no serial number, board number or network identifier. `tools/make-identity.py` makes three random, well-formed values once on the owner's computer (private file, in no repository or log; they belong to no real device and are registered nowhere); with the switch `id` (the start under test, and the everyday entry from the build after `aa133c7`) the kernel puts them where the system looks: the serial number, the board number and an NVRAM image holding MLB and ROM (`patches/xnu/surface-own-identity.patch`). The hardware UUID and the Wi‑Fi and Bluetooth addresses come from a fourth value, the chip number: every build had the same one, so every machine built from this repository shared them. An identity file made from now on has its own, with a ROM that is the Wi‑Fi address; an older file keeps the common number, and the UUID with it, until `make-identity.py --new-chip` is run (not yet on the device). On the device (build `9acee5b`) the start is as always and the serial number shows; signing in failed, and since then the account, FairPlay, push and messaging services are, in that entry, also not told of a virtual machine (the framework's `vmm-hide` list, filled in by this port's patch) | To sign in to an Apple account (asked for by the owner, who uses an account that does not matter for it) | Leave the switch out: the values are then in the bundle and used by nothing, except the chip number. For that one, put the file `identity.env.before-new-chip` back. Do not delete `private/identity.env`: the next build makes a new one, with another hardware UUID |
 | 13 | `wifip2pd` (the peer-to-peer service) ended once, so that it starts again | Unchanged. With `awdl=1` (the start without a key and the everyday entry) the log job ends it by a signal 20 seconds after the AirDrop interface is there (`pkill`, `tools/build-wifi-log.py`), and launchd starts it again when a program asks for it | It tries to take the interface before the radio lets it answer, is refused and does not try again, so AirDrop finds nobody (measured, build `aa133c7`) | Not without `awdl=1`. Goes when the interface answers before the service starts |
 | 14 | AirDrop's six-figure codes (`com.apple.Sharing` `PINPairingAirDrop`) off | Unchanged; a setting of macOS's own. With `awdl=1` the log job writes it once, only if nobody has set it, and starts `sharingd` again | The codes lean on a registration with Apple that this machine cannot have; the OnePlus Pad 2 Pro port found that and sends and receives without them | `sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true`, then restart |
-| 15 | The Accessibility Keyboard switched on and off (the on-screen keyboard) | Unchanged. In the start under test, `surface-osk` opens and closes macOS's own Accessibility Keyboard: by itself at the login window and on the lock screen while no keyboard is there; on the desktop only while "On-Screen Keyboard" is on in the menu bar app (`kern.surface_osk`). Its signature carries the entitlement for that, private to Apple (`tools/build-touch-keyboard.py`) | There has to be a way to type without the cover | `SURFACE_OSK=0` at the build; at once: `sudo rm /Library/LaunchAgents/org.surface.osk.plist` and a restart |
+| 15 | The Accessibility Keyboard switched on and off (the on-screen keyboard) | Unchanged. `surface-osk` opens and closes macOS's own Accessibility Keyboard: by itself at the login window and on the lock screen while no keyboard is there; on the desktop only while "On-Screen Keyboard" is on in the menu bar app (`kern.surface_osk`). Its signature carries the entitlement for that, private to Apple (`tools/build-touch-keyboard.py`) | There has to be a way to type without the cover | `SURFACE_OSK=0` at the build; at once: `sudo rm /Library/LaunchAgents/org.surface.osk.plist` and a restart |
 | 16 | The display size changed by this port's own tool when the tablet is turned | Unchanged; the same call System Settings makes, for the session only. In the start under test, `package/cell-menu/turn.swift` picks the upright size when the tablet stands on its side and puts back the size that was there before | macOS turns no built-in display by itself | "Lock Rotation" in the menu bar app; it is kept for later starts |
 
 Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGENTS.md)). Every further change to an Apple program or service gets a row here.

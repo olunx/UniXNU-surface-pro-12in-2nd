@@ -294,11 +294,9 @@ void readsSet(unsigned level)
 // the comparison failed, and did not come back).
 bool readsStart(uintptr_t registersAt, uint8_t *memory, uint64_t bus)
 {
-    char entry[16];
-    // The start under test has no entry name (tools/pack-stage1-esp.py names every other one): there it is on unless switched off,
-    // in the others off unless switched on. The boot arguments have no room for one more name in the list.
-    const bool underTest = !PE_parse_boot_arg_str("surface-entry", entry, sizeof(entry));
-    const unsigned asked = surfaceSwitch("read", underTest ? 2 : 0);
+    // Level 2 in every entry since it ran on build 4ee52ed (the D500: eight places alike, 64 KiB out of the arena in 881 us and out of
+    // the new memory in 16, the system given 60 to 73 MB/s where it had 35). surface-read=0 or 1 for less.
+    const unsigned asked = surfaceSwitch("read", 2);
     readsSet(0);
     if (!asked) {
         printf("Surface disk reads: as before, through the arena (asked 0)\n");

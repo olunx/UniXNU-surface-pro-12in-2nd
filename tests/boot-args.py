@@ -63,14 +63,16 @@ with tempfile.TemporaryDirectory() as temp:
     # ways) and is every day's since: the entry leaves awdl=1 in; the entry for native Metal has no room for it.
     # 5gx and id ran on the device (build aa133c7) and are in both; perf:6 is the governor on this chip's own speed controller.
     # vol and perf:6 ran there too (build e40043d, boots 46 and 47).
-    every_day, under_test = ('5gx', 'id', 'vol'), ('camera', 'nap', 'ss', 'sens')
-    assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test) == ['0'] * 4 and 'awdl' not in day and 'awdl=1' in main.split()
+    # The cameras, both volume buttons, the on-screen keyboard, the screen stopped over a sleep and the disk's new way of reading ran on
+    # build 4ee52ed: they are what the drivers do by default now, named in no entry (the list of the start under test lost 9 characters).
+    every_day, under_test = ('5gx', 'id', 'vol'), ('nap', 'ss', 'sens')
+    assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test) == ['0'] * 3 and ask(day, 'camera') == ['0'] and 'awdl' not in day and 'awdl=1' in main.split()
     # The start without a key: the everyday ones, and every switch under test, each by its own name (surface-<name>=0 leaves one
     # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
-    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol:2,perf:6,ss,sens' and ' awdl=1 ' in f' {main} '
-    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 6 + ['2', '9']      # vol:2: volume down too, not yet run
+    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens' and ' awdl=1 ' in f' {main} '
+    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 6 + ['9']
     assert ask(main + ' surface-perf=0', 'perf') == ['0'] and ask(main, 'peek') == ['0'] and ask(main + ' surface-peek=1', 'peek') == ['1'] and ask(day, 'peek') == ['0']
-    assert ask(main + ' surface-nap=0', 'nap', 'vol') == ['0', '2'] and ask(main.replace(',nap,', ',nap:2,'), 'nap') == ['2']
+    assert ask(main + ' surface-nap=0', 'nap', 'vol') == ['0', '1'] and ask(main.replace(',nap,', ',nap:2,'), 'nap') == ['2']
     # What the drivers do by default since build 9acee5b ran (sound with all the memory, the place in Maps, the retention state, the
     # Wi-Fi thread's rest), and since build e534c46 ran (the GPU's share of the system cache, the upright display size), is named in no
     # entry: a name there would only be a way to switch one off, as surface-gc=0 and surface-turn=0 do.

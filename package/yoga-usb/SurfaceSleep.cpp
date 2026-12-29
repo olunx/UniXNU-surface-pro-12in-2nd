@@ -401,7 +401,7 @@ bool findKey()
     // The third look: room for every channel of the table (not in the kernel's own data: its room is small).
     const bool wide = surface_switch_get("keys", 0u) != 0u && count && count <= 0x2000;
     if (wide && !gBlocks) gBlocks = static_cast<Block *>(IOMallocData(sizeof(Block) * count));
-    const uint32_t volume = surface_switch_get("vol", 0u);  // 1 volume up alone, as it ran; 2 volume down as well, where it is under test
+    const uint32_t volume = surface_switch_get("vol", 0u);  // both buttons (1, and 2 as the lists had it while volume down was under test: it ran on build 4ee52ed); 3 volume up alone
     gButtonsOn = volume != 0u;
     for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
         const uint32_t entry = map.read(4 * n);
@@ -433,7 +433,7 @@ bool findKey()
     }
     // The arbiter's other buses: their channels follow the first one's in the same table (spmi-pmic-arb.c, version 8), counted at 8, 0xc and 0x10.
     gFarChannel = 0;
-    for (uint32_t bus = 1, first = count; volume >= 2u && version >> 28 == 8 && bus <= surfaceButtons::kFarBus; ++bus) {
+    for (uint32_t bus = 1, first = count; volume != 3u && volume && version >> 28 == 8 && bus <= surfaceButtons::kFarBus; ++bus) {
         const uint32_t more = core.read(4 + 4 * bus) & 0x1fff;
         for (uint32_t n = first; bus == surfaceButtons::kFarBus && n < first + more && n < 0x2000; ++n) {
             const uint32_t entry = map.read(4 * n);
@@ -713,7 +713,9 @@ void body(void *, wait_result_t)
     if (!gSleepAckTimeout) gSleepAckTimeout = 6;
     IOLog("Surface sleep: CPU driver %d, notifications %u, cover %s, touch pin %s\n", r, unsigned(notifier != nullptr), high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
     if (r || !notifier) thread_terminate(current_thread());
-    if (const unsigned nap = surface_switch_get("nap", 0u); nap > 0) (void)surface_save_set(static_cast<int>(nap) - 1);
+    // Level 1 (the screen stopped over a sleep) from the start: it ran through a sleep of 2.7 hours on build 4ee52ed. nap:1 is level 0, nap:3 level 2, and so on.
+    const unsigned nap = surface_switch_get("nap", 0u);
+    (void)surface_save_set(nap == 1 ? 0 : nap > 1 ? static_cast<int>(nap) - 1 : 1);
     IOSleep(60000);                                         // not while the desktop is still coming up
     bool wasDown = true, wasClosed = true, armed = false;
     uint64_t down = 0, closed = 0;

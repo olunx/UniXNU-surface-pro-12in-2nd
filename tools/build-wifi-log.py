@@ -298,7 +298,7 @@ FILMS = ("round=0; said=0; while [ $round -lt 60 ] && [ $said -lt 6 ]; do round=
 # The start with the other Metal plugin (surface-on=metal:1, menu entry 3). Boot 49 (build c67f21a) reached the desktop with a garbled picture, and nothing
 # the plugin itself says was in the log: its lines are in the system's store alone (subsystem org.unixnu.nativemetal). Three looks, 40 s apart:
 # the window server's lines and everybody's errors, numbers and addresses taken out, equal lines counted.
-NATIVE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) round=0; while [ $round -lt 3 ]; do round=$((round + 1)); /bin/sleep 40; '
+NATIVE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) round=0; while [ $round -lt 6 ]; do round=$((round + 1)); /bin/sleep 40; '
           "/usr/bin/log show --last 45s --info --style compact --predicate "
           "'subsystem == \"org.unixnu.nativemetal\" AND (process == \"WindowServer\" OR messageType == 16 OR messageType == 17)' 2>/dev/null | "
           "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' -e 's/0x[0-9a-f]{6,}/0xN/g' | "

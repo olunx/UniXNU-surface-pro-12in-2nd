@@ -26,8 +26,7 @@
 #   radios         surface-on=wifi:3|4, bt:2, 5g:2 (look) | 4 (also when roaming), cellbuiltin:0
 #   storage        surface-usb3=1|2, surface-on=ufs (internal disk, read-only test), surface-data-off=1 (data in memory only)
 #                  surface-read=0|1|2 (the system disk's reads: 0 through the controller's arena as until build 7da774c, 1 into memory
-#                  the processor caches, 2 also in commands of up to 128 KiB; 2 in the start without a key, 0 in every entry here,
-#                  decided by the entry's name and not by this list, which has no room: YogaUsbTransport.cpp readsStart)
+#                  the processor caches, 2 also in commands of up to 128 KiB; 2 everywhere since it ran on build 4ee52ed)
 #   looks          surface-peek=1|2|4 (added up: the built-in screen, the video unit, the sensors; under test until boot 47), surface-perf=0 (no speed governor)
 #   memory, log    surface-ulog=1, platform-sleep-wake-after=300
 # The entry of the drivers under test leaves sleep out, so that a sleep cannot come between its tests; since round 79 the 5G entry sleeps.
