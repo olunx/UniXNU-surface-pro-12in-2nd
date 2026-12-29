@@ -789,7 +789,9 @@ wifi_eth_src = wifi_ref / 'ShengEthernet.cpp'
 wifi_eth_text = wifi_eth_src.read_text()
 awdl_role = '        interface->setProperty("IO80211VirtualInterfaceRole", "AirLink");\n'
 require(wifi_eth_text.count(awdl_role) == 1, 'ShengEthernet.cpp: the place where awdl0 gets its role')
-wifi_eth_made = eth_out / 'ShengEthernet.surface.cpp'
+# In a folder of its own and under the original's name: the compiler names the function that registers the classes after the file.
+wifi_eth_made = eth_out / 'made/ShengEthernet.cpp'
+wifi_eth_made.parent.mkdir(parents=True, exist_ok=True)
 wifi_eth_made.write_text(wifi_eth_text.replace(awdl_role, awdl_role + '        interface->setProperty("HiddenInterface", true);\n'))
 compile_cpp(wifi_eth_made, eth_out / 'ShengEthernet.o',
             ('-I', str(wifi_ref), '-I', str(eth_out / 'include'),

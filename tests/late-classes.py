@@ -55,4 +55,19 @@ assert not missing, 'classes would be made twice: not taken out of the start-up 
 # Every one of this port's own files in the list is compiled by that script, so the list names no file that is not there.
 for name in sorted(handled):
     assert not (package / name).exists() or name in storage or name in (root / 'scripts/build-yoga-display.py').read_text(), name
+# The name comes from the file the compiler is given: a changed copy under another name leaves the kernel without the function
+# (build a77a731 of 2026-12-29 stopped at the link: ShengEthernet.surface.cpp).
+display = (root / 'scripts/build-yoga-display.py').read_text()
+checked = 0
+for name, made in re.findall(r"--globalize-symbol=__GLOBAL__sub_I_([A-Za-z0-9_]+\.cpp)', (\w+ / '[^']+\.o')", display):
+    given = re.findall(r"compile_cpp\(\s*([^,]+),\s*" + re.escape(made), display)
+    assert given, (name, made)
+    for one in given:
+        source = one.strip()
+        if re.fullmatch(r'\w+', source):
+            source = re.findall(r'^\s*' + source + r" = (.+)$", display, re.M)[-1]
+        source = re.findall(r"([A-Za-z0-9_.]+)'", source)[-1]
+        assert source == name, f'{made} is compiled from {source}: its function is not __GLOBAL__sub_I_{name}'
+        checked += 1
+assert checked >= 5, checked
 print(f'PASS: late classes: {len(asked)} files register their classes themselves, and the build takes each out of the kernel\'s own list')
