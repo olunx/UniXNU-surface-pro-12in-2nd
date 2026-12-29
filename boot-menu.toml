@@ -69,7 +69,10 @@ windows = "4  Windows, this once"
 [[variant]]
 id = "day"
 title = "2  Every day, and the way back: 5G, Wi-Fi, sound, sleep (uses your data plan, not when roaming)"
-remove = ["surface-on", "awdl"]
+# 2026-12-29, after build 8d4626a on the device: AirDrop is every day's too (files went both ways with an iPhone, with the Wi-Fi network left; the
+# owner: what is done goes to the main line). So awdl=1 is no longer taken out here. The entry "metal" still takes it out: with it that entry
+# would have 1029 characters of the 1023 there are.
+remove = ["surface-on"]
 # 2026-12-28, after build aa133c7 on the device: 5gx and id are every day's too (5G called 5G; this machine's own serial number, so
 # that the Apple account signed in to under test meets the same machine here).
 # After build e40043d on the device (boots 46 and 47): the volume button that is known and the processor's speed by the load are every day's too.

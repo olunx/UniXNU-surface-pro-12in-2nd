@@ -55,15 +55,16 @@ with tempfile.TemporaryDirectory() as temp:
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     # 2026-12-27, the owner: no key is everything under test, key 2 the everyday start and the way back, key 3 Windows; nothing else.
     # Since 2026-12-28 on dev too: one entry more, native Metal on the everyday start (likely to end without a desktop, so its own entry).
-    assert [v['id'] for v in menu['variant']] == ['day', 'metal'] and menu['windows'].startswith('4  ') and set(menu['variant'][0]['remove']) == {'surface-on', 'awdl'}
+    assert [v['id'] for v in menu['variant']] == ['day', 'metal'] and menu['windows'].startswith('4  ') and menu['variant'][0]['remove'] == ['surface-on'] and set(menu['variant'][1]['remove']) == {'surface-on', 'awdl'}
     assert entry['metal'] == entry['day'] + ',metal:1' and ask(entry['metal'], 'metal', 'gc', 'camera') == ['1', '0', '0']
     day = entry['day']
     assert day == 'surface-on=wifi:4,5g:3,audio:9,5gx,id,vol,perf:6' and ask(day, *names) == ['6', '4', '0', '0', '0', '3'] and ask(day, 'audio', 'wifi-ref', 'dp') == ['9', '0', '0']
-    # The everyday start has nothing that has not run on the device: none of the switches under test, and no AirDrop.
+    # The everyday start has nothing that has not run on the device: none of the switches under test. AirDrop ran (build 8d4626a, files both
+    # ways) and is every day's since: the entry leaves awdl=1 in; the entry for native Metal has no room for it.
     # 5gx and id ran on the device (build aa133c7) and are in both; perf:6 is the governor on this chip's own speed controller.
     # vol and perf:6 ran there too (build e40043d, boots 46 and 47).
     every_day, under_test = ('5gx', 'id', 'vol'), ('camera', 'nap', 'ss', 'sens')
-    assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test, 'awdl') == ['0'] * 5 and 'awdl' not in day
+    assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test) == ['0'] * 4 and 'awdl' not in day and 'awdl=1' in main.split()
     # The start without a key: the everyday ones, and every switch under test, each by its own name (surface-<name>=0 leaves one
     # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
     assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol:2,perf:6,ss,sens' and ' awdl=1 ' in f' {main} '

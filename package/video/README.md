@@ -4,7 +4,8 @@ The headers that drive the chip's video unit, used by `package/yoga-usb/SurfaceV
 Host tests: `tests/surface-video.sh`, `tests/surface-video-kernel.sh <UniXNU-sheng checkout>`.
 
 **What it does so far.** Power, clocks, two contexts of the I/O memory unit, the firmware, and one built-in 320x240 H.264 picture, then everything
-off again. macOS does not know of the unit yet; video is still decoded by the processor.
+off again. On the machine (build `8d4626a`, 2026-12-29) `kern.surface_video=4` went through all four levels and the picture came out right.
+macOS does not know of the unit yet; video is still decoded by the processor.
 
 | File | From | Licence |
 | --- | --- | --- |

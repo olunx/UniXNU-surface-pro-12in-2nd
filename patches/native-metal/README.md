@@ -1,8 +1,9 @@
 # Native Metal for the Adreno X2-45: work in progress
 
-On `dev` since 2026-12-28 (branch `native-metal` before). Built and run the same day (build
-`c67f21a`, boot 49): the desktop comes up, the picture is garbled. The default graphics path stays
-AdrenoMetal with Turnip.
+**Where it stands (2026-12-29).** An entry of its own in the boot menu (key 3, switch `metal:1`); the everyday graphics path stays
+AdrenoMetal with Turnip. Built on the owner's Mac and run three times (builds `c67f21a`, `9086de5`, `8d4626a`): the desktop comes up and is
+garbled in many places, while the contents of web pages and video are right. The likeliest cause is found and corrected in revision
+`4f4084c`, which has not run yet ("Finding the garbled picture's cause" below).
 
 The userland lives in the owner's fork of the component, and no longer as
 patches here:
@@ -14,7 +15,7 @@ patches here:
 | Base | `deanu/NativeMetal-A830` `9cf9cce` (the Gen8 work of `UniXNU/NativeMetal` pull request 97) |
 | Kernel side | the framework's `Adreno740` service with this repository's Gen8 backend (`patches/adreno740`); the userland is built **without** its `a830-direct` switch, so it speaks the same tunnel (open type 0x4147) AdrenoMetal uses today |
 
-## Done (host only, nothing has run on the device)
+## What the fork has for this chip
 
 | Part | State | Check |
 | --- | --- | --- |
@@ -27,31 +28,28 @@ patches here:
 | Shader compiler | takes the chip, compiled with the A840's Mesa entry of the same generation | not built on the host (needs the pinned Mesa tree) |
 | UBWC for owned targets | off (linear and TILED_6_3), as the A830 before its opt-in | `x2_45_batch_flags_have_no_ubwc` |
 
-## In the build (written, not run)
+## In the build
 
 | Part | Where | State |
 | --- | --- | --- |
-| Plugin build | `tools/build-native-metal.py`, called by `tools/build-surface-gpu-addon-ci.py` once the everyday plugin is built | written; has not run on the owner's Mac. Runs the fork's `tools/build-bundle` with `NM_FFI_FEATURES=""`, keeps the result per revision in `cache/native-metal/` |
+| Plugin build | `tools/build-native-metal.py`, called by `tools/build-surface-gpu-addon-ci.py` once the everyday plugin is built | runs on the owner's Mac since `c67f21a`. Runs the fork's `tools/build-bundle` with `NM_FFI_FEATURES=""`, keeps the result per revision in `cache/native-metal/` |
 | In the payload | `GPUBundles/NMAdrenoMetal.bundle`, beside the everyday `NativeAdrenoMetal.bundle`; its code hashes go into the same trust-cache module | follows from the addon script's `--extra` |
-| Choice at a start | `metal:1` in `surface-on`: the kernel publishes `NMAdrenoMetal` / `NMAdrenoMetalDevice` (`YogaAdrenoRuntime.cpp`) | compile-checked at the changed lines |
+| Choice at a start | `metal:1` in `surface-on`: the kernel publishes `NMAdrenoMetal` / `NMAdrenoMetalDevice` (`YogaAdrenoRuntime.cpp`) | on the device since `c67f21a` |
 | Menu | entry `metal`, key 3 (Windows is key 4) | `tests/boot-args.py`, `tests/native-metal.py` |
 | Scanout rule | accepts 2196 x 1464 (the rule is not on the plugin's live path) | `cargo test -p metal-plan` |
 | Display driver at the framework's revision (GopFramebuffer `c24022f`, reference `70a7880`) | `scripts/build-yoga-display.py` serves both revisions; `SURFACE_GOP=old` builds `2bb3503` as every device run so far | `tests/display-fit.py` on both; the changed source of both passes a syntax check against the kernel headers |
 
 `SURFACE_NATIVE_METAL=0 tools/build-local.sh ...` leaves the plugin out of a build.
 
-## Not done
+## Open
 
-- The first build on the owner's Mac: the plugin's
-  Objective-C++ and the shader compiler have never been compiled with these
-  changes; the display driver's new revision has passed a syntax check with
-  another compiler and no link.
-- Everything on the device. To look at first there: the first accepted swap and
-  a scaled size with the new display driver, sleep and wake (the driver now gives
-  the console up and keeps a panel-off state); then, with menu entry 3, whether
-  the kernel's Gen8 backend serves every tunnel method the plugin calls, the
-  vendor name Apple's OpenGL-on-Metal wants (round 40's Safari finding was fixed
-  in the other plugin only), the tile geometry, LRZ.
+- The garbled picture: see the next part.
+- Tile memory. Every pass is drawn in system memory until the two-slice tile geometry is confirmed on the machine
+  (`NATIVE_METAL_X2_45_GMEM=1` gives the planner its choice back).
+- LRZ and UBWC for owned targets are off.
+- The vendor name Apple's OpenGL-on-Metal wants was corrected in the other plug-in only (round 40's Safari finding).
+- Speed. In one short stretch 8 % of the frames waited for the GPU where the everyday plug-in had 74 %; what is left of that once the
+  picture is right is to be measured.
 
 ## Finding the garbled picture's cause
 
@@ -85,7 +83,7 @@ Ruled out by reading so far: the display driver does see this plug-in's submissi
 flushes the surface before it copies; the window server's commits are submitted before they return; colour targets are all linear on
 this chip in this build, so no tiling or compression layout is involved.
 
-## If the first build stops
+## If a build stops
 
 | Where | What to do |
 | --- | --- |
