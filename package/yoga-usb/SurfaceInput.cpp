@@ -30,6 +30,7 @@ void surface_sleep_held(int held);
 void surface_sleep_person(void);
 void surface_sleep_light(int on);                           // 2: a person is here; the panel's light on again if the display's own sleep put it out
 void surface_perf_person(void);                             // SurfacePerf.cpp: a person is here, for the processor's speed
+volatile uint32_t surface_cover_there;                     // 1 while the cover's keyboard is on (SurfaceAudio.cpp, the sensors)
 extern volatile uint32_t surface_display_turned, surface_turn_way;   // surface_backlight_ctl.c: an upright display size in use, and which way up
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t value, uint64_t *fault_esr);
@@ -172,6 +173,7 @@ struct Cover {
     struct { void *client; uint32_t length; uint8_t bytes[32]; } output;
 };
 Cover *gCover;
+void *gCoverKeys;                                           // the cover's keyboard while it is on: a tablet without it may be turned (kern.surface_side)
 
 int coverSend(void *, const uint8_t *bytes, uint32_t length) { return gCover->uart.faulted ? -1 : geni_uart_send(&gCover->line, bytes, length); }
 uint32_t coverReceive(void *, uint8_t *bytes, uint32_t room) { return gCover->uart.faulted ? 0 : geni_uart_receive(&gCover->line, bytes, room); }
@@ -201,8 +203,10 @@ void *coverAttach(void *, uint32_t instance, uint32_t vendor, uint32_t product, 
             [](void *, const uint8_t *bytes, uint32_t length) { return sam_set_feature(&gCover->controller, 3, bytes, length); }, nullptr};
         if (void *pad = surface_trackpad_open(&io, descriptor, length)) return pad;
     }
-    return surface_hid_publish(instance == 1 ? "Surface Keyboard" : instance == 3 ? "Surface Touchpad" : "Surface Cover", vendor, product,
-                               0x20000000u | instance << 4, descriptor, length, usb_hid_input_length(descriptor, length), coverOutput, gCover);
+    void *client = surface_hid_publish(instance == 1 ? "Surface Keyboard" : instance == 3 ? "Surface Touchpad" : "Surface Cover", vendor, product,
+                                       0x20000000u | instance << 4, descriptor, length, usb_hid_input_length(descriptor, length), coverOutput, gCover);
+    if (instance == 1 && client) { gCoverKeys = client; surface_cover_there = 1; }
+    return client;
 }
 void coverInput(void *, void *client, const uint8_t *bytes, uint32_t length)
 {
@@ -225,6 +229,7 @@ void coverInput(void *, void *client, const uint8_t *bytes, uint32_t length)
 }
 void coverDetach(void *, void *client)
 {
+    if (client == gCoverKeys) { gCoverKeys = nullptr; surface_cover_there = 0; }
     IOLockLock(gCover->lock);
     if (gCover->output.client == client) gCover->output.client = nullptr;
     IOLockUnlock(gCover->lock);

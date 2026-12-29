@@ -48,8 +48,8 @@
 | 音量键 | 🟡 | 音量加可用；音量减下一版到没看过的电源芯片上去找 |
 | 内置硬盘 | 🟡 | 只读测试通过；不作系统盘，不写入 |
 | 外接显示器 | 🧪 | 四步写了前两步（读插拔、读显示器信息），手边没有显示器来测；还没有画面 |
-| 自动亮度、自动旋转 | ⬜ | 传感器还没接 |
-| 视频硬件解码 | ⬜ | 现在由处理器解码；视频单元已能读到，驱动没写 |
+| 自动亮度、自动旋转 | 🧪 | 已写好，还没上机：给音频处理器提供传感器的设置文件，环境光交给 macOS 自己的自动亮度，取下键盘后画面跟着平板转。第一次启动可能只写好传感器的登记表，第二次启动才有传感器 |
+| 视频硬件解码 | 🧪 | 现在仍由处理器解码。已写好、还没上机：手动打开视频单元、启动它的固件、解出一张内置图片（`sudo sysctl kern.surface_video=1` 到 `4`）。接进 macOS 的播放是下一步 |
 | 90 Hz | 🟡 | 面板已经跑到 90 Hz（实测帧率和连接都正常），但画面一直闪。下一次 20 秒试验（`sudo sysctl kern.surface_hz=90`）分三段，能看出缺的是什么；结束后自动回到 60 Hz |
 
 ### 系统功能
@@ -144,7 +144,7 @@ python3 <UniXNU 目录>/scripts/porting-record.py check --device .   # 记录是
 
 **上机和取日志。** 见下一节的第 3 到第 6 步。每次开机的日志都留在盘上（最近 64 次），`--dump-log` 一次导出。
 
-**接下来做什么。** 原生 Metal、90 Hz、视频硬件解码（机主 2026-12-28 定）；之后是 USB 3 高速、传感器（自动亮度和旋转）、去掉红锁、装进内置硬盘。顺序和每项的现状见 [详细状态](docs/status.zh-CN.md#接下来做什么)。
+**接下来做什么。** 原生 Metal、90 Hz、视频硬件解码（机主 2026-12-28 定）；传感器（自动亮度和旋转）已写好、等上机；之后是 USB 3 高速、去掉红锁、装进内置硬盘。顺序和每项的现状见 [详细状态](docs/status.zh-CN.md#接下来做什么)。
 
 ## 想装到自己的机器上
 
@@ -261,6 +261,7 @@ Surface UEFI（关闭 Secure Boot） →  UniXNU.efi（菜单） →  DarwinBoot
 | 13 | `wifip2pd`（点对点服务）结束一次，让它重新启动 | 程序没改。带 `awdl=1` 时（只有待测的那一项），日志任务在 AirDrop 接口就绪 20 秒后用信号结束它（`pkill`，`tools/build-wifi-log.py`），之后有程序找它时 launchd 会重新启动它 | 它在无线网卡让接口能应答之前就去连，被拒绝后不再重试，AirDrop 因此发现不了对方（构建 `aa133c7` 实测） | 不带 `awdl=1` 就没有这一步。接口能在它启动前应答时去掉 |
 | 14 | AirDrop 的 6 位验证码（`com.apple.Sharing` 的 `PINPairingAirDrop`）关掉 | 程序没改，只是 macOS 自己的一项设置。带 `awdl=1` 时，日志任务在没人设过的情况下写一次，并重新启动 `sharingd` | 验证码要靠在 Apple 服务器上的设备注册，这台机器注册不了；OnePlus Pad 2 Pro 移植项目查到了这一点，关掉后能双向收发。改回来：`sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true`，再重启 |
 | 15 | 开关辅助功能键盘；本项目自己的一个输入法 | 不改。在待测的那一项里、没有键盘时，`surface-osk` 在登录窗口和锁屏上打开 macOS 自己的辅助功能键盘，用完关上（它的签名带着做这件事的 Apple 私有权限）；在桌面上启动 `/Library/Input Methods`（系统给第三方留的位置）里的 `SurfaceTouchKeyboard.app` 并选中它（`tools/build-touch-keyboard.py`） | 不接键盘盖也要能打字 | 构建时加 `SURFACE_OSK=0`；马上去掉：`sudo rm -r '/Library/Input Methods/SurfaceTouchKeyboard.app' /Library/LaunchAgents/org.surface.osk.plist` 后重启 |
+| 16 | 平板转动时，由本项目自己的工具切换显示大小 | 程序没改；用的是系统设置里那个调用，只对这次登录有效。在待测的那一项里、取下键盘后，平板侧立时 `package/cell-menu/turn.swift` 选竖屏大小，转回来时恢复原来的大小 | macOS 自己不会转内置屏幕。关掉：`defaults write org.surface.cell autoturn -int 0` 后重新登录；只关这一次启动：`sysctl kern.surface_autoturn=0` |
 
 除蓝牙外，不反汇编、不修改任何苹果程序（见 [AGENTS.md](AGENTS.md)）。以后每加一处对苹果程序或服务的改动，都在这张表里加一行。
 

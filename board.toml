@@ -171,8 +171,10 @@ kernel_args = [
   #           in the same boot; sudo sysctl kern.surface_cpu_governor=0 switches it off (the owner, 2026-12-28)
   #   (peek:N, three looks for drivers still to be written, has left the list: all three have said what they were to say, builds bbe8316
   #           and e40043d, boots 46 and 47; surface-peek=7 through --update-loader --args starts them again)
+  #   sens    the light and the motion sensor: the audio processor is served their settings (SurfaceSensorFiles.h), macOS gets the light for its
+  #           automatic brightness, and the picture turns with the tablet when the keyboard is off (2026-12-29)
   #   ss      a SuperSpeed disk or stick plugged into the port without the system disk gets that port's fast lanes (usb_hid.c)
-  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol,perf:6,ss",
+  "surface-on=wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol,perf:6,ss,sens",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

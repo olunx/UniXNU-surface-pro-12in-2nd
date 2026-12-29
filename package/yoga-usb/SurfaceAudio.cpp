@@ -46,11 +46,17 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_audio_service_static_init(void) __asm__("__GLOBAL__sub_I_ShengAudioService.cpp");
 extern "C" void sheng_audio_service_start(void);
 extern "C" volatile int32_t native_audio_service[8];     // defined there: [0] 1 once the service is published, [1] opens, [5] memory maps
+extern "C" volatile uint32_t surface_cover_there;          // SurfaceInput.cpp: the keyboard is on
+extern "C" void surface_light_set(uint32_t millilux);      // SurfaceLight.cpp: the light around the machine, for macOS
+bool yogaUsbSensorsRead(uint32_t block, uint8_t *bytes, uint32_t count);           // YogaUsbTransport.h: the sensors' register on the system disk
+bool yogaUsbSensorsWrite(uint32_t block, const uint8_t *bytes, uint32_t count);
 extern "C" {
 #include "QcomGlink.h"
 #include "QcomMdt.h"
 #include "QcomQmp.h"
 #include "QcomQrtr.h"
+#include "SurfaceSensorData.h"
+#include "SurfaceSensorFiles.h"
 #include "SurfaceSensors.h"
 #include "QcomRpmh.h"
 #include "QcomScm.h"
@@ -127,6 +133,7 @@ struct Audio {
     uint32_t bits, asked, answered;
     bool bridges, routerUp, packetsUp;
     surfaceSensors::Look sensors;                           // switch peek, bit 4
+    struct Sensors *served;                                 // switch sens: their files served, their values used
 };
 Audio *g;
 volatile int gState;
@@ -137,7 +144,13 @@ uint64_t milliseconds()
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     return ns / 1000000;
 }
-void onDisk() { IOSleep(2200); }                            // what was logged so far is on the disk before the next step
+bool turn();
+bool serves();                                              // the sensor part is being served its files, or may ask at any moment
+void onDisk()                                               // what was logged so far is on the disk before the next step
+{
+    if (!serves()) { IOSleep(2200); return; }
+    for (const uint64_t end = milliseconds() + 2200; milliseconds() < end; IOSleep(2)) (void)turn();
+}
 void ring(uint32_t client, uint32_t signal) { g->bell.write(QCOM_IPCC_SEND, qcom_ipcc_id(client, signal)); }
 
 // ---- shared memory -----------------------------------------------------------------------------------------------------------------------
@@ -451,6 +464,156 @@ void packetIn(void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length)
     memcpy(g->answer, bytes, length);
     g->answerBytes = length;
 }
+// ---- the sensors (switch sens, 2026-12-29) -----------------------------------------------------------------------------------------------
+// The motion and the light sensor hang on this processor, and it finds them only after this side has served it the machine's sensor
+// settings and a register it can write: SurfaceSensorFiles.h, over the channel "fastrpcglink-apps-dsp" of the same link. The sensors'
+// values then come through its sensor service on the router link: SurfaceSensorData.h. All of it happens in turn(), a step at a time.
+//   - The settings are the owner's own drivers' (sensors.pak in the firmware image, tools/fetch-wireless-fw.py). Which of them count depends on the
+//     chip's number, and the number in Windows's file is another chip's: the running chip's is read from the firmware's shared memory
+//     (item 137, Linux's socinfo.c). surface-soc=<number> names another.
+//   - The calls' buffers are 512 KiB of the region the memory map keeps for the AV1 encoder's firmware, in front of the sound buffer and for
+//     the same reasons (see kLowPlaces); the processor reaches them under streams of its own, which pass through as the sound's do.
+//   - What the processor writes is kept on partition 4 of the system disk, 1.5 GiB in, 1 MiB at most, five seconds after it has stopped writing
+//     and never while sound plays. Omarchy found on the Laptop 8 that the sensors are looked for as the processor starts, with the
+//     register of the time before: so the first start may bring only the register, and the second the sensors. A register that has brought no
+//     sensor in three starts is not used again.
+//   - The sensor part's end takes the processor and the sound with it, so nothing is tried twice in one start.
+struct Sensors {
+    surfaceSensorFiles::Store store;
+    surfaceSensorFiles::Session session;
+    surfaceSensors::Streams streams;
+    Window arena;
+    QcomGlinkChannel *channel;
+    uint8_t channelStore[8 * 256];
+    uint8_t *settings, *kept;
+    size_t settingsBytes;
+    uint32_t key, saved, keptBytes, keptDone, barren, loaded;
+    uint64_t served;
+    bool judged, again;
+    char number[16], version[16];
+};
+constexpr uint64_t kSensorPlace = 0x92870000;               // 512 KiB, up to the sound buffer at 0x928f0000
+constexpr uint32_t kKeptBytes = 1u << 20;
+volatile int gSensorRest;                                   // the system sleeps, or is about to
+volatile uint64_t gSideAsked;                               // when somebody last wanted to know which side is up
+volatile int gSide = -1;                                    // surfaceSensors::Side; -1 without the sensors
+int gAutoTurn = 1;                                          // kern.surface_autoturn: 0 off, 1 on, 2 on with left and right the other way round
+
+void sensorsSay(const char *what, const char *name, int64_t a, int64_t b) { IOLog("Surface sensors: files: %s %s (%lld %lld)\n", what, name, a, b); }
+bool serves() { return g && g->served && g->served->session.stage != surfaceSensorFiles::Off && g->served->session.stage != surfaceSensorFiles::Over; }
+bool letThrough(uint32_t stream, uint32_t ignored, int context);
+bool usable(const Window &memory, uint32_t bytes);
+bool playing();                                             // sound is on its way out
+
+void sensorsPrepare()                                       // before the processor starts; what is missing leaves the sensors out and nothing else
+{
+    using namespace surfaceSensorFiles;
+    Sensors *s = static_cast<Sensors *>(IOMallocZero(sizeof(Sensors)));
+    if (!s) return;
+    s->store.memory = {[](size_t n) { return IOMallocData(n); }, [](void *p, size_t n) { IOFreeData(p, n); }};
+    const int got = surface_firmware_get("sensors.pak", &s->settings, &s->settingsBytes);
+    const int files = got ? 0 : s->store.unpack(s->settings, s->settingsBytes, false);
+    QcomSmemPartition common;
+    uint32_t at = 0, bytes = 0, chip = 0, version = 0;
+    if (!qcom_smem_partition(&g->memory, 0xfffe, 0xfffe, &common) && !qcom_smem_find(&g->memory, &common, 137, &at, &bytes) && bytes >= 12) {
+        chip = qcom_smem_read32(&g->memory, at + 4);
+        version = qcom_smem_read32(&g->memory, at + 8);
+    }
+    unsigned other = 0;
+    if (PE_parse_boot_argn("surface-soc", &other, sizeof(other)) && other) chip = other;
+    IOLog("Surface sensors: settings: %d, %lu bytes, %d files; chip %u, version %u.%u (item of %u bytes)\n", got, s->settingsBytes, files, chip, version >> 16, version & 0xffff, bytes);
+    bool fit = !got && files > 0 && chip && chip < 100000;
+    for (uint64_t page = kSensorPlace; fit && page < kSensorPlace + kArena; page += 4096) fit = !pmap_valid_page(static_cast<ppnum_t>(page >> 12));
+    fit = fit && s->arena.open(kSensorPlace, kArena, kIOMapWriteCombineCache) && usable(s->arena, kArena);
+    if (fit) {
+        const int n = snprintf(s->number, sizeof(s->number), "%u\r\n", chip), v = snprintf(s->version, sizeof(s->version), "%u.%u\r\n", version >> 16, version & 0xffff);
+        fit = s->store.fixed("sys/devices/soc0/soc_id", reinterpret_cast<const uint8_t *>(s->number), static_cast<uint32_t>(n)) &&
+              s->store.fixed("sys/devices/soc0/revision", reinterpret_cast<const uint8_t *>(s->version), static_cast<uint32_t>(v)) &&
+              letThrough(0x1003, 0x80, -1) && letThrough(0x1063, 0x20, -1);
+    }
+    if (!fit) {
+        IOLog("Surface sensors: left out: not everything they need is there\n");
+        s->arena.close();
+        if (s->settings) IOFreeData(s->settings, (s->settingsBytes + 4095) & ~size_t(4095));
+        IOFree(s, sizeof(Sensors));
+        return;
+    }
+    s->key = Store::sum(s->settings, s->settingsBytes) ^ chip * 0x9e3779b1u ^ version;
+    uint8_t *kept = static_cast<uint8_t *>(IOMallocData(kKeptBytes));
+    if (kept && yogaUsbSensorsRead(0, kept, 1) && !memcmp(kept, kMark, 8) && get32(kept + 8) == s->key && get32(kept + 16) <= kKeptBytes - Store::kHead) {
+        const uint32_t whole = (get32(kept + 16) + Store::kHead + 4095) / 4096;
+        bool read = true;
+        for (uint32_t block = 0; read && block < whole; block += 16) read = yogaUsbSensorsRead(block, kept + block * 4096ul, whole - block < 16 ? whole - block : 16);
+        s->barren = kept[24];
+        const int n = read && s->barren < 3 ? s->store.unpack(kept, kKeptBytes, true) : 0;
+        s->loaded = n > 0 ? static_cast<uint32_t>(n) : 0;
+        if (!s->loaded) s->barren = 0;
+        IOLog("Surface sensors: the register of an earlier start: read %u, %d files, starts without a sensor %u\n", unsigned(read), n, kept[24]);
+    }
+    if (kept) IOFreeData(kept, kKeptBytes);
+    s->saved = s->store.changes;
+    s->streams.begin(milliseconds());
+    g->served = s;
+}
+void sensorsKeep(Sensors *s, uint64_t now)                  // a piece at a time, and not while sound plays
+{
+    using namespace surfaceSensorFiles;
+    if (!s->kept) {
+        if (!s->again && (s->store.changes == s->saved || now - s->store.changed < 5000)) return;
+        s->saved = s->store.changes;
+        s->again = false;
+        s->kept = static_cast<uint8_t *>(IOMallocData(kKeptBytes));
+        s->keptBytes = s->kept ? s->store.pack(s->kept, kKeptBytes, s->key) : 0;
+        s->keptDone = 0;
+        if (s->keptBytes) {
+            s->kept[24] = static_cast<uint8_t>(s->barren);
+            bzero(s->kept + s->keptBytes, ((s->keptBytes + 4095) & ~4095u) - s->keptBytes);
+        }
+    }
+    // The first block, with the mark, last: a register that is only partly there is not taken for one.
+    const uint32_t blocks = (s->keptBytes + 4095) / 4096, at = s->keptDone + 1;
+    bool ok = blocks != 0;
+    if (at < blocks) {
+        const uint32_t some = blocks - at < 4 ? blocks - at : 4;
+        ok = yogaUsbSensorsWrite(at, s->kept + at * 4096ul, some);
+        s->keptDone += some;
+        if (ok) return;
+    }
+    ok = ok && yogaUsbSensorsWrite(0, s->kept, 1);
+    static unsigned times;
+    if (++times <= 10 || !ok) IOLog("Surface sensors: the register, %u bytes, kept for the next start: %s\n", s->keptBytes, ok ? "yes" : "no");
+    if (s->kept) IOFreeData(s->kept, kKeptBytes);
+    s->kept = nullptr;
+}
+void sensorsTurn()
+{
+    Sensors *s = g->served;
+    const uint64_t now = milliseconds();
+    s->session.turn(now, [](void *, const uint8_t *bytes, uint32_t length) { return qcom_glink_send(&g->link, g->served->channel, bytes, length) == QcomGlinkOk; }, nullptr);
+    if (s->session.serving() && !s->served) s->served = now;
+    const bool rest = __atomic_load_n(&gSensorRest, __ATOMIC_ACQUIRE) != 0;
+    const bool motion = !rest && gAutoTurn && !surface_cover_there && gSideAsked && now - gSideAsked < 5000;
+    if (g->routerUp) s->streams.turn(now, {!rest, motion}, [](uint32_t node, uint32_t port, const uint8_t *bytes, uint32_t length) {
+        return g->count < 8 ? qcom_qrtr_send_data(&g->names, surfaceSensors::kDataPort, node, port, bytes, length) : -1;
+    });
+    if (!motion) s->streams.standing = {};                  // by the time it is wanted again the tablet may stand otherwise
+    __atomic_store_n(&gSide, int(s->streams.standing.side), __ATOMIC_RELEASE);
+    static uint32_t passed;
+    if (s->streams.lights != passed) { passed = s->streams.lights; surface_light_set(s->streams.millilux); }
+    // Three minutes after the files are served: did it bring anything?
+    if (s->served && !s->judged && now - s->served > 180000) {
+        s->judged = true;
+        const bool some = s->streams.found(surfaceSensors::Light) || s->streams.found(surfaceSensors::Colour) || s->streams.found(surfaceSensors::Motion);
+        const uint32_t was = s->barren;
+        s->barren = some ? 0 : was + 1;
+        s->again = s->barren != was;
+        const auto &f = s->session;
+        IOLog("Surface sensors: after three minutes: light %u, colour %u, motion %u; files: %u calls, %u opened, %u not there, %u bytes written, %u renamed, %u calls not served, %s\n", unsigned(s->streams.found(surfaceSensors::Light)),
+              unsigned(s->streams.found(surfaceSensors::Colour)), unsigned(s->streams.found(surfaceSensors::Motion)), f.calls, f.opened, f.missing, f.wrote, f.renamed, f.unknown, surfaceSensorFiles::kStages[f.stage]);
+    }
+    if (s->served && !playing()) sensorsKeep(s, now);
+}
+
 bool turn()                                                 // false: the processor has crashed or the link is broken
 {
     if (stateBits() & kFatal) return false;
@@ -464,6 +627,16 @@ bool turn()                                                 // false: the proces
         if (qcom_glink_send(&g->link, g->router, w.bytes, w.length) == QcomGlinkAgain) break;      // no room or no buffer over there yet
         g->first = (g->first + 1) % 16;
         --g->count;
+    }
+    if (g->served) {
+        // While the sensor part reads its settings, thousands of small calls come one after the other, each after the answer to the one before:
+        // the link is looked at again at once then, for a millisecond at most, instead of after the caller's rest.
+        sensorsTurn();
+        for (unsigned n = 0; n < 20 && g->served->session.lively(milliseconds()) && g->served->session.stage == surfaceSensorFiles::Serve; ++n) {
+            IODelay(50);
+            if (qcom_glink_poll(&g->link) == QcomGlinkCorrupt || g->link.broken) return false;
+            sensorsTurn();
+        }
     }
     if (g->routerUp) g->sensors.turn(milliseconds(), [](uint32_t node, uint32_t port, const uint8_t *bytes, uint32_t length) {
         return g->count < 8 ? qcom_qrtr_send_data(&g->names, surfaceSensors::kPort, node, port, bytes, length) : -1;     // half the queue stays free for the sound's own messages
@@ -780,6 +953,8 @@ int start(unsigned level)
     IOLog("Surface audio: firmware: %d, %lu and %lu bytes, %u and %u parts\n", r, g->tree.size, g->code.size, g->tree.layout.count, g->code.layout.count);
     if (r) return -45;
 
+    if (surfaceSwitch("sens") == 1u) sensorsPrepare();
+
     // This side's half of the state words, before the processor looks for it.
     if (!make(kStateOut, QCOM_SMP2P_ITEM_BYTES)) return -46;
     qcom_smp2p_init_out(&g->state, reinterpret_cast<volatile uint32_t *>(item(kStateOut)), 0, kHost);
@@ -847,17 +1022,28 @@ int start(unsigned level)
     qcom_glink_init(&g->link, tx, rx, [](void *) { ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP); }, nullptr);
     qcom_qrtr_init(&g->names, 1, routerOut, nullptr);
     (void)qcom_qrtr_add_service(&g->names, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, 1, whereIs, nullptr);
-    if (surfaceSwitch("peek") & 4) {
-        g->sensors.begin(milliseconds());
-        qcom_qrtr_set_service_hook(&g->names, [](void *, QcomQrtr *, uint32_t service, uint32_t instance, uint32_t node, uint32_t port, int added) { g->sensors.service(service, instance, node, port, added != 0); }, nullptr);
+    if (surfaceSwitch("peek") & 4) g->sensors.begin(milliseconds());
+    if (g->served || surfaceSwitch("peek") & 4) {
+        qcom_qrtr_set_service_hook(&g->names, [](void *, QcomQrtr *, uint32_t service, uint32_t instance, uint32_t node, uint32_t port, int added) {
+            g->sensors.service(service, instance, node, port, added != 0);
+            if (g->served) g->served->streams.service(service, node, port, added != 0, milliseconds());
+        }, nullptr);
         qcom_qrtr_set_data_hook(&g->names, [](void *, QcomQrtr *, uint32_t port, uint32_t, uint32_t, const uint8_t *bytes, uint32_t length) {
             if (port == surfaceSensors::kPort) g->sensors.packet(milliseconds(), bytes, length);
+            if (port == surfaceSensors::kDataPort && g->served) g->served->streams.packet(milliseconds(), bytes, length);
         }, nullptr);
     }
     gpr_spf_init(&g->framework, 0x2001, 40);
     static const QcomGlinkClient routerClient = {routerState, routerIn}, packetClient = {packetState, packetIn};
     g->router = qcom_glink_channel(&g->link, "IPCRTR", 1200, 8, g->routerStore, &routerClient, nullptr, 0);
     g->packets = qcom_glink_channel(&g->link, "adsp_apps", 512, 20, g->packetStore, &packetClient, nullptr, 0);
+    if (Sensors *s = g->served) {
+        static const QcomGlinkClient fileClient = {[](void *, QcomGlinkChannel *, int there) { g->served->session.channel(there != 0, milliseconds()); },
+                                                   [](void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length) { g->served->session.packet(milliseconds(), bytes, length); }};
+        s->session.begin(&s->store, s->arena.at, kSensorPlace, sensorsSay, milliseconds());
+        s->channel = qcom_glink_channel(&g->link, "fastrpcglink-apps-dsp", 256, 8, s->channelStore, &fileClient, nullptr, 0);
+        if (!s->channel) s->session.stage = surfaceSensorFiles::Over;
+    }
     const bool up = until(60000, [] { return g->packetsUp; });
     IOLog("Surface audio: link: version=%u router=%u audio=%u messages=%u/%u where-is=%u/%u lost=%u services=%u other channels: %s\n", g->link.version_agreed, unsigned(g->routerUp),
           unsigned(g->packetsUp), g->link.rx_messages, g->link.tx_messages, g->answered, g->asked, g->lost, g->names.remote_count, g->link.unknown_names);
@@ -1087,6 +1273,7 @@ struct Sound {
     uint32_t ceiling;                                       // the loudest macOS may play, Q15 (SurfaceSound.h)
 };
 Sound *gSound;
+bool playing() { return gSound && gSound->running; }
 bool micAnswer(const GprPacket &p);
 
 bool soundAnswer(const uint8_t *bytes, uint32_t length)
@@ -2001,6 +2188,10 @@ extern "C" uint64_t surface_audio_buffer(void) { return gLow.at ? gLowAt : 0; }
 
 extern "C" void surface_audio_sleep(int sleeping)
 {
+    if (g && g->served) {                                   // the sensors first: their values would wake the processor over and over
+        __atomic_store_n(&gSensorRest, sleeping ? 1 : 0, __ATOMIC_RELEASE);
+        for (unsigned n = 0; sleeping && n < 80 && !g->served->streams.resting(); ++n) IOSleep(10);
+    }
     Sound *s = gSound;
     if (!s) return;
     __atomic_store_n(&s->sleeping, sleeping ? 1u : 0u, __ATOMIC_RELEASE);
@@ -2068,4 +2259,20 @@ extern "C" void surface_audio_probe(void)
     if (!surfaceSwitch("audio", 0)) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(audioThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+
+// Which side of the tablet is up (surface_backlight_ctl.c, kern.surface_side): surfaceSensors::Side, -1 without the sensors. Asking keeps the
+// motion sensor on for five seconds more; with the keyboard on, the tablet stands as a laptop does and the sensor stays off.
+extern "C" int surface_side_get(void)
+{
+    const int side = __atomic_load_n(&gSide, __ATOMIC_ACQUIRE);
+    if (side < 0) return -1;
+    if (surface_cover_there || !gAutoTurn) return surfaceSensors::Upright;
+    gSideAsked = milliseconds();
+    return gAutoTurn == 2 && (side == surfaceSensors::LeftUp || side == surfaceSensors::RightUp) ? surfaceSensors::LeftUp + surfaceSensors::RightUp - side : side;
+}
+extern "C" int surface_autoturn_mode(int mode)
+{
+    if (mode >= 0 && mode <= 2) gAutoTurn = mode;
+    return gAutoTurn;
 }

@@ -923,6 +923,63 @@ extra_objects += [hid_late, *hid_bind_objs]
 extra_sources += [hid_abi_path, hid_src, device / 'package/yoga-usb/usb_hid.h', device / 'package/yoga-usb/SurfaceInput.h', device / 'package/yoga-usb/xhci.h']
 print(f'Surface USB input: {len(hid_used)} original bindings, {hid_vt} matches {len(hid_slots)} diversities')
 
+
+def family_class(raw, own, base, table, discriminator, slide):
+    """A class of this port's on top of one of the family's: every entry of its table of methods is signed as the family's own is, the
+    entries it does not make itself are the family's (or the kernel's, within IOService's part), and what it calls of the family by name
+    has one place. Returns the names to bind and where each is."""
+    found, slots, pure = object_symbols(raw), [(int(t, 16), int(d, 16)) for t, d in table['slots']], int(table['pure_target'], 16)
+    bindings = {n: int(v, 16) + slide for n, v in table['bindings'].items()}
+    vt, mine, theirs = f'__ZTV{len(own)}{own}', (f'__ZN{len(own)}{own}', f'__ZNK{len(own)}{own}'), f'{len(base)}{base}'
+    entries = object_vtable(raw, found, vt, len(slots) + 1)
+    require(all(entries[:len(slots)]) and not entries[len(slots)], f'{vt}: exactly the {len(slots)} entries of {base}')
+    override = {}
+    for i, (name, word) in enumerate(entries[:len(slots)]):
+        require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and (word >> 32) & 0xffff == slots[i][1],
+                f'{vt} slot {i} ({name}) signed with the original diversity {slots[i][1]:#x}')
+        if name.startswith(mine):
+            override[name.split(f'{len(own)}{own}', 1)[1]] = i
+        elif theirs in name:
+            require(slots[i][0] != pure, f'{vt} slot {i}: the abstract original slot is implemented')
+            require(bindings.setdefault(name, slots[i][0] + slide) == slots[i][0] + slide, f'{vt} slot {i} ({name}) is the original entry')
+        else:
+            require(i < table['base_slots'], f'{vt} slot {i} ({name}) is a kernel method within the IOService slots')
+    used = {n for n, _, k in found if k == 1 and theirs in n} | {n for n, _, k in found if k == 1 and n in table['bindings']}
+    for name in sorted(used - set(bindings)):
+        slot = override.get(name.split(theirs, 1)[1])
+        if slot is None:
+            matches = [i for i, (_, d) in enumerate(slots) if d == discriminator(name[1:])]
+            require(len(matches) == 1, f'{name}: one original {base} slot with its discriminator')
+            slot = matches[0]
+        require(slots[slot][0] != pure, f'{name}: not an abstract original slot')
+        bindings[name] = slots[slot][0] + slide
+    return used | {name for name, _ in entries[:len(slots)] if theirs in name}, bindings
+
+
+# Surface: the light sensor for macOS's automatic brightness (SurfaceLight.cpp, 2026-12-29), a class on top of the same family's
+# IOHIDEventService, compiled against the same headers (abi/README.md, hid-event).
+light_out = out / 'light'
+light_out.mkdir(parents=True, exist_ok=True)
+light_abi_path = tables / f'hid-event-{BUILD}.json'
+light_abi = json.loads(light_abi_path.read_text())
+require(light_abi['kernelcache_sha256'] == ctx['abi']['kernelcache_sha256'] and int(light_abi['instance_size'], 16) == 0xc8, 'HID event fixture of the same collection')
+light_src = device / 'package/yoga-usb/SurfaceLight.cpp'
+extra_sources += [light_abi_path, light_src]
+try:
+    compile_cpp(light_src, light_out / 'SurfaceLight.o', ('-I', str(hid_include), '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers'))
+    light_used, light_bindings = family_class((light_out / 'SurfaceLight.o').read_bytes(), 'SurfaceLight', 'IOHIDEventService', light_abi, ctx['discriminator'], slide)
+    light_late = light_out / 'SurfaceLight.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_SurfaceLight.cpp', light_out / 'SurfaceLight.o', light_late])
+    extra_objects += [light_late, *emit_collection_bindings(light_out, 'light', light_used, light_bindings)]
+    print(f'Surface light: {len(light_used)} original bindings, SurfaceLight matches {len(light_abi["slots"])} diversities')
+except (Exception, SystemExit) as error:
+    # Written without a Mac to compile it on. A mistake here costs the automatic brightness and nothing else: the values are taken, macOS gets none.
+    print(f'WARNING: the light sensor\'s service for macOS was NOT built ({type(error).__name__}: {error}). The build goes on without automatic\n'
+          '         brightness; everything else is as before. Tell Claude.', flush=True)
+    compile_cpp(light_src, light_out / 'SurfaceLight.none.o', ('-DSURFACE_LIGHT_NONE=1',))
+    extra_objects.append(light_out / 'SurfaceLight.none.o')
+
 archive = out / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 ctx['run'](['xcrun', 'ar', 'rcs', archive, ctx['late'], out / 'original-bindings.o',

@@ -9,7 +9,8 @@ not committed to this repository. Files that are in --cache already and match ar
 
 --local: the owner's own export of this machine's Windows drivers. The audio processor only takes firmware that Microsoft has signed for this machine, and
 that is nowhere to be downloaded from; its two files are taken from there if they are there. They are not redistributable: an image with them, and the
-bundle it goes into, stay with the owner. Since 2026-12-29 the video unit's firmware (qcvss8480.mbn, kern.surface_video) is taken from there as well.
+bundle it goes into, stay with the owner. Since 2026-12-29 the video unit's firmware (qcvss8480.mbn, kern.surface_video) is taken from there as well, and so are
+the settings of the motion and the light sensor (surfacepro_snscfgcrd8480), which the audio processor asks this side for (package/yoga-usb/SurfaceSensorFiles.h).
 
 Since round 82 board data for the Wi-Fi card (its antennas, power tables and calibration layout) is taken from there too, when the export
 has it (round 83: not the package's default file, which linux-firmware's firmware does not survive, but the one named at BOARD_FILE): linux-firmware has none for this machine (subsystem 1414:00ac), and with Qualcomm's reference module's the card joined a network
@@ -173,6 +174,58 @@ def video_firmware(drivers):
     return [('vss.mbn', data)]
 
 
+def sensor_sum(data):
+    """SurfaceSensorFiles.h, Store::sum."""
+    value = 2166136261
+    for byte in data:
+        value = (value ^ byte) * 16777619 & 0xffffffff
+    return value
+
+
+def sensor_settings(drivers):
+    """sensors.pak: the settings of this machine's sensors, of the newest driver package for them among the owner's own (ACPI sensors of subsystem
+    MSHW0828), under the names the audio processor asks for (the package's INF names them), or nothing. The number of the chip and its version
+    are left out: those in the package are another chip's, and the kernel puts in the running one's."""
+    newest = None
+    for folder in sorted(drivers.glob('surfacepro_snscfgcrd8480.inf*')) if drivers and drivers.is_dir() else ():
+        inf = next((f for f in folder.iterdir() if f.name.lower() == 'surfacepro_snscfgcrd8480.inf'), None)
+        text = text_of(inf) if inf else ''
+        dated = re.search(r'(?mi)^\s*DriverVer\s*=\s*(\d+)/(\d+)/(\d+)', text)
+        if not dated or not re.search(r'SUBSYS_MSHW0828', text, re.I) or not (folder / 'json.lst').is_file() or not (folder / 'sns_reg_config').is_file():
+            continue
+        date = (int(dated[3]), int(dated[1]), int(dated[2]))
+        if newest is None or date > newest[0]:
+            newest = date, folder
+    if not newest:
+        return []
+    packed = []
+    for path in sorted(p for p in newest[1].iterdir() if p.is_file()):
+        name = path.name
+        if name == 'sns_reg_config':
+            places = ['vendor/etc/sensors/']
+        elif name in ('hw_platform', 'platform_subtype', 'platform_subtype_id', 'platform_version'):
+            places = ['sys/devices/soc0/']
+        elif name.lower().endswith(('.json', '.lst', '.bin')):
+            places = ['vendor/etc/sensors/config/']
+        elif name.lower().endswith('.pb'):
+            places = ['vendor/etc/sensors/config/', 'rfs/msm/adsp/readonly/']
+        else:
+            continue                                        # soc_id and revision, the INF and its catalogue
+        packed += [(place + name, path.read_bytes()) for place in places]
+    listed = [line.strip() for line in (newest[1] / 'json.lst').read_text('latin-1').splitlines()]
+    have = {name.rsplit('/', 1)[1].lower() for name, _ in packed}
+    lacking = [name for name in listed if name and not name.startswith('#') and name.lower() not in have]
+    body = b''
+    for name, data in packed:
+        if len(name) > 119 or len(data) > 1 << 20:
+            raise SystemExit(f'{newest[1]}: {name}: {len(data)} bytes, more than the kernel takes')
+        entry = struct.pack('<II', len(name), len(data)) + name.encode() + data
+        body += entry + bytes(-len(entry) % 4)
+    print('sensors: settings of {}-{:02}-{:02}, {} files, {} bytes{}; from the owner\'s own drivers: this image and the bundle with it are not for passing on'.format(
+        *newest[0], len(packed), len(body), f' (named and not there: {", ".join(lacking)})' if lacking else ''))
+    return [('sensors.pak', struct.pack('<8sIIIIQ', b'SURFSNS1', 0, len(packed), len(body), sensor_sum(body), 0) + body)]
+
+
 def pack(files):
     """Block 0: SURFFW01, count, total blocks, CRC-32 of the entries; then per file name[48], first block, bytes, CRC-32. Files follow on blocks."""
     entries, bodies, block = b'', b'', 1
@@ -216,6 +269,9 @@ def main():
     video = video_firmware(args.local)
     if not video:
         print('video unit: no firmware found (--local): kern.surface_video goes to 2')
+    sensors = sensor_settings(args.local)
+    if not sensors:
+        print('sensors: no settings found (--local): no automatic brightness, no turning with the tablet')
     # Round 85: only when a file is named. Both files tried from the owner's drivers (the package's default in boot 62, the NCM825 module's
     # in boot 66) ended the card's firmware 170 ms into taking them; they belong to another firmware than linux-firmware's.
     wanted = os.environ.get('SURFACE_WIFI_BOARD')
@@ -226,11 +282,11 @@ def main():
         files = [(('board-ref.bin', data) if name == 'board.bin' else (name, data)) for name, data in files] + [('board.bin', own)]
     else:
         print('Wi-Fi board data: nothing new from the owner\'s drivers (--local): Qualcomm\'s reference module\'s is used in every entry')
-    image = pack([*files, *audio, *video])
+    image = pack([*files, *audio, *video, *sensors])
     args.output.write_bytes(image)
     if len(image) > 64 << 20:
         raise SystemExit('the image is larger than its place on the disk')
-    print(f'{args.output}: {len(files) + len(audio) + len(video)} files, {len(image)} bytes')
+    print(f'{args.output}: {len(files) + len(audio) + len(video) + len(sensors)} files, {len(image)} bytes')
 
 
 if __name__ == '__main__':

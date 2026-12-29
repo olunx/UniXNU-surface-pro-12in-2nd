@@ -22,6 +22,7 @@ not move), the new collection must have the same bytes there. The kernel's code 
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import mmap
 import shutil
@@ -317,6 +318,11 @@ def read_image(ipsw, work, out):
     print('kernel collections: reading both')
     old, new = Collection(old_path.read_bytes(), Image), Collection(new_path.read_bytes(), Image)
     print('tables carried over:', carry(old, new, work / 'display-reference/scripts', framework, build, out / 'tables'))
+    # The input service's class (abi/README.md, hid-event) is read from the new collection itself: there is no older table of it.
+    spec = importlib.util.spec_from_file_location('hid_event_table', Path(__file__).resolve().with_name('hid-event-table.py'))
+    hid_event = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hid_event)
+    print('table made:', hid_event.write(new_path.read_bytes(), Image, build, out / 'tables'))
     amfi = 'com.apple.driver.AppleMobileFileIntegrity'
     entry = new.places[amfi].get('__amfi_register_mac_policy', set()) | new.places[amfi].get('_amfi_register_mac_policy', set())
     pins['early_security_init'] = [f'{amfi}={a:#x}' for a in sorted(entry)]

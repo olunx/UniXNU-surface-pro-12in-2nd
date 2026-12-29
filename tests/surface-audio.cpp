@@ -45,8 +45,14 @@ void IOFreeData(void *p, size_t) { free(p); }
 static unsigned loudest;                                    // surface-audio-max, 0: not given
 static unsigned lingerSeconds;                              // surface-audio-linger; 0 here unless a case sets it: down at once
 static unsigned peek, sensorAsked;                          // surface-peek (4: the sensors' look); requests that came to the model's sensor service
+static unsigned sens;                                       // surface-sens: the sensors' files served, their values used
+static std::vector<uint8_t> settings, registerDisk(1u << 20);          // sensors.pak; the register's place on the system disk
+static std::vector<uint32_t> lights;                        // what macOS was told of the light
+volatile uint32_t surface_cover_there;
+void surface_light_set(uint32_t v) { lights.push_back(v); }
 bool PE_parse_boot_argn(const char *n, void *v, int)
 {
+    if (!strcmp(n, "surface-sens")) { *static_cast<unsigned *>(v) = sens; return true; }
     if (!strcmp(n, "surface-peek")) { *static_cast<unsigned *>(v) = peek; return true; }
     if (!strcmp(n, "surface-audio-max") && loudest) { *static_cast<unsigned *>(v) = loudest; return true; }
     if (!strcmp(n, "surface-audio-linger")) { *static_cast<unsigned *>(v) = lingerSeconds; return true; }
@@ -113,10 +119,13 @@ static uint64_t walked(unsigned bank, uint32_t address)
     }
     return table;
 }
+bool yogaUsbSensorsRead(uint32_t b, uint8_t *to, uint32_t n) { assert(b + n <= 256 && n <= 16); memcpy(to, &registerDisk[b * 4096ul], n * 4096ul); return true; }
+bool yogaUsbSensorsWrite(uint32_t b, const uint8_t *from, uint32_t n) { assert(b + n <= 256 && n <= 16); memcpy(&registerDisk[b * 4096ul], from, n * 4096ul); return true; }
 int surface_firmware_get(const char *name, uint8_t **data, size_t *size)
 {
     if (noFirmware) return -4;
-    const auto &f = file[!strcmp(name, "adsp.mbn")];
+    if (!strcmp(name, "sensors.pak") && settings.empty()) return -3;
+    const auto &f = !strcmp(name, "sensors.pak") ? settings : file[!strcmp(name, "adsp.mbn")];
     *data = static_cast<uint8_t *>(malloc((f.size() + 4095) & ~size_t(4095)));
     memcpy(*data, f.data(), f.size());
     *size = f.size();
@@ -227,6 +236,60 @@ static void audioIn(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t n)
     assert(k); dsp.out.push_back({out, out + k});
 }
 static std::vector<std::vector<uint8_t>> routerQueue;
+// The sensor part: takes the session, then asks for the chip's number, for its register of last time, and writes one. The test of
+// SurfaceSensorFiles.h has every call; this one shows that they arrive. After that its service names a light sensor that says 100 lux.
+static struct { QcomGlinkChannel *c; uint8_t store[8 * 256]; std::vector<std::vector<uint8_t>> out; unsigned call; std::string number, before; uint32_t hold; bool done, end; } part;
+static uint8_t *reached(uint64_t a) { assert(a >> 56 == 3 && uint32_t(a) >= 0x92870000u && uint32_t(a) < 0x928f0000u); return chip[0x92870000ull].data() + (uint32_t(a) - 0x92870000u); }
+static void partIn(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t n)
+{
+    using namespace surfaceSensorFiles;
+    assert(n == 40);
+    const uint32_t handle = get32(d + 16), sc = get32(d + 20), count = (sc >> 16 & 255) + (sc >> 8 & 255);
+    uint8_t *page = reached(get64(d + 24));
+    int32_t r = 0;
+    const auto buffer = [&](unsigned i) { return reached(get64(page + 24 * count + 16 * i)) + (get64(page + 16 * i) & 4095); };
+    if (!handle && !(sc >> 24)) put32(buffer(2), 0x31);
+    if (handle == 3 && sc >> 24 == 4) {                     // what next? The result of the call before is in it
+        const uint32_t result = get32(buffer(0) + 4);
+        uint8_t *out = get32(buffer(0) + 8) ? buffer(1) : nullptr, *to = buffer(2), *in = buffer(3);
+        std::vector<uint8_t> b;
+        const auto length = [&](uint32_t v) { b.resize(b.size() + 4); put32(&b[b.size() - 4], v); };
+        const auto give = [&](const void *p, uint32_t k) { length(k); b.resize((b.size() + 7) & ~size_t(7)); b.insert(b.end(), static_cast<const uint8_t *>(p), static_cast<const uint8_t *>(p) + k); };
+        const auto two = [&](uint32_t x, uint32_t y) { const uint32_t v[2] = {x, y}; give(v, 8); };
+        const auto name = [&](const char *t, const char *how) { two(uint32_t(strlen(t) + 1), 2); give(t, uint32_t(strlen(t) + 1)); give(how, 2); length(4); };
+        static const char reg[] = "/persist/sensors/registry/registry/one";
+        uint32_t whom = 0x10, code = 3u << 16 | 1u << 8;
+        switch (part.call++) {
+        case 0: two(9, 64); give("apps_std", 9); length(8); length(64); whom = 0; code = 2u << 16 | 2u << 8; break;
+        case 1: assert(!result); name("/sys/devices/soc0/soc_id", "r"); break;
+        case 2: assert(!result); part.hold = get32(out + 8); two(part.hold, 16); length(8); length(16); code = 4u << 24 | 1u << 16 | 2u << 8; break;
+        case 3: assert(!result && get32(out + 8) == 5); part.number.assign(reinterpret_cast<char *>(out + 24), 5); name(reg, "r"); break;
+        case 4: part.before = result ? "none" : "there"; name(reg, "w"); break;
+        case 5: { assert(!result); part.hold = get32(out + 8); const std::vector<uint8_t> body(9000, 'r'); two(part.hold, 9000); give(body.data(), 9000); length(8); code = 5u << 24 | 2u << 16 | 1u << 8; break; }
+        case 6: assert(!result); give(&part.hold, 4); code = 3u << 24 | 1u << 16; break;
+        default: part.done = true; if (!part.end) return;   // nothing more to ask: the question stays over there
+            r = 39; part.end = false; break;
+        }
+        if (!b.empty()) memcpy(in, b.data(), b.size()); put32(to, part.call); put32(to + 4, whom); put32(to + 8, code); put32(to + 12, uint32_t(b.size()));
+    }
+    uint8_t o[12]; memcpy(o, d + 8, 8); put32(o + 8, uint32_t(r)); part.out.push_back({o, o + 12});
+}
+static void sensorService(void *, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, const uint8_t *d, uint32_t k)
+{
+    assert(port == 33 && from == surfaceSensors::kDataPort && k > 40 && !d[0] && d[3] == 0x20);
+    const uint8_t taken[] = {2, d[1], d[2], 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0}; (void)qcom_qrtr_send_data(q, port, node, from, taken, sizeof taken);
+    if (!part.done) return;                                 // no sensor before its files are served
+    const std::string text(reinterpret_cast<const char *>(d), k);
+    const uint32_t id = qsh_rd32(d + 12 + 2 + 18 + 1);      // behind the sensor's number, 2 + 2 * 9 bytes, and the field's key
+    uint8_t b[200], e[64]; qshpb_writer w, v; size_t m; qshpb_writer_init(&v, e, sizeof e); uint32_t kind = 0; QshSuid whose = {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH};
+    if (id == 512 && text.find("ambient_light") != std::string::npos) { kind = 768; qshpb_put_bytes(&v, 1, reinterpret_cast<const uint8_t *>("ambient_light"), 13); qshpb_submsg_begin(&v, 2, &m); qshpb_put_fixed64(&v, 1, 7); qshpb_put_fixed64(&v, 2, 8); qshpb_submsg_end(&v, m); }
+    else if (id == 514) { kind = 1025; whose = {7, 8}; const float lux = 100; uint8_t p[4]; memcpy(p, &lux, 4); qshpb_put_bytes(&v, 1, p, 4); }
+    else return;
+    qshpb_writer_init(&w, b, sizeof b); qshpb_submsg_begin(&w, 1, &m); qshpb_put_fixed64(&w, 1, whose.low); qshpb_put_fixed64(&w, 2, whose.high); qshpb_submsg_end(&w, m);
+    qshpb_submsg_begin(&w, 2, &m); qshpb_put_fixed32(&w, 1, kind); qshpb_put_bytes(&w, 3, e, v.pos); qshpb_submsg_end(&w, m);
+    std::vector<uint8_t> o = {4, 0, 0, 0x21, 0, 0, 0, 1, 8, 0, 9, 9, 9, 9, 9, 9, 9, 9, 2, 0, 0, 0, 0}; assert(w.pos < 200); o[5] = uint8_t(16 + w.pos); o[19] = uint8_t(2 + w.pos); o[21] = uint8_t(w.pos); o.insert(o.end(), b, b + w.pos);
+    (void)qcom_qrtr_send_data(q, port, node, from, o.data(), o.size());
+}
 static void processor()
 {
     if (!started || silent) return;
@@ -264,6 +327,11 @@ static void processor()
         if (peek) qcom_qrtr_add_service(&dsp.names, 400, 1, 33, [](void *, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, const uint8_t *d, uint32_t k) {
             assert(port == 33 && from == surfaceSensors::kPort && k > 20 && !d[0] && d[3] == 0x20); ++sensorAsked;
             const uint8_t taken[] = {2, d[1], d[2], 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0}; (void)qcom_qrtr_send_data(q, port, node, from, taken, sizeof taken); }, nullptr);
+        if (sens) {
+            qcom_qrtr_add_service(&dsp.names, 400, 1, 33, sensorService, nullptr);
+            static const QcomGlinkClient f = {[](void *, QcomGlinkChannel *, int) {}, partIn};
+            part.c = qcom_glink_channel(&dsp.link, "fastrpcglink-apps-dsp", 256, 8, part.store, &f, nullptr, 1);
+        }
         static const QcomGlinkClient r = {[](void *, QcomGlinkChannel *, int up) { if (up) qcom_qrtr_start(&dsp.names); }, [](void *, QcomGlinkChannel *, const uint8_t *d, uint32_t k) { qcom_qrtr_receive(&dsp.names, d, k); }};
         dsp.router = qcom_glink_channel(&dsp.link, "IPCRTR", 1200, 8, dsp.a, &r, nullptr, 1);
         dsp.linked = true;
@@ -277,6 +345,7 @@ static void processor()
     }
     if (dsp.told && !dsp.open) { static const QcomGlinkClient c2 = {[](void *, QcomGlinkChannel *, int) {}, audioIn}; dsp.audio = qcom_glink_channel(&dsp.link, "adsp_apps", 512, 20, dsp.b, &c2, nullptr, 1); dsp.open = true; }
     while (!routerQueue.empty() && qcom_glink_send(&dsp.link, dsp.router, routerQueue[0].data(), routerQueue[0].size()) == 0) routerQueue.erase(routerQueue.begin());
+    while (!part.out.empty() && qcom_glink_send(&dsp.link, part.c, part.out[0].data(), part.out[0].size()) == 0) part.out.erase(part.out.begin());
     while (!dsp.out.empty() && qcom_glink_send(&dsp.link, dsp.audio, dsp.out[0].data(), dsp.out[0].size()) == 0) dsp.out.erase(dsp.out.begin());
 }
 static unsigned budget;
@@ -395,13 +464,15 @@ extern "C" int surface_rail_on(const char *name, unsigned millivolt) { calls.pus
 static void reset()
 {
     chip.clear(); shared.clear(); calls.clear(); log_.clear(); routerQueue.clear(); dsp = Peer(); started = false; budget = 60000; g = nullptr; gState = 0; gTranslated = nullptr; gSound = nullptr; gTonePlayed = false; gGraphQuiet = false;
+    part.c = nullptr; part.out.clear(); part.call = 0; part.number.clear(); part.before.clear(); part.done = false; lights.clear(); gSensorRest = 0; gSide = -1; gSideAsked = 0;
     played.clear(); playedAt.clear(); serverTurns = 0; serverWritten = 0; reads.clear(); captured = 0; captureDue = 0; heard.clear(); serverRead = 0; classesRegistered = 0; for (auto &word : native_audio_service) word = 0;
-    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {kMicPins, 0x2000}, {0x07660000ull, 0x1000}, {0x928f0000ull, 0x10000}, {0x934f0000ull, 0x10000}})
+    for (auto r : {std::pair<uint64_t, uint64_t>{kSmem, kSmemBytes}, {kMutex, 0x1000}, {kIpcc, 0x1000}, {kAoss, 0x1000}, {kRsc, 0x10000}, {kCommands, kCommandsBytes}, {kSmmu, 0x20000}, {kCode, kCodeBytes}, {kTree, kTreeBytes}, {kSpeakerLink, 0x6000}, {kSpeakerBlock, 0x1000}, {kResetPin, 0x2000}, {kBusPins, 0x2000}, {kMicPins, 0x2000}, {0x07660000ull, 0x1000}, {0x92870000ull, 0x80000}, {0x928f0000ull, 0x10000}, {0x934f0000ull, 0x10000}})
         chip[r.first].assign(r.second, r.first == kCode || r.first == kTree ? 0xee : 0);
     uint32_t *m = words(kSmem); const uint32_t toc = (kSmemBytes - 0x1000) / 4;
     m[toc] = 0x434f5424; m[toc + 1] = 1; m[toc + 2] = 2;
     const uint32_t parts[2][3] = {{0x1000, 0x8000, 0xfffefffe}, {0x10000, 0x20000, 0u | 2u << 16}};
     for (unsigned i = 0; i < 2; ++i) { uint32_t *e = m + toc + 8 + 12 * i; e[0] = parts[i][0]; e[1] = parts[i][1]; e[3] = parts[i][2]; e[4] = 64; uint32_t *p = m + parts[i][0] / 4; p[0] = 0x54525024; p[1] = parts[i][2]; p[2] = parts[i][1]; p[3] = 32; p[4] = parts[i][1]; }
+    if (sens) { QcomSmem q = {chip[kSmem].data(), uint32_t(kSmemBytes)}; QcomSmemPartition c; uint32_t at, n; assert(!qcom_smem_partition(&q, 0xfffe, 0xfffe, &c) && !qcom_smem_alloc(&q, &c, 137, 200) && !qcom_smem_find(&q, &c, 137, &at, &n)); m[at / 4 + 1] = 728; m[at / 4 + 2] = 2u << 16 | 1; }
     uint32_t *a = words(kAoss); a[0] = 0x4d41494c; a[1] = 1; a[13] = 0x80; a[14] = 0x100;
     words(kSpeakerLink)[0] = linkVersion; words(kResetPin)[0] = 0x1c3; words(kResetPin)[1] = 0; words(kResetPin)[0x400] = 0x1c1; words(kResetPin)[0x401] = 1;
     words(kBusPins)[0] = 0x1c5; words(kBusPins)[0x400] = 0x3c1;
@@ -693,6 +764,26 @@ int main()
     refuseAt = 0; peek = 4;
     assert(run(6) == 1 && dsp.graph == whole && said("service 400 (instance 1) announced at 5:33") && said("0 of 12 kinds found, 0 answers") && sensorAsked == 12 && said("over: 12 requests, 0 refused"));
     peek = 0; assert(run(6) == 1 && dsp.graph == whole && !said("Surface look"));
+    // The sensors (switch sens). Without their settings they are left out and nothing else is. With them: the files are served while the sound is
+    // being brought up, the light reaches macOS, the register is on the disk after the sound, and the next start hands it back; the sound is what it was.
+    sens = 1; blocked = true;
+    assert(run(6) == 1 && dsp.graph == whole && said("left out") && !said("Surface sensors: files:") && part.call == 0);
+    {
+        const std::string name = "sys/devices/soc0/hw_platform", body = "CRD\r\n";
+        settings.assign((32 + 8 + name.size() + body.size() + 3) & ~size_t(3), 0);
+        memcpy(settings.data(), surfaceSensorFiles::kMark, 8); surfaceSensorFiles::put32(&settings[12], 1); surfaceSensorFiles::put32(&settings[16], uint32_t(settings.size() - 32));
+        surfaceSensorFiles::put32(&settings[32], uint32_t(name.size())); surfaceSensorFiles::put32(&settings[36], uint32_t(body.size()));
+        memcpy(&settings[40], name.data(), name.size()); memcpy(&settings[40 + name.size()], body.data(), body.size()); surfaceSensorFiles::put32(&settings[20], surfaceSensorFiles::Store::sum(settings.data() + 32, settings.size() - 32));
+    }
+    assert(run(8) == 1 && said("chip 728, version 2.1") && said("entry for stream 1003: place 126 of 128") && said("entry for stream 1063: place 125 of 128") && said("Surface sensors: files: listening"));
+    assert(part.call >= 7 && part.number == "728\r\n" && part.before == "none" && said("ambient_light switched on") && lights == std::vector<uint32_t>{100000} && gSound->done > 150 && gSound->starts >= 1 && !gSound->failures);
+    assert(said("kept for the next start: yes") && !memcmp(registerDisk.data(), surfaceSensorFiles::kMark, 8) && surface_side_get() == 0);
+    assert(run(8) == 1 && part.before == "there" && said("the register of an earlier start: read 1, 1 files") && gSound->done > 150);
+    { const auto kept = registerDisk; registerDisk[5000] ^= 1; assert(run(6) == 1 && part.before == "none" && said("-1 files")); registerDisk = kept; registerDisk[24] = 3; assert(run(6) == 1 && part.before == "none" && said("starts without a sensor 3")); registerDisk = kept; }
+    part.end = true; assert(run(8) == 1 && said("failed serve (39") && said("Surface sensors: files: released") && gSound->done > 150);     // the listener ends: released, not tried again
+    kernelsPage = 0x92880; assert(run(6) == 1 && dsp.graph == whole && said("left out")); kernelsPage = 0;
+    surface_cover_there = 1; assert(run(6) == 1 && surface_side_get() == surfaceSensors::Upright && surface_autoturn_mode(-1) == 1 && surface_autoturn_mode(3) == 1 && surface_autoturn_mode(0) == 0 && surface_autoturn_mode(1) == 1); surface_cover_there = 0;
+    sens = 0; blocked = false; assert(run(6) == 1 && dsp.graph == whole && !said("Surface sensors") && surface_side_get() == -1);
     noService = true;                                       // the service cannot be published: nothing is served, the driver goes on as before
     assert(run(8) == 1 && said("sound: device for macOS NOT published (service state -2)") && played.empty() && said("streams off: 0"));
     noService = false;
@@ -709,6 +800,6 @@ int main()
     crash = true;       assert(run(2) == -80 && calls.back() == "bus off" && calls[calls.size() - 2] == "stop 36"); crash = false;   // stopped, and the bus voter taken back
     silent = true;      assert(run(2) == -80); silent = false;
     std::swap(file[0], file[1]); assert(run(2) == -45 && calls.empty()); std::swap(file[0], file[1]);      // made for other memory
-    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a sleep in the middle, a failed start, the ceiling; the microphones: started by reads that go on, every frame once and in order, down when nobody reads or sound stops, left alone when nothing comes; the check of the start\n");
+    printf("PASS: audio processor: looked, started with and without memory sharing, services found, framework, clocks; refused, blocked, crashed, silent, wrong file; the sound device for macOS: every frame once and in order, stop and start again, a sleep in the middle, a failed start, the ceiling; the microphones: started by reads that go on, every frame once and in order, down when nobody reads or sound stops, left alone when nothing comes; the check of the start; the sensors' files served beside it all, their light passed on, their register kept\n");
     return 0;
 }

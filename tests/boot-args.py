@@ -62,12 +62,12 @@ with tempfile.TemporaryDirectory() as temp:
     # The everyday start has nothing that has not run on the device: none of the switches under test, and no AirDrop.
     # 5gx and id ran on the device (build aa133c7) and are in both; perf:6 is the governor on this chip's own speed controller.
     # vol and perf:6 ran there too (build e40043d, boots 46 and 47).
-    every_day, under_test = ('5gx', 'id', 'vol'), ('camera', 'nap', 'ss')
-    assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test, 'awdl') == ['0'] * 4 and 'awdl' not in day
+    every_day, under_test = ('5gx', 'id', 'vol'), ('camera', 'nap', 'ss', 'sens')
+    assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test, 'awdl') == ['0'] * 5 and 'awdl' not in day
     # The start without a key: the everyday ones, and every switch under test, each by its own name (surface-<name>=0 leaves one
     # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
-    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol,perf:6,ss' and ' awdl=1 ' in f' {main} '
-    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 6 + ['9']
+    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol,perf:6,ss,sens' and ' awdl=1 ' in f' {main} '
+    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 7 + ['9']
     assert ask(main + ' surface-perf=0', 'perf') == ['0'] and ask(main, 'peek') == ['0'] and ask(main + ' surface-peek=1', 'peek') == ['1'] and ask(day, 'peek') == ['0']
     assert ask(main + ' surface-nap=0', 'nap', 'vol') == ['0', '1'] and ask(main.replace(',nap,', ',nap:2,'), 'nap') == ['2']
     # What the drivers do by default since build 9acee5b ran (sound with all the memory, the place in Maps, the retention state, the

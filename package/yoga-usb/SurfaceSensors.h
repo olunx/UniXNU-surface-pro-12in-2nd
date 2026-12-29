@@ -41,6 +41,7 @@ struct Look {
     uint32_t announced, answers, refused, unread;
     struct { QshSuid id; bool found, on; uint32_t events, samples; uint64_t said; } sensor[kCount];
 
+    static bool same(const char *a, const char *b) { while (*a && *a == *b) ++a, ++b; return *a == *b; }
     void begin(uint64_t now) { *this = {}; phase = Service; since = now; }
 
     // The list of services, as the processor announces them.

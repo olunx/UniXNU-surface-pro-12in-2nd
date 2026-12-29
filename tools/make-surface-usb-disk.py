@@ -89,6 +89,7 @@ LOG_SNAPSHOTS = (1, 514)            # blocks of the two snapshot headers
 NOTE_OFFSET = 1020 * MIB            # one block: what the bundle says about its build, for the export of the logs
 FW_OFFSET = 1024 * MIB              # of the wireless firmware image in partition 4, behind the logs
 FW_LIMIT = 64 * MIB
+SENSORS_OFFSET = 1536 * MIB          # 1 MiB of partition 4: what the audio processor wrote down about the sensors; written by the kernel only (YogaUsbTransport.cpp, sensorBlocks)
 IMAGE_OFFSET = 2048 * MIB            # of the internal disk's loader volume in partition 4, one block in front of it (surface_inner.h, INNER_IMAGE_AT)
 TAKEN_OFFSET = 512 * MIB             # of the internal disk's logs in partition 4, put there on the Surface (surface_inner.h, INNER_TAKEN_AT)
 LOG_BOOTS = 64                      # log regions at the start of partition 4, package/yoga-usb/SurfaceLogArchive.h

@@ -1040,6 +1040,31 @@ bool yogaUsbFirmwareRead(uint32_t block, uint8_t *bytes, uint32_t count)
     return ok;
 }
 
+// What the audio processor's sensor part has written down (SurfaceAudio.cpp, switch sens), kept from one start to the next: 1 MiB of this port's
+// partition 4, 1.5 GiB from its start, between the firmware image (1 GiB, 64 MiB at most) and the internal disk's loader volume (2 GiB). Written in
+// a start from a USB disk only; the internal disk is not written to.
+static bool sensorBlocks(bool write, uint32_t block, uint8_t *bytes, uint32_t count)
+{
+    constexpr uint32_t limit = 256;
+    uint64_t lba = 0;
+    unsigned regions = 0;
+    uint8_t identity[4];
+    if (disk.inner || !yogaUsbLogsArgument(&lba, &regions, identity) || !lba || lba % kSectorsPerBlock) return false;
+    const uint64_t first = lba + (3ull << 29) / YOGA_USB_SECTOR_BYTES + block * uint64_t(kSectorsPerBlock);
+    if (!storageReady || !bytes || !count || block >= limit || count > limit - block || count > YOGA_USB_READ_BYTES / 4096 || first >= disk.sectors ||
+        count * kSectorsPerBlock > disk.sectors - first || first > UINT32_MAX) return false;
+    IOLockLock(ioLock);
+    if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+    if (write) memcpy(disk.buffer, bytes, count * 4096);
+    const bool ok = write ? !disk.write(static_cast<uint32_t>(first), count * kSectorsPerBlock) : !disk.read(static_cast<uint32_t>(first), count * kSectorsPerBlock);
+    if (ok && !write) memcpy(bytes, disk.buffer, count * 4096);
+    releaseBus();
+    IOLockUnlock(ioLock);
+    return ok;
+}
+bool yogaUsbSensorsRead(uint32_t block, uint8_t *bytes, uint32_t count) { return sensorBlocks(false, block, bytes, count); }
+bool yogaUsbSensorsWrite(uint32_t block, const uint8_t *bytes, uint32_t count) { return sensorBlocks(true, block, const_cast<uint8_t *>(bytes), count); }
+
 #include "YogaTelemetry.h"
 #include "YogaAdreno.h"
 #include <IOKit/IODeviceTreeSupport.h>

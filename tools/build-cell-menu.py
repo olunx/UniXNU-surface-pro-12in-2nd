@@ -198,7 +198,13 @@ try:
     # Branch optim adds "restart to Windows" (windows.swift, written without a Mac too) in front of them, in the same way.
     # Round 89 adds the programs' pictures (pictures.swift), the first to be left out.
     # Round 91 adds a Wi-Fi network's login page (portal.swift, written without a Mac too), the first to be left out.
-    steps = [(['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS', '-D', 'WINDOWS', '-D', 'PICTURES', '-D', 'PORTAL'], ['main.swift', 'sizes.swift', 'operators.swift', 'windows.swift', 'pictures.swift', 'portal.swift'],
+    # 2026-12-29 adds the picture that turns with the tablet (turn.swift, written without a Mac too), the first to be left out.
+    lost = ('WARNING: the picture that turns with the tablet did NOT compile (the compiler\'s words are above). The tool is\n'
+            '         built without it; the upright size is still in System Settings, Displays. Tell Claude.')
+    steps = [(['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS', '-D', 'WINDOWS', '-D', 'PICTURES', '-D', 'PORTAL', '-D', 'TURN'],
+              ['main.swift', 'sizes.swift', 'operators.swift', 'windows.swift', 'pictures.swift', 'portal.swift', 'turn.swift'],
+              'with the screen sizes, the choice of network, the restart to Windows, the programs\' pictures, the Wi-Fi login page and the turning picture', lost),
+             (['-D', 'DISPLAY_SIZES', '-D', 'OPERATORS', '-D', 'WINDOWS', '-D', 'PICTURES', '-D', 'PORTAL'], ['main.swift', 'sizes.swift', 'operators.swift', 'windows.swift', 'pictures.swift', 'portal.swift'],
               'with the screen sizes, the choice of network, the restart to Windows, the programs\' pictures and the Wi-Fi login page',
               'WARNING: the Wi-Fi login page in the menu bar tool did NOT compile (the compiler\'s words are above). The tool is\n'
               '         built without it; everything else in the menu is as before. Tell Claude.'),
@@ -219,7 +225,9 @@ try:
              ([], ['main.swift'], 'by itself', '')]
     if erhai:
         # Beside ErhaiStatus: no menu (-D HELPER), only the background parts, each left out alone when it does not compile.
-        steps = [(['-D', 'HELPER', '-D', 'PICTURES', '-D', 'PORTAL'], ['main.swift', 'pictures.swift', 'portal.swift'],
+        steps = [(['-D', 'HELPER', '-D', 'PICTURES', '-D', 'PORTAL', '-D', 'TURN'], ['main.swift', 'pictures.swift', 'portal.swift', 'turn.swift'],
+                  'without a menu, with the programs\' pictures, the Wi-Fi login page and the turning picture', lost),
+                 (['-D', 'HELPER', '-D', 'PICTURES', '-D', 'PORTAL'], ['main.swift', 'pictures.swift', 'portal.swift'],
                   'without a menu, with the programs\' pictures and the Wi-Fi login page',
                   'WARNING: the Wi-Fi login page in the background tool did NOT compile (the compiler\'s words are above). The tool is\n'
                   '         built without it. Tell Claude.'),

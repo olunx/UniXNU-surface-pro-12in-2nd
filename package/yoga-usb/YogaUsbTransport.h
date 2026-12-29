@@ -19,6 +19,9 @@ bool yogaUsbLogWrite(uint32_t block, const uint8_t *bytes, uint32_t count);
 bool yogaUsbLogSync();
 // The wireless firmware image, read only. count 0 asks whether there is a surface-logs argument to find it by.
 bool yogaUsbFirmwareRead(uint32_t block, uint8_t *bytes, uint32_t count);
+// The sensors' register, 1 MiB in partition 4 (1.5 GiB from its start); never on the internal disk.
+bool yogaUsbSensorsRead(uint32_t block, uint8_t *bytes, uint32_t count);
+bool yogaUsbSensorsWrite(uint32_t block, const uint8_t *bytes, uint32_t count);
 // The Data partition (surface-data=): the persistent store's window, in 4096-byte blocks from its start.
 bool yogaUsbDataConfigured();
 bool yogaUsbDataOpen(uint64_t blocks, const char **why);

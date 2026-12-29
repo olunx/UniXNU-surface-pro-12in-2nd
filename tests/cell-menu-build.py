@@ -48,37 +48,40 @@ def build(fails, menu='old', unsigned=False):
 
 
 done, files, calls, apply = build([])
-assert done.returncode == 0 and 'WARNING' not in done.stdout and "with the screen sizes, the choice of network, the restart to Windows, the programs' pictures and the Wi-Fi login page" in done.stdout, done.stdout + done.stderr
+assert done.returncode == 0 and 'WARNING' not in done.stdout and "with the screen sizes, the choice of network, the restart to Windows, the programs' pictures, the Wi-Fi login page and the turning picture" in done.stdout, done.stdout + done.stderr
 assert 'bin/surface-cell-menu' in files and 'Library/LaunchAgents/org.surface.cell.menu.plist' in files and len(calls) == 1
-assert '-D DISPLAY_SIZES -D OPERATORS -D WINDOWS -D PICTURES -D PORTAL' in calls[0] and calls[0].count('.swift') == 6 and 'windows.swift' in calls[0]
+assert '-D DISPLAY_SIZES -D OPERATORS -D WINDOWS -D PICTURES -D PORTAL -D TURN' in calls[0] and calls[0].count('.swift') == 7 and 'windows.swift' in calls[0]
+done, files, calls, _ = build(['TURN'])
+assert done.returncode == 0 and 'the picture that turns with the tablet did NOT compile' in done.stdout and "the programs' pictures and the Wi-Fi login page" in done.stdout
+assert 'bin/surface-cell-menu' in files and len(calls) == 2 and 'turn.swift' not in calls[1] and 'portal.swift' in calls[1]
 done, files, calls, _ = build(['WINDOWS'])
 assert done.returncode == 0 and '"restart to Windows" in the menu bar tool did NOT compile' in done.stdout and 'with the screen sizes and the choice of network' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 4 and calls[3].count('.swift') == 3 and 'operators.swift' in calls[3]
+assert 'bin/surface-cell-menu' in files and len(calls) == 5 and calls[4].count('.swift') == 3 and 'operators.swift' in calls[4]
 done, files, calls, _ = build(['PICTURES'])
 assert done.returncode == 0 and "the programs' pictures in the menu bar tool did NOT compile" in done.stdout and 'network and the restart to Windows' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 3 and 'pictures.swift' not in calls[2] and 'windows.swift' in calls[2]
+assert 'bin/surface-cell-menu' in files and len(calls) == 4 and 'pictures.swift' not in calls[3] and 'windows.swift' in calls[3]
 done, files, calls, _ = build(['PORTAL'])
 assert done.returncode == 0 and 'the Wi-Fi login page in the menu bar tool did NOT compile' in done.stdout and "Windows and the programs' pictures" in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 2 and 'portal.swift' not in calls[1] and 'pictures.swift' in calls[1]
+assert 'bin/surface-cell-menu' in files and len(calls) == 3 and 'portal.swift' not in calls[2] and 'pictures.swift' in calls[2]
 done, files, calls, _ = build(['OPERATORS'])
 assert done.returncode == 0 and 'the choice of network in the menu bar tool did NOT compile' in done.stdout and 'Menu bar tool: with the screen sizes\n' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 5 and 'operators.swift' not in calls[4] and 'sizes.swift' in calls[4]
+assert 'bin/surface-cell-menu' in files and len(calls) == 6 and 'operators.swift' not in calls[5] and 'sizes.swift' in calls[5]
 done, files, calls, _ = build(['OPERATORS', 'DISPLAY_SIZES'])
 assert done.returncode == 0 and 'the screen sizes in the menu bar tool did NOT compile' in done.stdout and 'Menu bar tool: by itself' in done.stdout
-assert 'bin/surface-cell-menu' in files and len(calls) == 6 and calls[5].count('.swift') == 1
+assert 'bin/surface-cell-menu' in files and len(calls) == 7 and calls[6].count('.swift') == 1
 done, files, calls, _ = build(['swiftc'])
-assert done.returncode == 0 and 'the 5G menu bar tool was NOT built' in done.stdout and len(calls) == 6
+assert done.returncode == 0 and 'the 5G menu bar tool was NOT built' in done.stdout and len(calls) == 7
 assert files == ['Library/LaunchAgents/org.erhai.status.plist', 'Library/LaunchAgents/org.surface.cell.apply.plist', 'etc/cell/apply.sh'], files
 assert build.jobs['org.erhai.status.plist'].get('Disabled') is True                     # an earlier build's job does not start a tool that is not there
 
 # ErhaiStatus (the owner's fork, 2026-12-27) with the earlier tool beside it, without a menu.
 APP = 'apps/ErhaiStatus.app/Contents/'
 done, files, calls, _ = build([], menu='erhai')
-assert done.returncode == 0 and 'WARNING' not in done.stdout and 'ErhaiStatus: ' in done.stdout and "without a menu, with the programs' pictures and the Wi-Fi login page" in done.stdout, done.stdout
+assert done.returncode == 0 and 'WARNING' not in done.stdout and 'ErhaiStatus: ' in done.stdout and "without a menu, with the programs' pictures, the Wi-Fi login page and the turning picture" in done.stdout, done.stdout
 assert {APP + 'MacOS/ErhaiStatus', APP + 'Info.plist', APP + 'Resources/AppIcon.icns', APP + 'Resources/en.lproj/Localizable.strings',
         'etc/erhai/profile.json5', 'bin/surface-cell-menu', 'etc/cell/apply.sh'} <= set(files), files
 assert len(calls) == 5 and all(' clang ' in call and ' -c ' in call and '-Werror' not in call and 'arm64-apple-macos14.0' in call for call in calls[:3])
-assert '-framework AppKit -framework IOKit' in calls[3] and calls[3].count('.o ') == 3 and '-D HELPER -D PICTURES -D PORTAL' in calls[4]
+assert '-framework AppKit -framework IOKit' in calls[3] and calls[3].count('.o ') == 3 and '-D HELPER -D PICTURES -D PORTAL -D TURN' in calls[4] and 'turn.swift' in calls[4]
 assert 'sizes.swift' not in calls[4] and 'operators.swift' not in calls[4] and 'windows.swift' not in calls[4]
 job = build.jobs['org.erhai.status.plist']
 assert job['ProgramArguments'] == ['/private/var/ngpu/' + APP + 'MacOS/ErhaiStatus', '-ProfilePath', '/private/var/ngpu/etc/erhai/profile.json5'] and 'Disabled' not in job
@@ -141,4 +144,7 @@ assert start(apply, {'operator': 'auto'}, old={'operator': '46000'})[1] == []   
 assert start(apply, {'data': '1', 'roaming': '1', 'operator': '46000'}, old={'data': '0'}, user=0) == (0, [], 0)
 assert "'UserName'" not in (root / 'tools/build-cell-menu.py').read_text() and 'with administrator privileges' not in ''.join(
     (root / 'package/cell-menu' / name).read_text() for name in ('main.swift', 'operators.swift', 'sizes.swift'))
+# The picture that turns with the tablet: an upright size chosen by hand is never put back, and only a change of side does anything.
+turning = (root / 'package/cell-menu/turn.swift').read_text()
+assert 'Turner.shared.start()' in main and 'wanted != side' in turning and 'if let old = before' in turning and 'write("kern.surface_turn", wanted == 2 ? 0 : 1)' in turning and '.forSession' in turning
 print('PASS: menu bar tool build: three steps down to the tool by itself, each with its warning; the start-up job: the user\'s switches without a password, root\'s old notes where there is none, a network chosen by hand once, nothing that is not a number, nothing as root')

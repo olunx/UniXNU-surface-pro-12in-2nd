@@ -10,5 +10,8 @@ Apple's: names, addresses, sizes and the authentication numbers of method pointe
 - `26C91/fileset-26C91-symbols.json`: three pointers of Apple's extensions that the prelink step (UniXNU/XnuPrelink) binds one by one, from the
   framework's list for 26C5035r (`fixtures/`), found again by what they point to. `tools/add-os-profile.py --pointers` puts the list into the
   component. Without two of them (FairPlay's) the step ends; without the third (AMFI's) the system panics as it starts launchd.
+- `26C91/hid-event-26C91.json`: IOHIDFamily's `IOHIDEventService`, the class the light sensor's service for macOS stands on (`package/yoga-usb/SurfaceLight.cpp`):
+  its 326 methods with their authentication numbers, four names of its own and the two of a light event. `tools/hid-event-table.py` makes it from the
+  collection's names and pointers (on the owner's Mac, 2026-12-29); there is no older table to carry over, and `tools/read-new-system.py` makes it anew.
 - `26C91/bluetooth-adapter.json`: the places UniXNU/QcaBluetooth names in macOS's Bluetooth daemon, for the daemon of 26C91; made by
   `tools/carry-bluetooth-adapter.py` from the daemons of 26C5035r and 26C91, neither of which is in this repository. Numbers alone.

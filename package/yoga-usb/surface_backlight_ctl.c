@@ -88,6 +88,53 @@ surface_brightness SYSCTL_HANDLER_ARGS
 	return surface_backlight_ask(value) ? ENXIO : 0;
 }
 
+/*
+ * 2026-12-29, switch sens (SurfaceAudio.cpp, SurfaceSensorData.h): what the light and the motion sensor say.
+ *     sysctl kern.surface_light        the light around the machine in thousandths of a lux, -1 without a value
+ *     sysctl kern.surface_side         1 as a laptop, 2 left edge up, 3 right edge up, 4 upside down, 0 not known yet, -1 without the
+ *                                      sensors. Asking keeps the motion sensor on for five seconds; with the keyboard on it is always 1.
+ *     sysctl kern.surface_autoturn=0   the picture is not turned by itself (package/cell-menu/turn.swift does it); 1 it is; 2 it is, with left
+ *                                      and right the other way round. Any user may set it.
+ */
+extern int surface_side_get(void);
+extern int surface_autoturn_mode(int mode);
+extern int surface_light_get(void);
+
+static int
+surface_side SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_side_get();
+	return sysctl_handle_int(oidp, &value, 0, req);
+}
+
+static int
+surface_light SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_light_get();
+	return sysctl_handle_int(oidp, &value, 0, req);
+}
+
+static int
+surface_autoturn SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_autoturn_mode(-1);
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value < 0 || value > 2) {
+		return EINVAL;
+	}
+	(void)surface_autoturn_mode(value);
+	return 0;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, surface_side, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_side, "I", "Which side of the tablet is up");
+SYSCTL_PROC(_kern, OID_AUTO, surface_light, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_light, "I", "Light around the machine, thousandths of a lux");
+SYSCTL_PROC(_kern, OID_AUTO, surface_autoturn, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_autoturn, "I", "Turn the picture with the tablet: 0, 1, 2");
 SYSCTL_PROC(_kern, OID_AUTO, surface_display_draws, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_display_draws, "I", "Pixels across that macOS draws at, as the menu bar tool knows it");
 SYSCTL_PROC(_kern, OID_AUTO, surface_turn, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_turn, "I", "Which way up an upright display size is shown: 0 or 1");
 SYSCTL_PROC(_kern, OID_AUTO, surface_brightness, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_brightness, "I", "Panel brightness, 0 to 100");
