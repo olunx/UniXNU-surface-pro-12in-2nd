@@ -241,6 +241,7 @@ constexpr uint32_t kPage = 4096, kIn = 0x10000, kInRoom = 0x30000, kOut = 0x4000
 constexpr uint64_t kStreamBit = 56, kStream = 3;            // compute-cb@3 of the audio processor (glymur.dtsi: 0x1003, 0x1063)
 constexpr uint32_t kPart = 2, kClient = 0x5e45, kOpens = 32, kDirs = 8, kArguments = 16;
 constexpr uint32_t kPatience = 5000, kUntilListening = 15000, kAgain = 500, kTries = 40;
+constexpr int kFolder = -1;                                 // in place of a file's number: a directory, asked after
 constexpr int32_t kFailed = 1, kNoMemory = 2, kBad = 14, kNotHere = 20;            // the processor's own error numbers (AEE)
 constexpr uint32_t kStd = 0x10;                             // the handle its file interface gets from this side
 enum Stage : uint8_t { Off, Attach, Open, Register, Close, Listen, Serve, Release, Over };
@@ -429,6 +430,7 @@ private:
             ++calls;
             replyBytes = 0;
             reply = call(now, handle, scalars, length);
+            if (calls <= 80) say("call", callName(handle, scalars), reply, (scalars >> 24 & 0x1f) == 31 ? get32(const_cast<uint8_t *>(arena) + kIn + 8) : replyBytes);
             if (reply) replyBytes = 0;                      // an error has no answer beside its number
             return; }
         case Release:
@@ -483,6 +485,14 @@ private:
         if (handle == kStd) return standard(now, method);
         return strange(handle, scalars);
     }
+    // The call's name for the log, by its number; the first eighty are told (on 2026-12-29 nine calls and three lines left open where it stopped).
+    static const char *callName(uint32_t handle, uint32_t scalars)
+    {
+        static const char *const names[] = {"open", "open_fd", "flush", "close", "read", "write", "getpos", "setpos", "tell", "seek", "length", "rewind", "eof", "error", "clearerr", "print",
+                                            "getenv", "setenv", "unsetenv", "open with a variable", "gets", "paths", "exists", "sync", "remove", "open_fd with a variable", "opendir", "closedir",
+                                            "readdir", "mkdir", "rmdir", "a later call"};
+        return handle == kStd ? names[scalars >> 24 & 0x1f] : handle ? "another interface" : (scalars >> 24 & 0x1f) == 1 ? "interface closed" : "interface";
+    }
     int32_t strange(uint32_t handle, uint32_t scalars) { if (++unknown <= 12) say("a call not served", "", handle, scalars); return kNotHere; }
     bool text(uint32_t i) const { return i < in && given[i].length && !given[i].at[given[i].length - 1]; }
     const char *string(uint32_t i) const { return reinterpret_cast<const char *>(given[i].at); }
@@ -505,6 +515,22 @@ private:
             if (*m == 'w') writes = fresh = true;
             else if (*m == 'a') writes = behind = true;
             else if (*m == '+') writes = true;
+        }
+        // "<directory>/DIR": is the directory there (found by the uke project's sensor driver, MIT, read as a fact; without a yes the register is given up).
+        char above[kName];
+        size_t end = 0;
+        while ((above[end] = real[end])) ++end;
+        if (end > 4 && same(above + end - 4, "/DIR")) {
+            above[end - 4] = 0;
+            if (!files->folder(above)) { say("no such directory", above, 0, 0); return kFailed; }
+            for (uint32_t h = 0; h < kOpens; ++h) {
+                if (open[h].used) continue;
+                open[h] = {true, false, kFolder, 0};
+                *handle = h + 1;
+                say("the directory is there", above, 0, 0);
+                return 0;
+            }
+            return kNoMemory;
         }
         int i = files->find(real);
         if (writes && !Store::written(real)) { say("not written", real, 0, 0); return kFailed; }
@@ -536,7 +562,7 @@ private:
         const auto number = [this](uint32_t i, uint32_t word) { return given[i].length >= 4 * word + 4 ? get32(given[i].at + 4 * word) : 0u; };
         uint32_t handle = in && given[0].length >= 4 ? number(0, 0) : 0;
         auto *o = handle && handle <= kOpens && open[handle - 1].used ? &open[handle - 1] : nullptr;
-        File *f = o ? &files->file[o->file] : nullptr;
+        File *f = o && o->file != kFolder ? &files->file[o->file] : nullptr;
         const uint32_t size = f ? f->size : 0;
         const auto room = [this](uint32_t i, uint32_t bytes) { return i < out && wanted[i].length >= bytes; };
         switch (method) {
@@ -565,7 +591,7 @@ private:
             if (!o || in < 2 || !room(0, 8)) return kBad;
             uint32_t n = number(0, 1);
             if (n > given[1].length) n = given[1].length;
-            if (!o->writes || !files->write(static_cast<unsigned>(o->file), o->at, given[1].at, n, now)) { say("could not be written", f->name, o->at, n); return kFailed; }
+            if (!f || !o->writes || !files->write(static_cast<unsigned>(o->file), o->at, given[1].at, n, now)) { say("could not be written", f ? f->name : "", o->at, n); return kFailed; }
             o->at += n;
             wrote += n;
             put32(wanted[0].at, n);

@@ -283,7 +283,7 @@ row_rgb(const struct surface_colour *colour, const uint32_t gain[3], const struc
 
 int
 surface_colour_420(const struct surface_colour *colour, const struct surface_colour_raw *raw, uint32_t left, uint32_t top, uint32_t width,
-    uint32_t height, int thirds, int mirror, uint32_t from, uint32_t to, uint8_t *light, uint32_t light_stride, uint8_t *tint, uint32_t tint_stride)
+    uint32_t height, int thirds, int turn, uint32_t from, uint32_t to, uint8_t *light, uint32_t light_stride, uint8_t *tint, uint32_t tint_stride)
 {
     const uint32_t across = thirds ? width / 2u * 3u : width, down = thirds ? height / 2u * 3u : height;
     if ((left | top | width | height | from | to) & 1u || from > to || to > height || raw->width < 4 || raw->height < 4 || across > WIDEST ||
@@ -320,7 +320,9 @@ surface_colour_420(const struct surface_colour *colour, const struct surface_col
             row_rgb(colour, gain, raw, left, top + y, across, row[0]);
             row_rgb(colour, gain, raw, left, top + y + 1u, across, row[1]);
         }
-        uint8_t *first = light + (uint64_t)y * light_stride, *second = first + light_stride, *colours = tint + (uint64_t)(y / 2u) * tint_stride;
+        const uint32_t on = turn & 2 ? height - 2u - y : y, mirror = turn & 1;     /* where the pair of rows goes */
+        uint8_t *upper = light + (uint64_t)on * light_stride, *lower = upper + light_stride, *colours = tint + (uint64_t)(on / 2u) * tint_stride;
+        uint8_t *first = turn & 2 ? lower : upper, *second = turn & 2 ? upper : lower;
         for (uint32_t x = 0; x < width; x += 2u) {
             const uint32_t at = mirror ? width - 2u - x : x;    /* where the pair goes: both planes work in pairs */
             int32_t sum[3] = { 0, 0, 0 };

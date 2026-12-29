@@ -156,6 +156,6 @@ int main(int, char **v) { static unsigned char b[65536]; FILE *f = fopen(v[1], "
 ''')
     subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-I', str(root / 'package/yoga-usb'), str(drivers / 'read.cpp'), '-o', str(drivers / 'read')], check=True)
     read = subprocess.check_output([str(drivers / 'read'), str(drivers / 'sensors.pak')]).decode('latin-1')
-    assert read.startswith('8\n') and 'vendor/etc/sensors/config/8480_a_sae.json={new}\n' in read and 'sys/devices/soc0/hw_platform=CRD\r\n' in read and 'rfs/msm/adsp/readonly/cam.pb=' in read
-    assert 'soc_id' not in read and 'revision' not in read and '.cat' not in read and 'vendor/etc/sensors/sns_reg_config=version=1' in read
+    assert read.startswith('8\n') and 'vendor/etc/sensors/config/8480_a_sae.json={new}\n' in read and 'sys/devices/soc0/hw_platform=CRD\n' in read and 'rfs/msm/adsp/readonly/cam.pb=' in read
+    assert 'soc_id' not in read and 'revision' not in read and '.cat' not in read and 'vendor/etc/sensors/sns_reg_config=version=1\n' in read
 print('PASS: firmware image packed, found, and refused when damaged; this machine\'s Wi-Fi board data chosen from exported driver packages, the video unit\'s firmware, and the sensors\' settings')

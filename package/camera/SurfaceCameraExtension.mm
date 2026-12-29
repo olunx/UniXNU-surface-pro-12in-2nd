@@ -366,7 +366,7 @@ surface_colour_pattern pattern()
     if (CVPixelBufferLockBaseAddress(buffer, 0) == kCVReturnSuccess) {
         uint8_t *light = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 0)), *tint = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 1));
         const uint32_t lightStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)), tintStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(buffer, 1));
-        const int turned = _which == 0 && mirror();         // the front camera's alone
+        const int turned = _which == 0 ? mirror() : 3;      // the rear camera is built in upside down (the owner, build 8d4626a): half a turn
         // Bands of rows at once; each begins on an even row, as the conversion asks.
         dispatch_apply(kSlices, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t slice) {
             const uint32_t from = static_cast<uint32_t>(slice * shape.height / kSlices) & ~1u;

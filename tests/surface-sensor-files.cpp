@@ -161,6 +161,10 @@ int main()
         for (;;) { assert(!ask(std_, 28, {dh}, {264}, &o)); if (r32(&o[0][260])) break; r += std::string((char *)&o[0][4]) + " "; } assert(!ask(std_, 27, {dh}, {}) && ask(std_, 28, {dh}, {264}) == kBad); return r; };
     assert(list(reg) == "a " && list("/persist/sensors/registry") == "sns_reg_version " && list(base + "config") == "json.lst 8480_lsm6dso_sae.json empty.json " && list("/nowhere") == "-");
 
+    // "Is the directory there": yes for one with something in it and for its own places, no for others; nothing is read from the answer or written to it.
+    assert(!openFile("/mnt/vendor/persist/sensors/DIR", "r", &h) && told("the directory is there [persist/sensors]") && readFile(h, 4, &end).empty() && end && writeFile(h, str("x")) == kFailed && !closeFile(h));
+    assert(!openFile(base + "config/DIR", "r", &h) && !closeFile(h) && openFile("/nowhere/DIR", "r", &h) == kFailed && told("no such directory [nowhere]") && ask(std_, 31, {words({32, 1, 0})}, {}) == kFailed);
+
     // What would end the sensor part: an empty colour calibration is not there; call 36 is refused and the listener goes on.
     assert(!openFile(reg + "color_calibration.bin", "w", &h) && !closeFile(h) && whole(reg + "color_calibration.bin") == "-");
     assert(!openFile(reg + "color_calibration.bin", "w", &h) && !writeFile(h, str("c")) && !closeFile(h) && whole(reg + "color_calibration.bin").size() == 2);

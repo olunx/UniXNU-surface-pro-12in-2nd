@@ -185,7 +185,10 @@ def sensor_sum(data):
 def sensor_settings(drivers):
     """sensors.pak: the settings of this machine's sensors, of the newest driver package for them among the owner's own (ACPI sensors of subsystem
     MSHW0828), under the names the audio processor asks for (the package's INF names them), or nothing. The number of the chip and its version
-    are left out: those in the package are another chip's, and the kernel puts in the running one's."""
+    are left out: those in the package are another chip's, and the kernel puts in the running one's. The package's text files end their lines the
+    Windows way. The sensor part reads its settings' list and the platform's names with C's fgets and takes the carriage return for a part of the
+    path: on this machine it asked for one file with it and then for nothing more (build 8d4626a). Omarchy's packages for the Surface Laptop 8
+    take it out of these files, and so does this; the settings themselves (.json) stay as they are."""
     newest = None
     for folder in sorted(drivers.glob('surfacepro_snscfgcrd8480.inf*')) if drivers and drivers.is_dir() else ():
         inf = next((f for f in folder.iterdir() if f.name.lower() == 'surfacepro_snscfgcrd8480.inf'), None)
@@ -211,7 +214,10 @@ def sensor_settings(drivers):
             places = ['vendor/etc/sensors/config/', 'rfs/msm/adsp/readonly/']
         else:
             continue                                        # soc_id and revision, the INF and its catalogue
-        packed += [(place + name, path.read_bytes()) for place in places]
+        data = path.read_bytes()
+        if not name.lower().endswith(('.json', '.lst', '.bin', '.pb')):
+            data = data.replace(b'\r', b'').rstrip(b'\n') + b'\n'
+        packed += [(place + name, data) for place in places]
     listed = [line.strip() for line in (newest[1] / 'json.lst').read_text('latin-1').splitlines()]
     have = {name.rsplit('/', 1)[1].lower() for name, _ in packed}
     lacking = [name for name in listed if name and not name.startswith('#') and name.lower() not in have]

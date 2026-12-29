@@ -187,6 +187,16 @@ main(void)
             assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, 1, 0, h, again[0], sizeof again[0], tintAgain[0], sizeof tintAgain[0]));
             for (uint32_t r = 0; r < h; ++r) for (uint32_t x = 0; x < w; ++x) assert(again[r][x] == light[r][w - 1 - x] && tintAgain[r / 2][x] == tint[r / 2][(w - 2 - (x & ~1u)) + (x & 1u)]);
             assert(again[0][w] == 0x5a && again[h - 1][w] == 0x5a);
+            /* Up and down, and both (the rear camera), made in parts: nothing left out, nothing twice. */
+            for (int turn = 2; turn < 4; ++turn) {
+                memset(again, 0x5a, sizeof again);
+                for (uint32_t f = 0; f < h; f += 8) assert(!surface_colour_420(&colour, &raw, 0, 0, w, h, thirds, turn, f, f + 8, again[0], sizeof again[0], tintAgain[0], sizeof tintAgain[0]));
+                for (uint32_t r = 0; r < h; ++r) for (uint32_t x = 0; x < w; ++x) {
+                    assert(again[r][x] == light[h - 1 - r][turn & 1 ? w - 1 - x : x]);
+                    assert(tintAgain[r / 2][x] == tint[h / 2 - 1 - r / 2][turn & 1 ? (w - 2 - (x & ~1u)) + (x & 1u) : x]);
+                }
+                assert(again[0][w] == 0x5a && again[h - 1][w] == 0x5a && (h == H || again[h][0] == 0x5a));
+            }
         }
         memset(light, 0x5a, sizeof light);
         assert(surface_colour_420(&colour, &raw, 1, 0, 40, 28, 0, 0, 0, 28, light[0], sizeof light[0], tint[0], sizeof tint[0]) == 1);
