@@ -371,13 +371,14 @@ TRANSFER = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *awdl=1*) round=0; s
             " | /usr/bin/cut -c1-330 | /usr/bin/sed 's/^/Surface AirDrop file: /' > /dev/console; fi; done ;; esac")
 # The on-screen keyboard (tools/build-touch-keyboard.py), in the one start it runs in: what its program says of the keyboards that are there
 # and of what it switches, once every five minutes for the first half hour. No key that is typed is in these lines. And the numbers macOS keeps
-# of its size (names with zoom, scale, size, frame, width or height in the preferences of its program), to see whether a size chosen by hand is kept and where.
+# of its size (names with zoom, scale, size, frame, width or height in the preferences of its program and of Universal Access, the pointer's
+# and the screen zoom's left out), to see whether a size chosen by hand is kept and where.
 KEYS = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *surface-entry=*) ;; *) for round in 1 2 3 4 5 6; do /bin/sleep 299; '
         "/usr/bin/log show --last 5m --info --style compact --predicate 'subsystem == \"org.surface.osk\"' 2>/dev/null | /usr/bin/grep -E '^[0-9]{4}-' | "
         "/usr/bin/sed -E 's/^[0-9-]+ [0-9]+:([0-9:]+)[.0-9]* +[A-Za-z]+ +/\\1 /' | /usr/bin/cut -c1-300 | /usr/bin/tail -n 25 | "
         "/usr/bin/sed 's/^/Surface keyboard on screen: /' > /dev/console; "
-        'for file in /Users/*/Library/Preferences/com.apple.AssistiveControl*.plist /Users/*/Library/Preferences/ByHost/com.apple.AssistiveControl*.plist; do [ -f "$file" ] && '
-        "/usr/bin/defaults read \"$file\" 2>/dev/null | /usr/bin/grep -i -E '(zoom|scale|size|frame|width|height)[^=]*=' | /usr/bin/cut -c1-160 | /usr/bin/head -n 12 | "
+        'for file in /Users/*/Library/Preferences/com.apple.AssistiveControl*.plist /Users/*/Library/Preferences/ByHost/com.apple.AssistiveControl*.plist /Users/*/Library/Preferences/com.apple.universalaccess.plist; do [ -f "$file" ] && '
+        "/usr/bin/defaults read \"$file\" 2>/dev/null | /usr/bin/grep -i -E '(zoom|scale|size|frame|width|height)[^=]*=' | /usr/bin/grep -v -i -E 'cursor|closeview|mouse|font|hover' | /usr/bin/cut -c1-160 | /usr/bin/head -n 12 | "
         "/usr/bin/sed 's/^ */Surface keyboard on screen: kept: /' > /dev/console; done; done ;; esac")
 AIRDROP = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *awdl=1*) ' + CODES +
            'waits=0; while [ $waits -lt 60 ] && ! /sbin/ifconfig awdl0 > /dev/null 2>&1; do waits=$((waits + 1)); /bin/sleep 2; done; '

@@ -165,6 +165,9 @@ int main()
     assert(!openFile("/mnt/vendor/persist/sensors/DIR", "r", &h) && told("the directory is there [persist/sensors]") && readFile(h, 4, &end).empty() && end && writeFile(h, str("x")) == kFailed && !closeFile(h));
     assert(!openFile(base + "config/DIR", "r", &h) && !closeFile(h) && openFile("/nowhere/DIR", "r", &h) == kFailed && told("no such directory [nowhere]") && ask(std_, 31, {words({32, 1, 0})}, {}) == kFailed);
 
+    // Each of the first eighty calls is told with what it names and how it ended; what is written is not.
+    assert(told("exists [/persist/sensors] 0 1") && told("exists [/persist/sensors/registry/registry/a] 0 0") && told("interface [apps_mem] -5") && told("open [/vendor/etc/sensors/config/none] 1") && told("write [] 0") && told("a later call [/persist/sensors/registry/registry/fstempfile] 0 33"));
+
     // What would end the sensor part: an empty colour calibration is not there; call 36 is refused and the listener goes on.
     assert(!openFile(reg + "color_calibration.bin", "w", &h) && !closeFile(h) && whole(reg + "color_calibration.bin") == "-");
     assert(!openFile(reg + "color_calibration.bin", "w", &h) && !writeFile(h, str("c")) && !closeFile(h) && whole(reg + "color_calibration.bin").size() == 2);

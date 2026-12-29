@@ -75,7 +75,7 @@ Read these three parts first; the rest is reference:
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
 | Sleep power | 🟡 | About 4 W with the cover closed. Four levels that switch more off for the sleep are written, not run; the chip's own deep sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | 🟡 | On `dev`, an entry of its own (key 3): the desktop comes up garbled. Cause found: a drawing begins before the shader's constants are in place (the Adreno 840 port, same generation, had the same); corrected, not run |
+| Native Metal (no Vulkan in between) | 🟡 | On `dev`, an entry of its own (key 3): the desktop comes up garbled. The likeliest cause: a drawing begins before the shader's constants are in place (the Adreno 840 port, same generation, had the same); corrected, not run |
 | On the internal disk beside Windows | 🧪 | Written, with its write switch locked |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 

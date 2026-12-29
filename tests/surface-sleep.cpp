@@ -398,6 +398,8 @@ int main()
     const struct { uint32_t channel, entry; } far[] = {{112, 0xb8c}, {210, 0xb8c}, {211, 0xb8c}, {212, 0x393}, {310, 0xb8c}};
     for (auto &f : far) { regs[0x0c403000 + 4 * f.channel] = f.entry; blocks[f.channel] = {{0x10, 1}, {5, 0x12}, {0x40, 0}, {0x42, 0}, {0x46, 0x80}}; }
     regs[0x0c42a000 + 4 * 210] = 2;                                              // named twice: this side's channel is the second
+    assert(findKey() && !gFarChannel && strstr(lines, "the other one on channel 0 (status ffffffff)"));     // every day's switch: volume up alone
+    volOn = 2; lines[0] = 0;
     assert(findKey() && gFarChannel == 0x20 * 211 && strstr(lines, "the other one on channel 211 (status 1)"));
     blocks[100][0x10] = 1; presses(40);
     auto far2 = [&](unsigned channel) { blocks[channel][0x10] = 0; presses(20); blocks[channel][0x10] = 1; presses(20); };

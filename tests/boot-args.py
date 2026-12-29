@@ -66,10 +66,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test, 'awdl') == ['0'] * 5 and 'awdl' not in day
     # The start without a key: the everyday ones, and every switch under test, each by its own name (surface-<name>=0 leaves one
     # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
-    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol,perf:6,ss,sens' and ' awdl=1 ' in f' {main} '
-    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 7 + ['9']
+    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,camera,5gx,id,nap,vol:2,perf:6,ss,sens' and ' awdl=1 ' in f' {main} '
+    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 6 + ['2', '9']      # vol:2: volume down too, not yet run
     assert ask(main + ' surface-perf=0', 'perf') == ['0'] and ask(main, 'peek') == ['0'] and ask(main + ' surface-peek=1', 'peek') == ['1'] and ask(day, 'peek') == ['0']
-    assert ask(main + ' surface-nap=0', 'nap', 'vol') == ['0', '1'] and ask(main.replace(',nap,', ',nap:2,'), 'nap') == ['2']
+    assert ask(main + ' surface-nap=0', 'nap', 'vol') == ['0', '2'] and ask(main.replace(',nap,', ',nap:2,'), 'nap') == ['2']
     # What the drivers do by default since build 9acee5b ran (sound with all the memory, the place in Maps, the retention state, the
     # Wi-Fi thread's rest), and since build e534c46 ran (the GPU's share of the system cache, the upright display size), is named in no
     # entry: a name there would only be a way to switch one off, as surface-gc=0 and surface-turn=0 do.

@@ -240,6 +240,14 @@ int mirror()
     return sysctlbyname("kern.surface_camera_mirror", &read, &size, nullptr, 0) == 0 && read == 1;
 }
 
+// The rear camera's picture (kern.surface_camera_rear; read with every picture): half a turn unless something else is asked for, 0 to 3.
+int rear()
+{
+    int read = 0;
+    size_t size = sizeof(read);
+    return sysctlbyname("kern.surface_camera_rear", &read, &size, nullptr, 0) == 0 && read >= 0 && read <= 3 ? read : 3;
+}
+
 // Which colour the sensor's first pixel sees: the port's own reading (green red / blue green, with the window Linux sets), or one
 // given by hand for finding out by eye (kern.surface_camera_pattern 1 to 4). Read as a stream starts.
 surface_colour_pattern pattern()
@@ -366,7 +374,7 @@ surface_colour_pattern pattern()
     if (CVPixelBufferLockBaseAddress(buffer, 0) == kCVReturnSuccess) {
         uint8_t *light = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 0)), *tint = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 1));
         const uint32_t lightStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)), tintStride = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(buffer, 1));
-        const int turned = _which == 0 ? mirror() : 3;      // the rear camera is built in upside down (the owner, build 8d4626a): half a turn
+        const int turned = _which == 0 ? mirror() : rear();     // the rear camera's picture came upside down (the owner, build 8d4626a)
         // Bands of rows at once; each begins on an even row, as the conversion asks.
         dispatch_apply(kSlices, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t slice) {
             const uint32_t from = static_cast<uint32_t>(slice * shape.height / kSlices) & ~1u;

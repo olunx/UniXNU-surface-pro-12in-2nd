@@ -4,6 +4,7 @@
 //     sudo sysctl kern.surface_hz=90     try it for 20 seconds, in two parts (below), then back to what the firmware set up
 //     sudo sysctl kern.surface_hz=91     stay there, the first part's way, until kern.surface_hz=60 or the next start; macOS is told of 90 refreshes a second
 //     sudo sysctl kern.surface_hz=92     the same, the second part's way
+//     sudo sysctl kern.surface_hz=93     one more try of eight seconds, with the panel put to sleep before the change; then back
 //     sudo sysctl kern.surface_hz=60     back
 //
 // The picture is the firmware's and stays it: same memory, same path, same timing interface. The panel's own list (read in boot 46) has two
@@ -20,15 +21,19 @@
 // controller seems not to have taken up the new timing.
 //
 // What was left out until now is the panel's side of the change. Linux never changes the timing under a running link: for every mode it
-// takes the whole output down, link and panel, and trains the link anew before the first frame of the new timing (dp_ctrl.c:
-// msm_dp_ctrl_off_link, msm_dp_ctrl_on_link, msm_dp_ctrl_on_stream), and the sister of this panel (Sharp LQ120P1JX51, Surface Pro 12-inch
-// of 2025) is reported to run at both rates that way. So now:
-//     1  the link sends its idle pattern, the timing interface stops at a frame's end; the panel is put to sleep over the side channel (DisplayPort's
-//        SET_POWER); clock and words change; the panel is woken, the link's sender reset, the link trained in the standard's two steps; video again;
+// takes the output down and, before the first frame of the new timing, wakes the panel (SET_POWER, D0), resets the sender's main link and trains
+// the link anew (dp_display.c: msm_dp_display_prepare; dp_ctrl.c: msm_dp_ctrl_on_link, msm_dp_ctrl_link_train, msm_dp_ctrl_on_stream). The sister of
+// this panel (Sharp LQ120P1JX51, Surface Pro 12-inch of 2025) is reported to run at both rates that way. So now:
+//     1  the link sends its idle pattern, the timing interface stops at a frame's end; clock and words change; the panel is told to be awake, the
+//        sender's main link reset, the link trained in the standard's two steps; video again;
 //     2  the same, and the panel is told besides that the timing may vary (MSA_TIMING_PAR_IGNORE_EN: it says it can, and names 24 to 90 Hz).
-// The lanes' electrical setting is not touched: it is the one the firmware trained with (the panel's registers 0x103 to 0x106 read 0, the lowest
-// step of both), the rate is the same, and a panel that asks for more has the link's training counted as failed. Then the found words go
-// back, trained the same way, three times at most, and at last without training as before.
+// What the link is trained with is what the firmware trained it with, read from the panel before anything stops: rate, lanes, each lane's
+// levels, spread, the eDP scrambler. The lanes' electrical setting is not touched, so a panel that asks for more has the training
+// counted as failed. The patterns go out for their time even then, and when the side channel says nothing: this panel can lock without
+// it (NO_AUX_HANDSHAKE_LINK_TRAINING in its capabilities), so a failed word does not leave it without a picture. The way back is the same,
+// four times at most.
+// Linux does not put a built-in panel to sleep for this (D3 is for a dock whose monitor is gone). Whether this panel's own controller needs it
+// to take a new timing up is not known, and what a panel does on waking is its own affair, so that is a try by itself (93) and no part of the first.
 #include "SurfaceLook.h"
 #include "SurfaceLookTables.h"
 #include "SurfaceHzTables.h"
@@ -101,7 +106,7 @@ volatile int gNow = 60, gWanted, gBusy;
 
 constexpr uint32_t kAcross = 2356, kDown = 1510;            // the panel's timing, blanking included, in both rates
 constexpr uint32_t kTestStart = 0x270, kTestSums = 0x240, kTestCan = 0x20;     // DisplayPort's TEST_SINK, TEST_CRC_R_CR and (at 0x246) TEST_CRC_SUPPORTED
-constexpr uint32_t kRateSet = 0x100, kPatternSet = 0x102, kSpreadSet = 0x107, kEdpSet = 0x10a, kLaneStatus = 0x202, kPowerSet = 0x600;    // LINK_BW_SET, TRAINING_PATTERN_SET, DOWNSPREAD_CTRL, EDP_CONFIGURATION_SET, LANE0_1_STATUS, SET_POWER
+constexpr uint32_t kRateSet = 0x100, kPatternSet = 0x102, kSpreadSet = 0x107, kEdpSet = 0x10a, kLaneStatus = 0x202, kPowerSet = 0x600;    // LINK_BW_SET, TRAINING_PATTERN_SET (the lanes' levels follow it), DOWNSPREAD_CTRL, EDP_CONFIGURATION_SET, LANE0_1_STATUS, SET_POWER
 constexpr uint8_t kMayVary = 0x80;                          // MSA_TIMING_PAR_IGNORE_EN, in DOWNSPREAD_CTRL
 constexpr uint32_t kCoreNeeded = 313000;                    // kHz: a full-width picture of kDown lines 90 times a second, and Linux's 5 % on top
 
@@ -147,56 +152,73 @@ struct Screen {
         return !surface_dp_aux(&io, &count, 1, reading, at, bytes, length, 8);
     }
     bool tell(uint32_t at, uint8_t value) const { return ask(0, at, &value, 1); }
-    // One of the two patterns on the lanes, and the panel told of it; then its word on the lanes, `tries` looks `us` apart.
-    bool pattern(uint32_t state, uint8_t said, uint8_t want, bool aligned, unsigned tries, unsigned us, uint8_t (&lanes)[6]) const
+    // How the firmware trained the link, by the panel's own registers: rate and lanes, each lane's levels, spread, the scrambler's reset. Not
+    // heard, or forgotten in a sleep: what boot 46 read (2.7 Gbit/s, four lanes with enhanced framing, the lowest levels, no spread, eDP's scrambler).
+    struct Link { uint8_t set[2], levels[4], spread, edp; bool heard; };
+    Link trainedAs() const
+    {
+        Link said = {};
+        if (ask(1, kRateSet, said.set, 2) && ask(1, kPatternSet + 1, said.levels, 4) && ask(1, kSpreadSet, &said.spread, 1) && ask(1, kEdpSet, &said.edp, 1) && said.set[0] && (said.set[1] & 0x1f)) {
+            said.heard = true;
+            return said;
+        }
+        return {{0x0a, 0x84}, {}, 0, 1, false};
+    }
+    // One of the two patterns on the lanes, and the panel told of it (`length` bytes from TRAINING_PATTERN_SET on); then its word on the lanes,
+    // `tries` looks `us` apart. The pattern stays out for all of them, whatever the panel says or does not say.
+    bool pattern(uint32_t state, const uint8_t *said, uint32_t length, uint8_t want, bool aligned, unsigned tries, unsigned us, uint8_t (&lanes)[6]) const
     {
         link.write(kDpState, 0);
         link.write(kDpState, state);
-        if (!wait(link, kDpReady, state << kDpPatternOut, state << kDpPatternOut, 10) || !tell(kPatternSet, said)) return false;
-        for (unsigned n = 0; n < tries; ++n) {
-            IODelay(us);
-            if (!ask(1, kLaneStatus, lanes, 6)) return false;
-            if ((lanes[0] & want) == want && (lanes[1] & want) == want && (!aligned || lanes[2] & 1)) return true;
+        const bool out = wait(link, kDpReady, state << kDpPatternOut, state << kDpPatternOut, 10);
+        bool told = false, good = false;
+        for (unsigned n = 0; n < 2 && !told; ++n) {
+            uint8_t words[5] = {};
+            for (uint32_t i = 0; i < length && i < sizeof(words); ++i) words[i] = said[i];
+            told = ask(0, kPatternSet, words, length);
         }
-        return false;
+        for (unsigned n = 0; n < tries && !good; ++n) {
+            IODelay(us);
+            good = told && ask(1, kLaneStatus, lanes, 6) && (lanes[0] & want) == want && (lanes[1] & want) == want && (!aligned || lanes[2] & 1);
+        }
+        return out && good;
     }
-    // The link trained anew at the rate, width and electrical setting it has. The sender's reset may take its words with it: they are put
-    // back as they were.
-    bool train(bool vary) const
+    // The link trained anew as it was. The sender's reset may take words of its own with it: they are put back as they were.
+    bool train(const Link &was, bool vary) const
     {
         constexpr uint32_t kept[] = {kDpSetup, kDpMvid, kDpNvid, kDpTotal, kDpStart, kDpSync, kDpActive, kDpMisc, kDpBoundary, kDpBoundary2, kDpUnit};
         uint32_t had[sizeof(kept) / sizeof(kept[0])], lost = 0;
-        uint8_t rate[2] = {}, coding[2] = {static_cast<uint8_t>(vary ? kMayVary : 0), 1}, edp = 0, levels[4] = {}, first[6] = {}, second[6] = {};
         for (unsigned n = 0; n < sizeof(kept) / sizeof(kept[0]); ++n) had[n] = link.read(kept[n]);
-        const bool heard = ask(1, kRateSet, rate, 2) && ask(1, kEdpSet, &edp, 1) && ask(1, kPatternSet + 1, levels, 4);
         const uint32_t on = link.read(kDpMainLink) & ~(kDpLinkReset | kDpLinkOn);
         link.write(kDpMainLink, on);
         link.write(kDpMainLink, on | kDpLinkReset);
         link.write(kDpMainLink, on);
         link.write(kDpMainLink, on | kDpLinkOn);
         for (unsigned n = 0; n < sizeof(kept) / sizeof(kept[0]); ++n) if (link.read(kept[n]) != had[n]) { link.write(kept[n], had[n]); ++lost; }
-        // A panel that forgot them in its sleep is told again; 0x0a and 0x84: 2.7 Gbit/s, four lanes with enhanced framing (boot 46).
-        rate[0] = 0x0a; rate[1] = 0x84; edp |= 1;
-        uint8_t none[4] = {};
-        const bool told = ask(0, kRateSet, rate, 2) && ask(0, kSpreadSet, coding, 2) && ask(0, kEdpSet, &edp, 1) && ask(0, kPatternSet + 1, none, 4);
-        const bool well = heard && told && !gFaults && pattern(kDpPattern1, 0x21, 0x11, false, 5, 200, first) && pattern(kDpPattern4, 0x07, 0x77, true, 6, 500, second);
+        uint8_t set[2] = {was.set[0], was.set[1]}, coding[2] = {static_cast<uint8_t>((was.spread & ~kMayVary) | (vary ? kMayVary : 0)), 1}, edp = was.edp;
+        const uint8_t one[5] = {0x21, was.levels[0], was.levels[1], was.levels[2], was.levels[3]}, two = 0x07;      // pattern 1 without scrambling; pattern 4
+        uint8_t first[6] = {}, second[6] = {};
+        const bool told = ask(0, kRateSet, set, 2) && ask(0, kSpreadSet, coding, 2) && ask(0, kEdpSet, &edp, 1);
+        const bool clock = pattern(kDpPattern1, one, 5, 0x11, false, 5, 200, first), symbols = pattern(kDpPattern4, &two, 1, 0x77, true, 6, 500, second);
+        const bool well = told && clock && symbols && !gFaults;
         (void)tell(kPatternSet, 0);
         link.write(kDpState, 0);
         IODelay(500);
-        IOLog("Surface 90 Hz: the link trained anew%s: %s; before: levels %02x %02x %02x %02x; first step %02x %02x (asks %02x %02x), second %02x %02x %02x (asks %02x %02x); %u of the sender's words put back, side channel %u%u\n",
-              vary ? ", the timing may vary" : "", well ? "good" : "FAILED", levels[0], levels[1], levels[2], levels[3], first[0], first[1], first[4], first[5], second[0], second[1], second[2], second[4], second[5], lost,
-              unsigned(heard), unsigned(told));
+        IOLog("Surface 90 Hz: the link trained anew%s: %s; as it was (%s): %02x %02x, levels %02x %02x %02x %02x, spread %02x, eDP %02x; first step %02x %02x (asks %02x %02x), second %02x %02x %02x (asks %02x %02x); %u of the sender's words put back\n",
+              vary ? ", the timing may vary" : "", well ? "good" : "FAILED", was.heard ? "heard" : "NOT heard, boot 46's", was.set[0], was.set[1], was.levels[0], was.levels[1], was.levels[2], was.levels[3], was.spread, was.edp,
+              first[0], first[1], first[4], first[5], second[0], second[1], second[2], second[4], second[5], lost);
         return well;
     }
-    enum How { Stream, Trained, Varying };
+    enum How { Trained, Varying, Slept };
     bool put(const Words &w, const char *what, How how) const
     {
+        const Link was = trainedAs();                       // while the link still runs
         takeBack();
         link.write(kDpState, kDpPushIdle);
         const bool idle = wait(link, kDpStatus2, kDpIdleSent, kDpIdleSent, 60);
         dpu.write(kIntf + kIntfEnable, 0);
         const bool stopped = wait(dpu, kIntf + kIntfStatus, 1, 0, 60);
-        if (how != Stream) { (void)tell(kPowerSet, 2); IOSleep(20); }
+        if (how == Slept) { (void)tell(kPowerSet, 2); IOSleep(20); }
         clocks.write(kDispPixelSource + kSourceM, w.m);
         clocks.write(kDispPixelSource + kSourceN, w.n);
         clocks.write(kDispPixelSource, clocks.read(kDispPixelSource) | kSourceUpdate);
@@ -205,29 +227,26 @@ struct Screen {
         link.write(kDpBoundary, w.boundary);
         link.write(kDpUnit, w.unit);
         link.write(kDpBoundary2, w.boundary2);
-        bool well = true;
-        if (how != Stream) {
-            if (!tell(kPowerSet, 1)) { IOSleep(20); (void)tell(kPowerSet, 1); }     // a panel asleep may miss the first call
-            IOSleep(20);
-            well = train(how == Varying);
-        }
+        bool awake = false;                                 // Linux's first step of every start; a panel asleep may miss the first calls
+        for (unsigned n = 0; n < 5 && !awake; ++n) if (!(awake = tell(kPowerSet, 1))) IOSleep(4);
+        IOSleep(how == Slept ? 20 : 2);
+        const bool well = train(was, how == Varying);
         takeBack();
         link.write(kDpState, kDpSendVideo);
         const bool video = wait(link, kDpStatus2, kDpVideoReady, kDpVideoReady, 60);
         dpu.write(kIntf + kIntfEnable, 1);
-        IOLog("Surface 90 Hz: %s: idle pattern %s, timing %s, clock %s, link %s for video (ready %x), %u accesses not answered\n", what, idle ? "sent" : "NOT reported", stopped ? "stopped" : "NOT stopped",
-              taken ? "taken" : "NOT taken", video ? "ready" : "NOT reported ready", link.read(kDpReady), gFaults);
+        IOLog("Surface 90 Hz: %s: idle pattern %s, timing %s, clock %s, the panel %s, link %s for video (ready %x), %u accesses not answered\n", what, idle ? "sent" : "NOT reported", stopped ? "stopped" : "NOT stopped",
+              taken ? "taken" : "NOT taken", awake ? "awake" : "gave NO word of being awake", video ? "ready" : "NOT reported ready", link.read(kDpReady), gFaults);
         return well;
     }
-    // Back to the found words: trained, three times at most; and at last without, as this did it until 2026-12-29.
+    // Back to the found words, four times at most. Every time the patterns go out and video follows, whatever the panel says.
     void home(const Words &w) const
     {
-        for (unsigned n = 0; n < 3; ++n) {
+        for (unsigned n = 0; n < 4; ++n) {
             gFaults = 0;
-            if (put(w, "back to 60 Hz", Trained) && rate(300) >= 550) return;
+            if (put(w, n ? "back to 60 Hz, once more" : "back to 60 Hz", Trained) && rate(300) >= 550) return;
         }
-        gFaults = 0;
-        (void)put(w, "back to 60 Hz, the link as it is", Stream);
+        IOLog("Surface 90 Hz: back at 60 Hz WITHOUT the panel's word that the link is good\n");
     }
     // The interface's notes for so long: frames begun, and how often a look (every 4 ms, so two or three to a frame) found that pixels had been missing.
     struct Count { uint32_t looks, frames, missing; };
@@ -323,6 +342,7 @@ void body(void *, wait_result_t)
             const uint32_t before = s.rate(1000);
             s.part("at 60 Hz", 1000);
             const auto reach = [&](Screen::How how, const char *what) {
+                gFaults = 0;
                 const bool trained = s.put(fast, what, how);
                 const uint32_t after = s.rate(1000);
                 const bool well = s.panelContent() && trained && after >= 880 && after <= 920;
@@ -332,6 +352,9 @@ void body(void *, wait_result_t)
             if (wanted == 90) {
                 if (reach(Screen::Trained, "part 1, the link trained anew")) s.part("part 1", 7000);
                 if (reach(Screen::Varying, "part 2, and the timing may vary")) s.part("part 2", 7000);
+                s.home(gFound);
+            } else if (wanted == 93) {
+                if (reach(Screen::Slept, "the panel put to sleep first")) s.part("after a sleep", 7000);
                 s.home(gFound);
             } else if (reach(wanted == 92 ? Screen::Varying : Screen::Trained, "to 90 Hz")) {
                 gNow = 90;
@@ -352,10 +375,10 @@ void body(void *, wait_result_t)
 }
 }  // namespace
 
-// 60, 90 (20 seconds), 91 or 92 (stay). 0 done or on its way, 1 not one of these, 2 the one before is still under way.
+// 60, 90 (20 seconds), 91 or 92 (stay), 93 (8 seconds). 0 done or on its way, 1 not one of these, 2 the one before is still under way.
 extern "C" int surface_hz_set(int wanted)
 {
-    if (wanted != 60 && (wanted < 90 || wanted > 92)) return 1;
+    if (wanted != 60 && (wanted < 90 || wanted > 93)) return 1;
     int idle = 0;
     if (!__atomic_compare_exchange_n(&gBusy, &idle, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 2;
     gWanted = wanted;
@@ -374,7 +397,7 @@ extern "C" int surface_hz_now(void) { return gNow; }
 // it, all through every sleep. The first half of the way to 90 Hz and back stops both (put() above; boot 50 ran it four times on the
 // machine): the link sends its idle pattern, the timing interface ends at a frame's end, and without it nothing is fetched. The link keeps
 // its training, so coming back is the second half: send video, start the interface. Clocks, the panel's own power and the link's
-// lanes stay on: those need the link trained anew, which this port cannot do yet.
+// lanes stay on: those need the link trained anew (train() above, which has not run on the machine yet).
 // Called on the last core with interrupts masked, so nothing here sleeps, maps or logs. 0 done; -1 not made ready, -2 90 Hz is being tried,
 // -3 the picture does not run (or one of its clocks), -4 it would not stop and was started again, -5 it did not come back.
 namespace {
@@ -461,4 +484,4 @@ extern "C" void surface_screen_rest_report(void)
 }
 // How often macOS is to be told of a refresh, when that is not the usual 60: only while 90 Hz stays (91), not during the measuring run,
 // whose counts of missing pixels would otherwise be taken under half as much work again. For scripts/build-yoga-display.py.
-extern "C" unsigned surface_hz_tick(void) { return gNow == 90 && gWanted > 90 ? 90u : 0u; }
+extern "C" unsigned surface_hz_tick(void) { return gNow == 90 ? 90u : 0u; }

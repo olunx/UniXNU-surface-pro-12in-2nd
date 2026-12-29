@@ -7,7 +7,8 @@
 //     above, status 1 at rest). None of the 96 lines on the first bus moved when the owner held it down (build bbe8316, boot 46). Of the 88
 //     on the other two buses (build 8d4626a, three boots) two only are inputs that are switched on and rest high: this one, and chip 3
 //     line 12, which goes low by itself many times a minute with nobody near the tablet. That build looked for a line pressed twice
-//     and took the second for the button, so the volume fell by itself. The search is gone; not yet pressed under a build that reads this line.
+//     and took the second for the button, so the volume fell by itself. The search is gone. Not yet pressed under a build that reads this line,
+//     so it is read where the switch says vol:2 (the start under test) and not where it says vol (every day's, volume up alone).
 // Until bbe8316 this file had it otherwise: line 6 as the button further away, and chip 0, block 0x48, status bit 6 as the one next to
 // the power key. That came from two presses the owner remembered and a pulse that happened to fall there. Boot 46 settled it: every
 // press of the button next to the power key moved line 6, and block 0x48 is no button at all: it goes up for a tenth of a second

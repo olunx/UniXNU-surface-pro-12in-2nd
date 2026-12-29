@@ -401,7 +401,8 @@ bool findKey()
     // The third look: room for every channel of the table (not in the kernel's own data: its room is small).
     const bool wide = surface_switch_get("keys", 0u) != 0u && count && count <= 0x2000;
     if (wide && !gBlocks) gBlocks = static_cast<Block *>(IOMallocData(sizeof(Block) * count));
-    gButtonsOn = surface_switch_get("vol", 0u) != 0u;
+    const uint32_t volume = surface_switch_get("vol", 0u);  // 1 volume up alone, as it ran; 2 volume down as well, where it is under test
+    gButtonsOn = volume != 0u;
     for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
         const uint32_t entry = map.read(4 * n);
         if (gButtonsOn && entry) {                           // the block of the volume button; a block named twice: this side's channel
@@ -432,7 +433,7 @@ bool findKey()
     }
     // The arbiter's other buses: their channels follow the first one's in the same table (spmi-pmic-arb.c, version 8), counted at 8, 0xc and 0x10.
     gFarChannel = 0;
-    for (uint32_t bus = 1, first = count; gButtonsOn && version >> 28 == 8 && bus <= surfaceButtons::kFarBus; ++bus) {
+    for (uint32_t bus = 1, first = count; volume >= 2u && version >> 28 == 8 && bus <= surfaceButtons::kFarBus; ++bus) {
         const uint32_t more = core.read(4 + 4 * bus) & 0x1fff;
         for (uint32_t n = first; bus == surfaceButtons::kFarBus && n < first + more && n < 0x2000; ++n) {
             const uint32_t entry = map.read(4 * n);

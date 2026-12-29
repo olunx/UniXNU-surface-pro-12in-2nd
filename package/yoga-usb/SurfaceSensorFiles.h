@@ -430,7 +430,12 @@ private:
             ++calls;
             replyBytes = 0;
             reply = call(now, handle, scalars, length);
-            if (calls <= 80) say("call", callName(handle, scalars), reply, (scalars >> 24 & 0x1f) == 31 ? get32(const_cast<uint8_t *>(arena) + kIn + 8) : replyBytes);
+            if (calls <= 80) {                              // the call, what it names if it names something, its result, and how much goes back (the answer itself of "exists", the number of a later call)
+                const uint32_t method = scalars >> 24 & 0x1f, at = handle != kStd ? (handle ? kArguments : 1u) : method == 19 || method == 25 ? 3u : kNamed >> method & 1u ? 1u : kArguments;
+                char about[kName] = "";
+                for (uint32_t i = 0; text(at) && i + 1 < kName && string(at)[i]; ++i) { about[i] = string(at)[i]; about[i + 1] = 0; }
+                say(callName(handle, scalars), about, reply, handle != kStd ? replyBytes : method == 31 ? get32(const_cast<uint8_t *>(arena) + kIn + 8) : method == 22 && !reply && out ? wanted[0].at[0] : replyBytes);
+            }
             if (reply) replyBytes = 0;                      // an error has no answer beside its number
             return; }
         case Release:
@@ -486,6 +491,8 @@ private:
         return strange(handle, scalars);
     }
     // The call's name for the log, by its number; the first eighty are told (on 2026-12-29 nine calls and three lines left open where it stopped).
+    // kNamed: the calls whose second buffer is a name: open, getenv, exists, remove, opendir, mkdir, rmdir, and the later ones.
+    static constexpr uint32_t kNamed = 1u << 0 | 1u << 16 | 1u << 22 | 1u << 24 | 1u << 26 | 1u << 29 | 1u << 30 | 1u << 31;
     static const char *callName(uint32_t handle, uint32_t scalars)
     {
         static const char *const names[] = {"open", "open_fd", "flush", "close", "read", "write", "getpos", "setpos", "tell", "seek", "length", "rewind", "eof", "error", "clearerr", "print",
