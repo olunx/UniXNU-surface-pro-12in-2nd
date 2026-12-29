@@ -18,7 +18,7 @@ Read these three parts first; the rest is reference:
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
 | Last build run on the machine | `8d4626a` (2026-12-29). The changes marked 🧪 below were written after it and have not been built or run |
-| Branches | `main` and `dev` were merged on 2026-12-29 and are the same |
+| Branches | `main` is at `7da774c` (merged 2026-12-29); `dev` has one thing more, the reads of the system disk |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -70,6 +70,7 @@ Read these three parts first; the rest is reference:
 | Item | | In one line |
 | --- | :-: | --- |
 | Start-up time | ✅ | About 55 seconds to the desktop (86 before) |
+| System disk reads | 🧪 | The data of a read goes into ordinary memory and a command reads up to 128 KiB; about twice as fast is expected |
 | GPU frequency | 🟡 | Follows the load between 410 and 760 MHz |
 | The chip's system cache for the GPU | ✅ | In use |
 | Processor at rest | ✅ | Idle cores go to a retention state: about 1 W less with the screen on and nothing to do |
@@ -101,7 +102,7 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2026-12-29, with all of `dev`; what is not confirmed yet is in the start without a key only |
+| `main` | The main line: what is done is merged here. Last merged on 2026-12-29 (`7da774c`); what is not confirmed yet is in the start without a key only |
 | `native-metal`, `macos-27.3.1`, `sleep-power` | Merged into `dev`, no longer updated on their own |
 
 **Get the code and build.** The repository has no prebuilt output; the build takes the system from Apple's restore image on your Mac.

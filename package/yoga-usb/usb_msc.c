@@ -59,7 +59,10 @@ static int command(struct yoga_usb_msc *m, const uint8_t *cdb, uint8_t length, u
     const uint64_t start = xhci_now_us();
     if (bulk(m, m->out_endpoint, m->command, 31) != 31) return -1;
     const uint64_t sent = xhci_now_us();
-    int payload = bytes ? bulk(m, input ? m->in_endpoint : m->out_endpoint, m->buffer, bytes) : 0;
+    /* A read's data goes where the caller wants it (in); everything else, a write's data too, is in the buffer of the arena. */
+    uint8_t *data = cdb[0] == 0x28 ? m->in : m->buffer;
+    int payload = bytes ? bulk(m, input ? m->in_endpoint : m->out_endpoint, data, bytes) : 0;
+    if (bytes && data != m->buffer && m->arrived) m->arrived(data, bytes);
     const uint64_t moved = xhci_now_us();
     if (payload < 0 || bulk(m, m->in_endpoint, m->status, 13) != 13 ||
         le32(m->status) != 0x53425355u || le32(m->status + 4) != m->tag) return -1;
@@ -132,6 +135,8 @@ int yoga_usb_msc_start(struct yoga_usb_msc *m, uintptr_t mmio, uint8_t *dma,
     m->status = xhci_alloc(&m->controller, 64, 64);
     m->buffer = xhci_alloc(&m->controller, YOGA_USB_READ_BYTES, YOGA_USB_READ_BYTES);
     if (!m->command || !m->status || !m->buffer || configure(m, m->buffer)) goto fail;
+    m->in = m->buffer;
+    m->in_bytes = YOGA_USB_READ_BYTES;
 
     m->step = 4;
     const uint8_t ready[6] = {0};
@@ -156,7 +161,7 @@ fail:
 
 static int transfer(struct yoga_usb_msc *m, uint32_t lba, uint32_t sectors, int input)
 {
-    if (!sectors || sectors > YOGA_USB_READ_BYTES / YOGA_USB_SECTOR_BYTES ||
+    if (!sectors || sectors > (input ? m->in_bytes : YOGA_USB_READ_BYTES) / YOGA_USB_SECTOR_BYTES ||
         lba >= m->sectors || sectors > m->sectors - lba) return -1;
     const uint8_t cdb[10] = {(uint8_t)(input ? 0x28 : 0x2a), 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16),
                               (uint8_t)(lba >> 8), (uint8_t)lba, 0,

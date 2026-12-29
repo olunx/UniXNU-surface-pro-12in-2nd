@@ -13,7 +13,10 @@
 #include <unistd.h>
 #include "DirectDisk.h"
 #define YOGA_USB_READ_BYTES 65536u
-struct SystemDisk { uint32_t sectors; uint8_t buffer[YOGA_USB_READ_BYTES]; int read(uint32_t lba, uint32_t n); int write(uint32_t lba, uint32_t n); int sync(); void clear(); } disk;
+// A read's data is in a place of its own (in) and may be 32 blocks long (most); what a write sends is in buffer, 16 blocks at most. A read
+// scribbles over buffer, so that anything still looking there for what was read is found out.
+struct SystemDisk { uint32_t sectors; uint8_t buffer[YOGA_USB_READ_BYTES]; uint8_t far[2 * YOGA_USB_READ_BYTES]; const uint8_t *in = far; uint32_t most = 32;
+                    int read(uint32_t lba, uint32_t n); int write(uint32_t lba, uint32_t n); int sync(); void clear(); } disk;
 bool surfaceInnerData(uint64_t *, uint64_t *) { return false; }           // a start from the USB disk
 constexpr uint32_t kSectorsPerBlock = 8;
 int file, fail; unsigned cleared;
@@ -25,6 +28,7 @@ using IOLock = int; IOLock lockStorage, *ioLock = &lockStorage;
 void IOLockLock(IOLock *l) { assert(!*l); *l = 1; }
 void IOLockUnlock(IOLock *l) { assert(*l); *l = 0; }
 bool held;
+unsigned longReads;
 bool claimNormalBus() { assert(!held); return held = true; }
 void releaseBus() { assert(held); held = false; }
 void *IOMallocZero(size_t n) { return calloc(1, n); }
@@ -33,13 +37,15 @@ uint64_t xhci_now_us() { static uint64_t t; return ++t; }
 bool PE_parse_boot_argn(const char *, void *v, unsigned) { if (off) *static_cast<unsigned *>(v) = 1; return off; }
 bool PE_parse_boot_arg_str(const char *, char *v, unsigned n) { if (!argument) return false; snprintf(v, n, "%s", argument); return true; }
 int SystemDisk::read(uint32_t lba, uint32_t n) {
-    assert(held && n && n * 512 <= YOGA_USB_READ_BYTES && lba < sectors && n <= sectors - lba && !(lba % 8) && !(n % 8));
+    assert(held && n && n <= most * 8 && lba < sectors && n <= sectors - lba && !(lba % 8) && !(n % 8));
     if (fail > 0 && !--fail) return -1;
     for (uint32_t i = 0; i < n; i += 8) {
         auto it = cache.find(lba + i);
-        if (it != cache.end()) memcpy(buffer + i * 512, it->second.data(), 4096);
-        else assert(pread(file, buffer + i * 512, 4096, off_t(lba + i) * 512) == 4096);
+        if (it != cache.end()) memcpy(far + i * 512, it->second.data(), 4096);
+        else assert(pread(file, far + i * 512, 4096, off_t(lba + i) * 512) == 4096);
     }
+    memset(buffer, 0xa5, sizeof buffer);
+    if (n > 128) ++longReads;
     return 0;
 }
 int SystemDisk::write(uint32_t lba, uint32_t n) {
@@ -140,5 +146,15 @@ int main(int argc, char **argv) {
     }
     assert(cleared && dataRetries == cleared && !dataErrors);
     for (uint8_t *p : page) free(p);
+    // A read of the store may be longer than a write: 40 blocks are written in commands of 16 and come back in one of 32 and one of 8,
+    // the same as 40 reads of one block give.
+    {
+        std::vector<uint8_t> a(40 * 4096), b(40 * 4096), c(40 * 4096);
+        for (size_t k = 0; k < a.size(); ++k) a[k] = uint8_t(k * 131 + (k >> 12) * 7);
+        const unsigned before = longReads;
+        assert(yogaUsbDataIO(true, 64, a.data(), 40) && yogaUsbDataIO(false, 64, b.data(), 40) && longReads == before + 1);
+        for (unsigned i = 0; i < 40; ++i) assert(yogaUsbDataIO(false, 64 + i, c.data() + i * 4096, 1));
+        assert(a == b && a == c && longReads == before + 1);
+    }
     printf("PASS: %llu pages kept over 11 power losses, %u refused commands repeated\n", (unsigned long long)latest.size(), cleared);
 }

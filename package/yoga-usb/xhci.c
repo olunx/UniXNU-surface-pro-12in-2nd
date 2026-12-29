@@ -79,7 +79,9 @@ static void write_trb(uint8_t *slot, uint64_t parameter, uint32_t status, uint32
 
 static uint64_t dma_address(const struct xhci *x, const void *pointer)
 {
-    return x->dma_bus_base + ((const uint8_t *)pointer - x->dma);
+    const uint8_t *p = (const uint8_t *)pointer;
+    if (x->far && p >= x->far && (uint64_t)(p - x->far) < x->far_size) return x->far_bus + (uint64_t)(p - x->far);
+    return x->dma_bus_base + (uint64_t)(p - x->dma);
 }
 
 uint8_t *xhci_alloc(struct xhci *x, uint64_t size, uint64_t alignment)
@@ -640,6 +642,7 @@ int xhci_configure_endpoints(struct xhci *x, struct xhci_device *d, const uint32
         if (!ring) return -2;
         ring_init(x, &d->ep[dci[n]], ring, XHCI_EP_TRBS);
         d->pending[dci[n]] = 0;
+        d->packet[dci[n]] = packet[n];
 
         volatile uint32_t *endpoint = (volatile uint32_t *)input_slot(x, d, dci[n]);
         endpoint[0] = (d->interval[dci[n]] & 0xffu) << 16;
@@ -716,14 +719,70 @@ int xhci_control(struct xhci *x, struct xhci_device *d, uint32_t request_type,
     return (int)(length - (event.status & 0xffffff));
 }
 
+/* How much of a transfer that begins at bus address `at` one TRB may carry. */
+static uint32_t piece_of(uint64_t at, uint32_t left)
+{
+    const uint32_t room = 0x10000u - (uint32_t)(at & 0xffffu);
+    return left < room ? left : room;
+}
+
+/* The ring slot `step` TRBs after `first`; the Link TRB in the last slot is not one of them. */
+static uint8_t *ring_slot(const struct xhci_ring *ring, uint32_t first, uint32_t step)
+{
+    return ring->base + (first + step) % (ring->count - 1) * XHCI_TRB_SIZE;
+}
+
 int xhci_post(struct xhci *x, struct xhci_device *d, uint32_t dci,
               uint8_t *buffer, uint32_t length)
 {
     if (dci >= XHCI_MAX_DCI || !d->ep[dci].base) return -1;
-    if (d->pending[dci]) return 0;      /* one outstanding TRB per endpoint */
-    uint8_t *slot = ring_push(x, &d->ep[dci], dma_address(x, buffer), length,
-                              (TRB_NORMAL << 10) | (1u << 5) | (1u << 2));  /* IOC, ISP */
-    forget(x, slot);
+    if (d->pending[dci]) return 0;      /* one outstanding transfer per endpoint */
+    struct xhci_ring *ring = &d->ep[dci];
+    const uint64_t data = dma_address(x, buffer);
+    uint32_t pieces = 1;
+    for (uint32_t done = piece_of(data, length); done < length; done += piece_of(data + done, length - done)) ++pieces;
+    d->pieces[dci] = pieces;
+    if (pieces == 1) {
+        uint8_t *slot = ring_push(x, ring, data, length,
+                                  (TRB_NORMAL << 10) | (1u << 5) | (1u << 2));  /* IOC, ISP */
+        forget(x, slot);
+        barrier();
+        xhci_wr32(x->db + 4 * d->slot, dci);
+        d->pending[dci] = dma_address(x, slot);
+        x->stats.transfers++;
+        return 1;
+    }
+    /* One transfer descriptor of chained TRBs. Every TRB but the last has the chain bit, and so has the Link TRB when the chain runs
+     * across it; only the last asks for an event when all went well, every one for an event if the device sent less. The first TRB
+     * is given to the controller last: until then its cycle bit says it is not there, so no part of the chain can be taken alone. */
+    if (pieces >= ring->count - 1) return -1;
+    const uint32_t first = ring->index, cycle = ring->cycle;
+    const uint32_t packet = d->packet[dci] ? d->packet[dci] : 512u;
+    d->first[dci] = first;
+    d->data[dci] = data;
+    uint8_t *slot = ring->base;
+    for (uint32_t n = 0, done = 0; n < pieces; ++n) {
+        const uint32_t part = piece_of(data + done, length - done);
+        const uint32_t more = n + 1 < pieces;
+        slot = ring->base + ring->index * XHCI_TRB_SIZE;
+        const uint32_t control = (TRB_NORMAL << 10) | (1u << 2) | (more ? 1u << 4 : 1u << 5);
+        /* The packets of the transfer still to come after this TRB (the specification's TD Size, 4.11.2.4; 31 stands for more). */
+        uint32_t after = more ? (length + packet - 1) / packet - (done + part) / packet : 0;
+        if (after > 31) after = 31;
+        write_trb(slot, data + done, part | after << 17, control | (n ? ring->cycle : cycle ^ 1u));
+        forget(x, slot);
+        ring->index++;
+        if (ring->index == ring->count - 1) {
+            write_trb(ring->base + (ring->count - 1) * XHCI_TRB_SIZE, dma_address(x, ring->base), 0,
+                      (TRB_LINK << 10) | (1u << 1) | (more ? 1u << 4 : 0u) | ring->cycle);
+            ring->index = 0;
+            ring->cycle ^= 1;
+        }
+        done += part;
+    }
+    volatile uint32_t *word = (volatile uint32_t *)(ring->base + first * XHCI_TRB_SIZE);
+    barrier();
+    word[3] = (word[3] & ~1u) | cycle;
     barrier();
     xhci_wr32(x->db + 4 * d->slot, dci);
     d->pending[dci] = dma_address(x, slot);
@@ -731,11 +790,44 @@ int xhci_post(struct xhci *x, struct xhci_device *d, uint32_t dci,
     return 1;
 }
 
+/* A chained transfer whose last TRB has not reported: did an earlier one? The controller reports there when the device sent less than
+ * that TRB holds, or failed; it is then done with the whole transfer. 0: no. Else *moved is the bytes that came, or -1. */
+static int reap_early(struct xhci *x, struct xhci_device *d, uint32_t dci, uint32_t length, int *moved)
+{
+    const struct xhci_ring *ring = &d->ep[dci];
+    for (uint32_t n = 0, done = 0; n + 1 < d->pieces[dci]; ++n) {
+        const uint32_t part = piece_of(d->data[dci] + done, length - done);
+        struct xhci_event event;
+        if (take_deferred(x, TRB_TRANSFER_EVENT, dma_address(x, ring_slot(ring, d->first[dci], n)), &event)) {
+            x->stats.last_reaped = event.code;
+            const uint32_t left = event.status & 0xffffff;
+            if (event.code != XHCI_SHORT_PACKET || left > part) {
+                x->stats.transfer_failures++;
+                if (event.code == 6) x->stats.stalls++;
+                *moved = -1;
+            } else {
+                *moved = (int)(done + part - left);
+                x->stats.rx_bytes += (uint32_t)*moved;
+            }
+            return 1;
+        }
+        done += part;
+    }
+    return 0;
+}
+
 int xhci_reap(struct xhci *x, struct xhci_device *d, uint32_t dci, uint32_t length)
 {
     if (dci >= XHCI_MAX_DCI || !d->pending[dci]) return 0;
     struct xhci_event event;
-    if (!await_event(x, TRB_TRANSFER_EVENT, d->pending[dci], &event, 0)) return 0;
+    if (!await_event(x, TRB_TRANSFER_EVENT, d->pending[dci], &event, 0)) {
+        int moved = 0;
+        if (d->pieces[dci] < 2 || !reap_early(x, d, dci, length, &moved)) return 0;
+        /* A controller of version 1.0 or later reports at the last TRB as well; that event waits in the cache until its slot is
+         * written again (forget). */
+        d->pending[dci] = 0;
+        return moved;
+    }
     d->pending[dci] = 0;
     x->stats.last_reaped = event.code;
     if (event.code != XHCI_SUCCESS && event.code != XHCI_SHORT_PACKET) {
@@ -743,7 +835,15 @@ int xhci_reap(struct xhci *x, struct xhci_device *d, uint32_t dci, uint32_t leng
         if (event.code == 6) x->stats.stalls++;
         return -1;
     }
-    uint32_t moved = length - (event.status & 0xffffff);
+    uint32_t left = event.status & 0xffffff;
+    if (d->pieces[dci] > 1) {
+        /* The event of the last TRB counts what was left of that TRB alone. If an earlier one came short, its own event says how
+         * much arrived; it lies in the cache, since the controller wrote it first. */
+        int moved = 0;
+        if (reap_early(x, d, dci, length, &moved)) return moved;
+    }
+    if (left > length) return -1;
+    uint32_t moved = length - left;
     x->stats.rx_bytes += moved;
     return (int)moved;
 }

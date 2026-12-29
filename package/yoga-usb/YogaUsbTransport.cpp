@@ -2,6 +2,8 @@
 #include "YogaUsbTransport.h"
 #include "usb_msc.h"
 #include "YogaReadCache.h"
+#include "SurfaceReadProof.h"
+#include "SurfaceSwitch.h"
 #include "SurfaceInner.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -71,7 +73,9 @@ yoga_usb_msc storage;
 struct SystemDisk {
     ufs *inner;
     uint32_t sectors;
-    uint8_t *buffer;                                        // YOGA_USB_READ_BYTES
+    uint8_t *buffer;                                        // YOGA_USB_READ_BYTES: what a write sends
+    const uint8_t *in;                                      // where a read's data is afterwards: the same, or readAt (readsSet)
+    uint32_t most;                                          // the 4 KiB blocks one read command may ask for: 16, or 32
     static constexpr uint32_t k = 4096 / YOGA_USB_SECTOR_BYTES;
     int read(uint32_t lba, uint32_t n) { return inner ? (lba % k || n % k ? -1 : ufs_read(inner, 0, lba / k, static_cast<uint16_t>(n / k), 4096)) : yoga_usb_msc_read(&storage, lba, n); }
     int write(uint32_t lba, uint32_t n) { return inner ? (lba % k || n % k ? -1 : ufs_write(inner, 0, lba / k, static_cast<uint16_t>(n / k), 4096)) : yoga_usb_msc_write(&storage, lba, n); }
@@ -204,6 +208,8 @@ static bool innerStart(const char **reason)
     if (!ioLock) { *reason = "Surface internal disk: no memory"; surface_ufs_close(u); return false; }
     disk.inner = u;
     disk.buffer = u->memory + UFS_DATA_AT;
+    disk.in = disk.buffer;
+    disk.most = YOGA_USB_READ_BYTES / 4096;
     disk.sectors = blocks > UINT32_MAX / kSectorsPerBlock ? UINT32_MAX / kSectorsPerBlock * kSectorsPerBlock : blocks * kSectorsPerBlock;
     firstSector = (innerPlace.store_first + part[INNER_SYSTEM].first) * kSectorsPerBlock;
     endSector = firstSector + part[INNER_SYSTEM].used * kSectorsPerBlock;
@@ -227,12 +233,145 @@ bool yogaUsbInnerLogs(uint64_t *first, unsigned *count, uint8_t identity[4])
     IOLockLock(ioLock);
     bool ok = claimNormalBus();
     if (ok) {
-        ok = !disk.read(static_cast<uint32_t>(*first), kSectorsPerBlock) && !memcmp(disk.buffer, "YOGALOG1", 8);
-        if (ok) memcpy(identity, disk.buffer + 8, 4);
+        ok = !disk.read(static_cast<uint32_t>(*first), kSectorsPerBlock) && !memcmp(disk.in, "YOGALOG1", 8);
+        if (ok) memcpy(identity, disk.in + 8, 4);
         releaseBus();
     }
     IOLockUnlock(ioLock);
     return ok;
+}
+
+
+// The system disk's reads in memory the processor caches (surface-read=0|1|2; SurfaceReadProof.h has the levels and the comparison).
+// Through build 7da774c the data of every read came into the controller's arena, which is mapped without the processor's cache, and was
+// copied out of there. The counters of 51 starts put that copy at about 42 us for 4 KiB whichever disk it was (a T7 on a 10 Gb/s link,
+// which itself moves 4 KiB in 4.5 us, and a stick on 5 Gb/s): half to three fifths of the time the disk's lock was held, and the reason
+// both disks gave the system 35 to 40 MB/s. Now a read's data comes into ordinary memory of its own. The controller writes there behind
+// the processor's cache, so after every read the lines of what came are dropped (readArrived) before anything looks at them. Nothing
+// writes that memory from the processor's side after it is handed over, so no line of it can be written back over what the controller
+// brought. Writes are as they were, through the arena: storing into it was never slow (400 MB/s and more on the T7).
+IOBufferMemoryDescriptor *readMemory;
+uint8_t *readAt;
+uint64_t readBus;
+unsigned readLevel;
+uint64_t readCopyOld, readCopyNew;                         // us for 64 KiB out of the arena and out of the new memory, measured once
+
+// The cache lines of a piece of memory, dropped (what the controller wrote there is what is read next) or, with `kept`, written to the
+// memory first. A host that only compiles this file (tests/yoga-worker.py) has no such instructions and never comes here.
+void readLines(const uint8_t *data, uint32_t bytes, bool kept)
+{
+#if defined(__arm64__) || defined(__aarch64__)
+    uint64_t type;
+    asm volatile("mrs %0, ctr_el0" : "=r"(type));
+    const uintptr_t line = uintptr_t(4) << ((type >> 16) & 15);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(data) + bytes;
+    for (uintptr_t at = reinterpret_cast<uintptr_t>(data) & ~(line - 1); at < end; at += line) {
+        if (kept) asm volatile("dc civac, %0" :: "r"(at) : "memory");
+        else asm volatile("dc ivac, %0" :: "r"(at) : "memory");
+    }
+    asm volatile("dsb sy" ::: "memory");
+#else
+    (void)data; (void)bytes; (void)kept;
+#endif
+}
+void readArrived(const uint8_t *data, uint32_t bytes) { readLines(data, bytes, false); }
+
+// Which way the reads go from now on. Also after every start of the disk, which forgets it (surface_disk_rest).
+void readsSet(unsigned level)
+{
+    readLevel = readAt ? level : 0;
+    storage.controller.far = readAt;
+    storage.controller.far_bus = readBus;
+    storage.controller.far_size = readAt ? YOGA_USB_LONG_BYTES : 0;
+    storage.in = readLevel ? readAt : storage.buffer;
+    storage.in_bytes = readLevel >= 2 ? YOGA_USB_LONG_BYTES : YOGA_USB_READ_BYTES;
+    storage.arrived = readLevel ? readArrived : nullptr;
+    disk.in = storage.in;
+    disk.most = storage.in_bytes / 4096;
+}
+
+// At the start, the disk answering and nothing of the system read yet. false: the disk is gone (it was started anew after a command of
+// the comparison failed, and did not come back).
+bool readsStart(uintptr_t registersAt, uint8_t *memory, uint64_t bus)
+{
+    char entry[16];
+    // The start under test has no entry name (tools/pack-stage1-esp.py names every other one): there it is on unless switched off,
+    // in the others off unless switched on. The boot arguments have no room for one more name in the list.
+    const bool underTest = !PE_parse_boot_arg_str("surface-entry", entry, sizeof(entry));
+    const unsigned asked = surfaceSwitch("read", underTest ? 2 : 0);
+    readsSet(0);
+    if (!asked) {
+        printf("Surface disk reads: as before, through the arena (asked 0)\n");
+        return true;
+    }
+    if (!readMemory) {
+        readMemory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+            static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMemoryMapperNone), YOGA_USB_LONG_BYTES, 65536);
+        IOByteCount contiguous = 0;
+        const uint64_t at = readMemory && readMemory->prepare() == kIOReturnSuccess ? readMemory->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone) : 0;
+        // One TRB may not cross a 64 KiB line of bus addresses, and a controller without 64-bit addresses reaches the low 4 GiB only.
+        if (at && !(at % 65536) && contiguous >= YOGA_USB_LONG_BYTES && (storage.controller.ac64 || at + YOGA_USB_LONG_BYTES <= (1ull << 32))) {
+            readAt = static_cast<uint8_t *>(readMemory->getBytesNoCopy());
+            readBus = at;
+            bzero(readAt, YOGA_USB_LONG_BYTES);
+            // The zeroes to the memory itself and out of the cache: from here on the processor only reads it.
+            readLines(readAt, YOGA_USB_LONG_BYTES, true);
+        } else {
+            printf("Surface disk reads: as before: no memory for it (at 0x%llx, %llu bytes in one piece)\n", (unsigned long long)at, (unsigned long long)contiguous);
+            return true;
+        }
+    }
+    const uint32_t bytes = kSurfaceProofBlocks * 4096;
+    uint8_t *old = static_cast<uint8_t *>(IOMalloc(bytes)), *got = static_cast<uint8_t *>(IOMalloc(bytes));
+    SurfaceReadProof proof = {};
+    uint64_t began = xhci_now_us();
+    if (old && got) {
+        bzero(got, bytes);
+        proof = surfaceReadProve(asked, firstSector / kSectorsPerBlock, endSector / kSectorsPerBlock, old, got, [](unsigned level, uint64_t block, uint8_t *out) {
+            readsSet(level);
+            if (level) {
+                // What the memory held before, into the cache: a line left standing after the read would be seen in place of the disk's.
+                volatile uint8_t sum = 0;
+                for (uint32_t i = 0; i < YOGA_USB_LONG_BYTES; i += 64) sum = static_cast<uint8_t>(sum + readAt[i]);
+            }
+            for (uint32_t done = 0; done < kSurfaceProofBlocks; done += disk.most) {
+                if (disk.read(static_cast<uint32_t>((block + done) * kSectorsPerBlock), disk.most * kSectorsPerBlock)) return false;
+                memcpy(out + done * 4096ull, disk.in, disk.most * 4096ull);
+            }
+            return true;
+        });
+    }
+    const uint64_t took = xhci_now_us() - began;
+    readsSet(0);
+    if (proof.failed) {
+        // A command did not go through. What state that leaves the disk in is not known, so it is started as at a wake that lost it.
+        int lost = -1;
+        for (unsigned again = 0; lost && again < 4; ++again) {
+            yoga_usb_msc_fast_ms = 0;
+            lost = yoga_usb_msc_start(&storage, registersAt, memory, bus, kArenaBytes);
+        }
+        disk.buffer = storage.buffer;
+        readsSet(0);
+        printf("Surface disk reads: as before: a command of the comparison FAILED (asked %u, %u places differed); the disk started anew: %d\n",
+               asked, proof.differed, lost);
+        if (lost) { if (old) IOFree(old, bytes); if (got) IOFree(got, bytes); return false; }
+    } else if (old && got && proof.level) {
+        began = xhci_now_us();
+        memcpy(old, storage.buffer, YOGA_USB_READ_BYTES);
+        const uint64_t middle = xhci_now_us();
+        memcpy(got, readAt, YOGA_USB_READ_BYTES);
+        readCopyOld = middle - began;
+        readCopyNew = xhci_now_us() - middle;
+        readsSet(proof.level);
+        printf("Surface disk reads: level %u of %u asked: %u places of 128 KiB read both ways and alike, %u of them telling, %u differed at a level above, %llu us; "
+               "64 KiB copied out of the arena in %llu us, out of the new memory in %llu us; a command reads up to %u KiB\n", proof.level, asked,
+               proof.places, proof.told, proof.differed, (unsigned long long)took, (unsigned long long)readCopyOld, (unsigned long long)readCopyNew, disk.most * 4);
+    } else {
+        printf("Surface disk reads: as before: asked %u, %u places DIFFERED, memory for the comparison %u\n", asked, proof.differed, old && got ? 1u : 0u);
+    }
+    if (old) IOFree(old, bytes);
+    if (got) IOFree(got, bytes);
+    return true;
 }
 
 bool yogaUsbStart(const char **reason)
@@ -426,6 +565,10 @@ bool yogaUsbStart(const char **reason)
     }
     disk.sectors = storage.sectors;
     disk.buffer = storage.buffer;
+    if (!readsStart(registers->getVirtualAddress(), memory, bus)) {
+        *reason = "Yoga USB: the disk did not come back after a failed read of the comparison";
+        return false;
+    }
     readCache.data = static_cast<uint8_t *>(IOMalloc(4096 * YogaReadCache::slots));
     printf("Yoga USB: port speed ID=%u cache KiB=%u burst_out=%u burst_in=%u\n", storage.device.speed,
            readCache.data ? 4u * YogaReadCache::slots : 0u, storage.burst[0], storage.burst[1]);
@@ -487,7 +630,7 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
                                  n * kSectorsPerBlock) == 0;
     };
     const uint32_t done = readCache.read(lba, blocks, endSector / kSectorsPerBlock,
-                                         static_cast<uint8_t *>(buffer), disk.buffer, fetch);
+                                         static_cast<uint8_t *>(buffer), disk.in, fetch, disk.most);
     const IOReturn result = done == blocks ? kIOReturnSuccess : kIOReturnIOError;
     __atomic_fetch_add(&readCount, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&readBytes, done * 4096ULL, __ATOMIC_RELAXED);
@@ -507,7 +650,7 @@ bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t *identity, unsi
     if (disk.read(static_cast<uint32_t>(lba), kSectorsPerBlock)) return false;
 
     uint8_t header[28];
-    const volatile uint8_t *dma = disk.buffer;
+    const volatile uint8_t *dma = disk.in;
     for (unsigned i = 0; i < sizeof(header); ++i) header[i] = dma[i];
     if (memcmp(header, "YOGALOG1", 8) || memcmp(header + 8, identity, known)) return false;
     uint32_t declaredBlocks;
@@ -550,7 +693,7 @@ bool yogaUsbLogRead(uint32_t block, uint8_t *bytes, uint32_t count)
     if (!count || block >= logBlocks || count > logBlocks - block || count > YOGA_USB_READ_BYTES / 4096 ||
         disk.read(static_cast<uint32_t>(logSector + block * kSectorsPerBlock),
                           count * kSectorsPerBlock)) return false;
-    memcpy(bytes, disk.buffer, count * 4096);
+    memcpy(bytes, disk.in, count * 4096);
     return true;
 }
 
@@ -604,7 +747,7 @@ bool yogaJournalOpen(bool &enabled)
         const auto at = static_cast<uint32_t>(lba + i * (sectors - kSectorsPerBlock));
         if (disk.read(at, kSectorsPerBlock)) { ok = false; break; }
         uint8_t header[28];
-        const volatile uint8_t *dma = disk.buffer;
+        const volatile uint8_t *dma = disk.in;
         for (unsigned j = 0; j < sizeof(header); ++j) header[j] = dma[j];
         uint32_t count;
         memcpy(&count, header + 24, sizeof(count));
@@ -640,7 +783,7 @@ bool yogaJournalIO(bool write, uint32_t block, uint8_t *data, uint32_t count)
                    block, count, rc, sync, (unsigned long long)elapsed);
     } else {
         ok = !disk.read(lba, count * kSectorsPerBlock);
-        if (ok) memcpy(data, disk.buffer, count * 4096);
+        if (ok) memcpy(data, disk.in, count * 4096);
     }
     releaseBus();
     IOLockUnlock(ioLock);
@@ -702,7 +845,7 @@ bool dataCommand(bool write, uint32_t lba, uint8_t *data, uint32_t blocks)
             memcpy(disk.buffer, data, blocks * 4096ULL);
             if (!disk.write(lba, blocks * kSectorsPerBlock)) return true;
         } else if (!disk.read(lba, blocks * kSectorsPerBlock)) {
-            memcpy(data, disk.buffer, blocks * 4096ULL);
+            memcpy(data, disk.in, blocks * 4096ULL);
             return true;
         }
     }
@@ -742,7 +885,9 @@ bool yogaUsbDataIO(bool write, uint64_t block, uint8_t *data, uint64_t count)
 {
     if (!dataWindow || !data || !count || block >= dataWindow || count > dataWindow - block) return false;
     while (count) {
-        const uint32_t n = count > YOGA_USB_READ_BYTES / 4096 ? YOGA_USB_READ_BYTES / 4096 : static_cast<uint32_t>(count);
+        // A read may be as long as the disk's reads are (readsSet); a write is 64 KiB at most, as ever.
+        const uint32_t most = write ? YOGA_USB_READ_BYTES / 4096 : disk.most;
+        const uint32_t n = count > most ? most : static_cast<uint32_t>(count);
         // The lock is given back between commands, so a long write does not hold up the system volumes.
         IOLockLock(ioLock);
         if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
@@ -990,7 +1135,7 @@ bool surfaceOnceWrite(const uint8_t *block)
     memcpy(disk.buffer, block, 4096);
     bool ok = !disk.write(static_cast<uint32_t>(lba), kSectorsPerBlock) && !disk.sync();
     bzero(disk.buffer, 4096);
-    ok = ok && !disk.read(static_cast<uint32_t>(lba), kSectorsPerBlock) && !memcmp(disk.buffer, block, 4096);
+    ok = ok && !disk.read(static_cast<uint32_t>(lba), kSectorsPerBlock) && !memcmp(disk.in, block, 4096);
     releaseBus();
     IOLockUnlock(ioLock);
     return ok;
@@ -1018,7 +1163,7 @@ extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *out
     if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
     const bool ok = (disk.read(static_cast<uint32_t>(lba), static_cast<uint16_t>(sectors)) == 0);
     if (ok) {
-        memcpy(buf, disk.buffer, bytes);
+        memcpy(buf, disk.in, bytes);
         if (outBytes) *outBytes = bytes;
     }
     releaseBus();
@@ -1041,7 +1186,7 @@ bool yogaUsbFirmwareRead(uint32_t block, uint8_t *bytes, uint32_t count)
     IOLockLock(ioLock);
     if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
     const bool ok = !disk.read(static_cast<uint32_t>(first), count * kSectorsPerBlock);
-    if (ok) memcpy(bytes, disk.buffer, count * 4096);
+    if (ok) memcpy(bytes, disk.in, count * 4096);
     releaseBus();
     IOLockUnlock(ioLock);
     return ok;
@@ -1064,7 +1209,7 @@ static bool sensorBlocks(bool write, uint32_t block, uint8_t *bytes, uint32_t co
     if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
     if (write) memcpy(disk.buffer, bytes, count * 4096);
     const bool ok = write ? !disk.write(static_cast<uint32_t>(first), count * kSectorsPerBlock) : !disk.read(static_cast<uint32_t>(first), count * kSectorsPerBlock);
-    if (ok && !write) memcpy(bytes, disk.buffer, count * 4096);
+    if (ok && !write) memcpy(bytes, disk.in, count * 4096);
     releaseBus();
     IOLockUnlock(ioLock);
     return ok;
@@ -1385,10 +1530,10 @@ void yogaSampleReport()
            YOGA_COUNT(native_data_persist_present) >> 8, YOGA_COUNT(dataWritten) >> 20, YOGA_COUNT(dataWriteUs),
            YOGA_COUNT(native_data_flushes), YOGA_COUNT(dataSyncs), YOGA_COUNT(dataSyncUs), YOGA_COUNT(dataLongestUs),
            YOGA_COUNT(dataRetries), YOGA_COUNT(dataErrors));
-    printf("Yoga BOT: reads=%llu blocks=%llu ahead=%llu hits=%llu single=%llu full=%llu\n",
+    printf("Yoga BOT: reads=%llu blocks=%llu ahead=%llu hits=%llu single=%llu full=%llu long=%llu level=%u\n",
            YOGA_COUNT(readCache.commands), YOGA_COUNT(readCache.fetched),
            YOGA_COUNT(readCache.speculative), YOGA_COUNT(readCache.hits),
-           YOGA_COUNT(readCache.singles), YOGA_COUNT(readCache.full));
+           YOGA_COUNT(readCache.singles), YOGA_COUNT(readCache.full), YOGA_COUNT(readCache.longs), readLevel);
     printf("Yoga READ10: cbw_us=%llu payload_us=%llu csw_us=%llu\n",
            YOGA_COUNT(storage.read_commands), YOGA_COUNT(storage.read_payload), YOGA_COUNT(storage.read_status));
 #undef YOGA_COUNT
@@ -1427,6 +1572,7 @@ extern "C" int surface_disk_rest(int rest)
         n.wake = yoga_usb_msc_start(&storage, registers->getVirtualAddress(), static_cast<uint8_t *>(arena->getBytesNoCopy()), arenaBus, kArenaBytes);
         if (!n.wake && storage.sectors != sectors) n.wake = -20;
         disk.buffer = storage.buffer;
+        readsSet(readLevel);
     }
     n.lost = n.wake != 0;
     n.down = false;

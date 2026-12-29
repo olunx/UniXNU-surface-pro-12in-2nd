@@ -10,7 +10,7 @@ Where every item stands, and its switch or command. The [README](../README.md) h
 | --- | --- |
 | System | macOS 27.3.1 (26C91) |
 | Last build run on the machine | `8d4626a` (2026-12-29, three starts) |
-| Branches | `main` and `dev` are the same since 2026-12-29. What came after `8d4626a` (the batch marked 🧪 below) has not been built or run |
+| Branches | `main` is at `7da774c` (merged 2026-12-29); `dev` has one thing more, the reads of the system disk. What came after `8d4626a` (the batch marked 🧪 below) has not been built or run |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written |
 
@@ -35,8 +35,8 @@ Switches are names in the boot arguments' list `surface-on=` (`surface-on=wifi:4
 | Upright by hand | ✅ | Display Size has one upright size more, 780×1170: every frame is turned by a quarter on its way to the panel, and touches with it. "Flip Upright Screen" in the menu bar tool says which long edge is up | `kern.surface_turn`; `surface-turn=0` leaves it out |
 | Brightness | ✅ | The backlight hangs on a PWM output of the power chip. The slider in Control Centre and the cover's brightness keys work, and the brightness stays when the display size changes | `kern.surface_brightness` |
 | GPU | ✅ | Adreno X2-45. The desktop has Metal acceleration: AdrenoMetal turns Metal into Vulkan for Mesa's Turnip. A hung GPU is restarted within 3 seconds and the desktop stays |  |
-| System disk | ✅ | An external USB disk with the system and the Data volume on it. With a cable that has the fast wires it runs at USB 3: a Samsung T7 at 10 Gb/s (about 100 MB/s), the D500 stick at 5 Gb/s (about 65 MB/s). A USB 2 cable gives about 18 MB/s and a very slow start |  |
-| Internal disk | 🟡 | 512 GB UFS. The read-only test passed: 511 GB recognised, four partitions read, about 1.77 GB/s, no write command sent. Not the system disk and never written; Windows stays as it is |  |
+| System disk | ✅ | An external USB disk with the system and the Data volume on it. With a cable that has the fast wires it runs at USB 3: a Samsung T7 at 10 Gb/s, the D500 stick at 5 Gb/s. What the system gets when it reads is the same from both, about 35 to 40 MB/s: the disk driver of this port is what is slow, not the disk or the cable (see "System disk reads" under Optimisation); writing to the T7 runs at about 400 MB/s. A USB 2 cable gives about 18 MB/s and a very slow start |  |
+| Internal disk | 🟡 | 512 GB UFS. The read-only test passed: 511 GB recognised, four partitions read, about 1.77 GB/s (the controller bringing the data into memory, without the copy the driver then makes), no write command sent. Not the system disk and never written; Windows stays as it is |  |
 | USB | 🟡 | USB 2 disks, mice and docks work. A stick plugged into the port without the system disk while running is recognised, read, written and ejected, at USB 2 speed only: that port's fast lanes were switched on for both ways round of the plug and the link still did not come up (to be fixed). Docks and hubs run at USB 2 | switch `ss` |
 | Keyboard cover, touchpad | ✅ | The Surface keyboard cover, through SAM. Typing, and the keys of the boot menu; the touchpad moves, taps, presses, drags and scrolls with two fingers, and System Settings has its Trackpad page |  |
 | Touch screen | ✅ | I2C-HID, up to 8 fingers, handed to macOS as a built-in touch screen: two fingers scroll and zoom, three switch desktops | `kern.surface_touch_fingers=0` is one pointer again |
@@ -71,6 +71,7 @@ Switches are names in the boot arguments' list `surface-on=` (`surface-on=wifi:4
 | Item | | Where it stands | Switches and commands |
 | --- | :-: | --- | --- |
 | Start-up time | ✅ | About 55 seconds to the desktop (86 before): the GPU runs from the start, and "WindowServer quit unexpectedly" is gone |  |
+| System disk reads | 🧪 | Through `7da774c` the data of a read came into the memory of the USB controller, which the processor does not cache, and was copied out of there; by the counters of 51 starts that copy took about 42 us for 4 KiB, half to three fifths of the time a read took, which is why the T7 and the D500 both gave 35 to 40 MB/s. 🧪 Now the data comes into ordinary memory whose cache lines are dropped after every command, and a read command is up to 128 KiB instead of 64. At the start eight places of the disk are read the old way and the new way; one byte of difference or one failed command and the old way stays. Writes are unchanged. Expected: about 70 MB/s from the D500, about 100 from the T7, and a shorter start; the line `Surface disk reads:` of the log has the comparison and the measured copy times | `surface-read=0` (the old way), `1` (the memory only), `2` (long commands too); 2 in the start without a key, 0 in the others |
 | GPU frequency | 🟡 | Follows the load between 410 and 760 MHz. 915 MHz has not been tried | `surface-gpu-opp=N` sets the ceiling |
 | The chip's system cache for the GPU | ✅ | The firmware gives the GPU's two caches no share. They are set up by Linux's table and switched on, every value read back after it is written. How much faster or cooler that is has not been measured | `surface-gc=0` is off |
 | Processor at rest | ✅ | Idle cores wait in the firmware's retention state (the first core too) and the Wi‑Fi thread rests longer. About 1 W less from the battery with the screen on and nothing to do. Powering cores down has not been tried | `surface-idle=0`, `surface-rest=0` are off |
@@ -87,7 +88,7 @@ Switches are names in the boot arguments' list `surface-on=` (`surface-on=wifi:4
 
 | Key | Entry | What is in it |
 | :-: | --- | --- |
-| none | Everything under test | All of the everyday entry, and what the machine has not confirmed yet: the cameras, volume down, the sensors, the on-screen keyboard, a USB 3 device plugged in while running, the record of a sleep |
+| none | Everything under test | All of the everyday entry, and what the machine has not confirmed yet: the cameras, volume down, the sensors, the on-screen keyboard, a USB 3 device plugged in while running, the record of a sleep, the new way of reading the system disk |
 | 2 | Everyday, and the way back | Everything that has run on the machine: display, input, Wi‑Fi, Bluetooth, 5G, sound, sleep, the Apple account, location, AirDrop, volume up, the processor's speed by the load |
 | 3 | Native Metal | The everyday entry with the NativeMetal plug-in, without AirDrop (the boot arguments have no room for it). It may not reach a desktop |
 | 4 | Windows | For this one start |
@@ -104,7 +105,7 @@ Switches are names in the boot arguments' list `surface-on=` (`surface-on=wifi:4
 
 ## What is next
 
-1. Build and run the batch marked 🧪: volume down, the sensors, the on-screen keyboard, the rear camera's direction, 90 Hz, native Metal, the four levels that switch more off in a sleep. What passes goes into the everyday entry.
+1. Build and run the batch marked 🧪: volume down, the sensors, the on-screen keyboard, the rear camera's direction, 90 Hz, native Metal, the four levels that switch more off in a sleep, the reads of the system disk. What passes goes into the everyday entry.
 2. The second half of hardware video decoding: H.264 of any size, H.265, VP9, AV1, and handing it to macOS's playback.
 3. The fast lanes for a USB 3 device plugged in while running.
 4. The red lock at the start; the system on the internal disk beside Windows (when the owner says so).

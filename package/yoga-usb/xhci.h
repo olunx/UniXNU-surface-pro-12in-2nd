@@ -41,6 +41,11 @@ struct xhci_device {
     uint8_t *device_context, *input_context;
     struct xhci_ring ep[XHCI_MAX_DCI];
     uint64_t pending[XHCI_MAX_DCI];   /* outstanding TRB address, 0 = idle */
+    /* A transfer of several TRBs (xhci_post, more than 64 KiB or across a 64 KiB line): the ring index of its first TRB, how many
+     * there are, and the bus address its data begins at. `pending` is then the last one's address. */
+    uint32_t pieces[XHCI_MAX_DCI], first[XHCI_MAX_DCI];
+    uint32_t packet[XHCI_MAX_DCI];    /* the endpoint's packet size, as xhci_configure_endpoints was given it */
+    uint64_t data[XHCI_MAX_DCI];
     /* Surface: hubs and interrupt endpoints. `interval` is the endpoint context's exponent (2^n * 125 us), set before
      * xhci_configure_endpoints. `hub_ports` nonzero makes the next configure command mark the slot as a hub, with the
      * transaction translator's think time (hub descriptor, 0..3); a multi-TT hub is used in its single-TT setting. */
@@ -67,6 +72,10 @@ struct xhci {
     uint32_t page_size, scratchpads, ac64;
     uint8_t *dma;
     uint64_t dma_bus_base, dma_size, dma_used;
+    /* A second piece of memory the controller may be given addresses in, for data only: the caller's own, set after xhci_init (which
+     * clears it). Nothing of the controller's own lies there, and xhci_alloc does not hand it out. */
+    uint8_t *far;
+    uint64_t far_bus, far_size;
     uint64_t *dcbaa;
     uint8_t *scratch_array;
     struct xhci_ring cmd;
@@ -131,9 +140,11 @@ int xhci_control(struct xhci *x, struct xhci_device *d, uint32_t request_type,
                  uint32_t request, uint32_t value, uint32_t index,
                  uint8_t *buffer, uint32_t length, uint32_t timeout_ms);
 
-/* Bulk endpoints. `xhci_post` queues one TRB; `xhci_reap` returns the byte
+/* Bulk endpoints. `xhci_post` queues one transfer; `xhci_reap` returns the byte
  * count when it completes, 0 while it is still outstanding, negative on error.
- * Splitting them is what lets one bulk IN stay parked across poll cycles. */
+ * Splitting them is what lets one bulk IN stay parked across poll cycles.
+ * A TRB carries at most 64 KiB and may not cross a 64 KiB line of bus addresses, so a longer transfer is one
+ * transfer descriptor of chained TRBs; up to 64 KiB within one such line it is the one TRB it always was. */
 int xhci_post(struct xhci *x, struct xhci_device *d, uint32_t dci,
               uint8_t *buffer, uint32_t length);
 int xhci_reap(struct xhci *x, struct xhci_device *d, uint32_t dci, uint32_t length);

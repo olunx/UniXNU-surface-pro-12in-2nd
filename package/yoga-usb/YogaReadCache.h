@@ -10,7 +10,7 @@ struct YogaReadCache {
     uint8_t victim[sets];
     uint64_t next[streams];
     unsigned cursor;
-    uint64_t hits, fetched, commands, speculative, singles, full;
+    uint64_t hits, fetched, commands, speculative, singles, full, longs;
 
     unsigned find(uint64_t block) const {
         const unsigned first = (block % sets) * ways;
@@ -24,9 +24,11 @@ struct YogaReadCache {
         return set * ways + (victim[set]++ % ways);
     }
 
+    // `most`: the blocks one command may fetch, 16 unless the transport reads longer ones (32). Reading ahead of a small demand still
+    // stops at 16: a longer command is for a caller that asked for that much.
     template<class Fetch>
     uint32_t read(uint64_t block, uint32_t count, uint64_t limit, uint8_t *out,
-                  const uint8_t *dma, Fetch fetch) {
+                  const uint8_t *dma, Fetch fetch, uint32_t most = 16) {
         if (!count || block >= limit || count > limit - block) return 0;
         unsigned lane = 0;
         while (lane < streams && next[lane] != block) ++lane;
@@ -42,7 +44,7 @@ struct YogaReadCache {
                 __atomic_fetch_add(&hits, 1, __ATOMIC_RELAXED);
                 continue;
             }
-            uint32_t need = count - done < 16 ? count - done : 16;
+            uint32_t need = count - done < most ? count - done : most;
             // A mixed demand must not pull the cached tail over BOT again.
             if (data) {
                 for (uint32_t k = 1; k < need; ++k) {
@@ -56,6 +58,7 @@ struct YogaReadCache {
             __atomic_fetch_add(&commands, 1, __ATOMIC_RELAXED);
             if (n == 1) __atomic_fetch_add(&singles, 1, __ATOMIC_RELAXED);
             if (n == 16) __atomic_fetch_add(&full, 1, __ATOMIC_RELAXED);
+            if (n > 16) __atomic_fetch_add(&longs, 1, __ATOMIC_RELAXED);
             if (!fetch(at, n)) return done;
             __atomic_fetch_add(&fetched, n, __ATOMIC_RELAXED);
             __atomic_fetch_add(&speculative, n - need, __ATOMIC_RELAXED);
