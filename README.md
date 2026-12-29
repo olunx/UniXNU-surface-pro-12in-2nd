@@ -44,13 +44,13 @@ Read these three parts first; the rest is reference:
 | Bluetooth | 🟡 | A Bluetooth mouse works; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
-| Cameras | 🟡 | QuickTime shows, records and plays with the right colours; Photo Booth shows the rear camera live and of the front one the first picture only (changed, to be run) |
-| Volume buttons | 🟡 | Volume up works; volume down is looked for in the next build, on the power chips not looked at before |
+| Cameras | 🟡 | Preview and recording work in QuickTime and Photo Booth; the rear picture is upside down (corrected, not run) and Photo Booth has a white strip at the bottom |
+| Volume buttons | 🟡 | Volume up works; volume down took the wrong line and turned the volume down by itself (now one fixed line, not run) |
 | Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
-| Auto brightness, auto rotation | 🧪 | Written, not run yet: the audio processor is served the sensors' settings, macOS gets the light for its own automatic brightness, and the picture turns with the tablet, by the motion sensor alone (the menu bar app has "Lock Rotation"). The first start may only bring the sensors' register, the second the sensors |
-| Hardware video decoding | 🧪 | The processor still decodes. Written, not run yet: the video unit switched on by hand, its firmware started and one built-in picture decoded (`sudo sysctl kern.surface_video=1` to `4`). Joining it to macOS's playback comes after that |
-| 90 Hz | 🟡 | The panel runs at 90 Hz (counted, link good) and the picture flickers all the while. The next 20-second try (`sudo sysctl kern.surface_hz=90`) has three parts that say what it lacks; it goes back to 60 Hz by itself |
+| Auto brightness, auto rotation | 🟡 | Run once, no values yet: the audio processor read the first settings file and stopped, because its lines end the Windows way. Corrected, not run |
+| Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right (`sudo sysctl kern.surface_video=4`). Playback is still decoded by the processor; handing it to macOS is next |
+| 90 Hz | 🟡 | The panel can do it (Microsoft says up to 90 Hz) and the rate is reached, but the picture flickers. Most likely because the link to the panel was not trained anew for the new rate; now done as Linux does it, not run |
 
 ### System features
 
@@ -59,7 +59,7 @@ Read these three parts first; the rest is reference:
 | Login, Safari, clock | ✅ | Logs in by itself; web pages work |
 | Apple account | ✅ | Signing in works (iCloud and so on) |
 | Location | ✅ | Apple Maps finds the machine |
-| AirDrop | 🟡 | With Wi‑Fi off the network or on channel 149, an iPhone sees this machine and the transfer starts; no file has arrived yet (the six-figure codes are switched off for the next run). On other channels it is not seen: put the router's 5 GHz on 149 |
+| AirDrop | 🟡 | Sending and receiving with an iPhone work with Wi‑Fi left (or a router on channel 149). On other channels it is not seen yet |
 | Restart to Windows | ✅ | Key 4 in the boot menu, or one command; for one start only |
 | Apple Music's own player | ❌ | Would need a forged Apple device attestation, which this project does not do; music.apple.com in a browser works |
 
@@ -74,8 +74,8 @@ Read these three parts first; the rest is reference:
 | Processor speed following the load | ✅ | Down to its lowest step at rest, up to the firmware's 3.9 GHz under load; smooth and not hot |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
-| Sleep power | 🟡 | About 4 W with the cover closed; deeper sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | 🟡 | On `dev`, an entry of its own (key 3): the desktop comes up garbled; the self-check found one kind of drawing that goes wrong now and then (reading the pixel underneath, as glass effects do); changed, to be run |
+| Sleep power | 🟡 | About 4 W with the cover closed. Four levels that switch more off for the sleep are written, not run; the chip's own deep sleep needs the system on the internal disk |
+| Native Metal (no Vulkan in between) | 🟡 | On `dev`, an entry of its own (key 3): the desktop comes up garbled. Cause found: a drawing begins before the shader's constants are in place (the Adreno 840 port, same generation, had the same); corrected, not run |
 | On the internal disk beside Windows | 🧪 | Written, with its write switch locked |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
@@ -144,7 +144,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Running it and getting logs.** Steps 3 to 6 of the next part. The log of every start stays on the disk (the last 64), and `--dump-log` exports them all.
 
-**What is next.** Native Metal, 90 Hz and hardware video decoding (the owner, 2026-12-28); the sensors (auto brightness and rotation) are written and wait for the machine; after those the fast lanes of USB 3, the red lock, and the internal disk. The order and where each stands: [detailed status](docs/status.md#what-is-next).
+**What is next.** Native Metal, 90 Hz and hardware video decoding (the owner, 2026-12-28); the sensors (auto brightness and rotation); after those the fast lanes of USB 3, the red lock, and the internal disk. The order and where each stands: [detailed status](docs/status.md#what-is-next).
 
 ## If you want to run it on your own machine
 
@@ -262,7 +262,7 @@ Every one is noted here, so that each can be taken out when there is a way witho
 | 12 | What macOS is told this machine is | No program changed. macOS here has no serial number, board number or network identifier. `tools/make-identity.py` makes three random, well-formed values once on the owner's computer (private file, in no repository or log; they belong to no real device and are registered nowhere); with the switch `id` (the start under test, and the everyday entry from the build after `aa133c7`) the kernel puts them where the system looks: the serial number, the board number and an NVRAM image holding MLB and ROM (`patches/xnu/surface-own-identity.patch`). The hardware UUID and the Wi‑Fi and Bluetooth addresses come from a fourth value, the chip number: every build had the same one, so every machine built from this repository shared them. An identity file made from now on has its own, with a ROM that is the Wi‑Fi address; an older file keeps the common number, and the UUID with it, until `make-identity.py --new-chip` is run (not yet on the device). On the device (build `9acee5b`) the start is as always and the serial number shows; signing in failed, and since then the account, FairPlay, push and messaging services are, in that entry, also not told of a virtual machine (the framework's `vmm-hide` list, filled in by this port's patch) | To sign in to an Apple account (asked for by the owner, who uses an account that does not matter for it) | Leave the switch out: the values are then in the bundle and used by nothing, except the chip number. For that one, put the file `identity.env.before-new-chip` back. Do not delete `private/identity.env`: the next build makes a new one, with another hardware UUID |
 | 13 | `wifip2pd` (the peer-to-peer service) ended once, so that it starts again | Unchanged. With `awdl=1` (the start under test only) the log job ends it by a signal 20 seconds after the AirDrop interface is there (`pkill`, `tools/build-wifi-log.py`), and launchd starts it again when a program asks for it | It tries to take the interface before the radio lets it answer, is refused and does not try again, so AirDrop finds nobody (measured, build `aa133c7`) | Not without `awdl=1`. Goes when the interface answers before the service starts |
 | 14 | AirDrop's six-figure codes (`com.apple.Sharing` `PINPairingAirDrop`) off | Unchanged; a setting of macOS's own. With `awdl=1` the log job writes it once, only if nobody has set it, and starts `sharingd` again | The codes lean on a registration with Apple that this machine cannot have; the OnePlus Pad 2 Pro port found that and sends and receives without them. Back: `sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true`, then restart |
-| 15 | The Accessibility Keyboard switched on and off; an input method of this port's | Unchanged. In the start under test, with no keyboard there, `surface-osk` switches macOS's own Accessibility Keyboard on at the login window and on the lock screen and off again (its signature carries the entitlement for that, private to Apple); on the desktop it starts `SurfaceTouchKeyboard.app` in `/Library/Input Methods`, the place macOS has for third parties, and selects it (`tools/build-touch-keyboard.py`) | There has to be a way to type without the cover | `SURFACE_OSK=0` at the build; at once: `sudo rm -r '/Library/Input Methods/SurfaceTouchKeyboard.app' /Library/LaunchAgents/org.surface.osk.plist` and a restart |
+| 15 | The Accessibility Keyboard switched on and off (the on-screen keyboard) | Unchanged. In the start under test, `surface-osk` opens and closes macOS's own Accessibility Keyboard: by itself at the login window and on the lock screen while no keyboard is there; on the desktop only while "On-Screen Keyboard" is on in the menu bar app (`kern.surface_osk`). Its signature carries the entitlement for that, private to Apple (`tools/build-touch-keyboard.py`) | There has to be a way to type without the cover | `SURFACE_OSK=0` at the build; at once: `sudo rm /Library/LaunchAgents/org.surface.osk.plist` and a restart |
 | 16 | The display size changed by this port's own tool when the tablet is turned | Unchanged; the same call System Settings makes, for the session only. In the start under test, `package/cell-menu/turn.swift` picks the upright size when the tablet stands on its side and puts back the size that was there before | macOS turns no built-in display by itself. Off: "Lock Rotation" in the menu bar app; it is kept for later starts |
 
 Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGENTS.md)). Every further change to an Apple program or service gets a row here.

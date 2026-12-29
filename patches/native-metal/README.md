@@ -10,7 +10,7 @@ patches here:
 | What | Where |
 | --- | --- |
 | Source | `olunx/NativeMetal`, branch `surface-x2-45` |
-| Revision | `1abad1a1b1e64de4b481ddbb92b6071e6244f7fd` |
+| Revision | `4f4084c44ef29cde3b008f335b94b6db9b09dca5` |
 | Base | `deanu/NativeMetal-A830` `9cf9cce` (the Gen8 work of `UniXNU/NativeMetal` pull request 97) |
 | Kernel side | the framework's `Adreno740` service with this repository's Gen8 backend (`patches/adreno740`); the userland is built **without** its `a830-direct` switch, so it speaks the same tunnel (open type 0x4147) AdrenoMetal uses today |
 
@@ -71,6 +71,15 @@ Taken from upstream since (2026-12-29, not run): unbound texture and sampler slo
 chip's layout, no zeros; after a split of the command stream the descriptor bases are set again (`6790a6d`; the emitter splits between
 passes, and every pass sets its bases, so this one is a precaution); Core Image's joined kernels with names longer than 255 bytes are
 found (`80ef94b`). Host test: `a8xx_bindless_split_test`. The upstream changes for the Adreno 740 and 750 alone were left.
+
+Build `8d4626a` on the device (2026-12-29, third start): 38 of 38 right in seven rounds, and in the rounds that repeat the draws that read
+what is under them 2 of 24, 1 of 114, 6 of 24 and 8 of 24 wrong. The same draws were missing in the small target and in the
+large one, which no cache can do; and in one picture the right pixels had the shape of the full-screen triangle at 0.26 of its size, with
+its corners where a wrong `w` of the position puts them. So the triangles were wrong, not the reading. The constant part of a vertex
+position (its `w` of 1.0) is one of the shader's immediates, and this plug-in loaded those with `CP_LOAD_STATE6`; Mesa's driver never does
+on this generation (`load_shader_consts_via_preamble`), and the Adreno 840 port found the same cause for its trails and
+woven menus (`mzakamin-hub/UniXNU-iceland`, its patch 0044, already in this fork for that chip). When the X2-45 was added here that option
+was left to the A840; since `4f4084c` the X2-45 has it too. Not run. The round `loaded` draws the old way, to compare.
 
 Ruled out by reading so far: the display driver does see this plug-in's submissions (28 frames were held for them in boot 49) and
 flushes the surface before it copies; the window server's commits are submitted before they return; colour targets are all linear on

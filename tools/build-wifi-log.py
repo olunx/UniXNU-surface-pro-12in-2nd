@@ -314,13 +314,18 @@ NATIVE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) round=0; wh
 # alone had to compile its shaders. So what reads the target is tried more often, six times in one process: 'again' as it is; 'cold' everything,
 # with nothing taken from the shader store; and cold with the wait before such a draw as it was then ('one-step') and with the other order rule
 # for overlapping triangles ('overlap'). The two new checks say which of the 16 draws are missing.
+# Build 8d4626a: 'again' 2 of 24 wrong, 'cold' 1 of 114, 'one-step' 6 of 24, 'overlap' 8 of 24, the same draws missing in the small target and in the
+# large one; and once the pixels that were right had the shape of the full-screen triangle at a quarter of its size. So the triangles
+# themselves were wrong: the constant part of the vertex position was not loaded yet. The plug-in now has the shaders set these constants
+# themselves (NativeMetal, the preamble's immediates), as the A840 port does for its garbled menus. 'loaded' is the way until 8d4626a: it should
+# go wrong and the others not.
 CHECK_ROUNDS = (
     ('usual', '', '/private/var/ngpu/bin/surface-gpu-check', ''),
     ('server', '', '/private/var/ngpu/gpu-check/bin/WindowServer', '-q'),
     ('again', '', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 6 fetch fetch-screen fetch-which fetch-which-screen'),
     ('cold', 'NATIVE_METAL_DISABLE_DISK_CACHE=1', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 3'),
     ('one-step', 'NATIVE_METAL_DISABLE_DISK_CACHE=1 NATIVE_METAL_FB_FETCH_DRAIN=1', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 6 fetch fetch-screen fetch-which fetch-which-screen'),
-    ('overlap', 'NATIVE_METAL_DISABLE_DISK_CACHE=1 NATIVE_METAL_FB_FETCH_SPM=1', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 6 fetch fetch-screen fetch-which fetch-which-screen'),
+    ('loaded', 'NATIVE_METAL_DISABLE_DISK_CACHE=1 NATIVE_METAL_DISABLE_IMM_PREAMBLE=1', '/private/var/ngpu/bin/surface-gpu-check', '-q -n 6 fetch fetch-screen fetch-which fetch-which-screen'),
     ('apart', 'NM_V2_COHERENT_CLIENT_IOSURFACE=0', '/private/var/ngpu/bin/surface-gpu-check', '-q'),
     ('flush', 'NATIVE_METAL_DISABLE_FAST_SYNC=1 NATIVE_METAL_DISABLE_HAZARD_SP_FAST_SYNC=1 NATIVE_METAL_DISABLE_WFI_DEDUP=1', '/private/var/ngpu/bin/surface-gpu-check', '-q'),
     ('compiler', 'NATIVE_METAL_DISABLE_DISK_CACHE=1 NM_AIR_DISABLE_PREAMBLE_CONSTS=1 NM_AIR_DISABLE_ALIAS_RT=1 NM_AIR_FORCE_SAFE_DELAY=1 NATIVE_METAL_DISABLE_IMM_PREAMBLE=1',
