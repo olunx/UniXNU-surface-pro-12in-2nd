@@ -9,3 +9,7 @@ for t in surface-sensors surface-sensor-files surface-sensor-data; do
     ${CXX:-c++} -std=c++17 -g -fsanitize=address,undefined -I"$R" -Ipackage/yoga-usb "tests/$t.cpp" -o "$T/$t"
     "$T/$t"
 done
+# The router's flow control, beside UniXNU-sheng's router itself.
+${CC:-cc} -g -fsanitize=address,undefined -c "$R/QcomQrtr.c" -o "$T/QcomQrtr.o"
+${CXX:-c++} -std=c++17 -g -fsanitize=address,undefined -I"$R" -Ipackage/yoga-usb tests/surface-router-flow.cpp "$T/QcomQrtr.o" -o "$T/surface-router-flow"
+"$T/surface-router-flow"

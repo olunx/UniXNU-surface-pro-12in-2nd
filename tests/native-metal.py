@@ -3,7 +3,7 @@
 """Do the pieces that choose the native Metal plugin name the same things?
 
 The kernel publishes a bundle name and a class name for metal:1; the build script checks the bundle against the same two
-and builds one pinned revision without a830-direct; the menu has one entry that sets metal:1; the note in
+and builds one pinned revision without a830-direct; the start under test names metal:1 in its list and no menu entry does; the note in
 patches/native-metal names the revision the script builds. Host only; nothing is built here.
 
     python3 tests/native-metal.py
@@ -34,13 +34,14 @@ note = (root / 'patches/native-metal/README.md').read_text()
 assert tool.PIN['commit'] in note, 'patches/native-metal/README.md names another revision than the build script'
 
 menu = tomllib.loads((root / 'boot-menu.toml').read_text())['variant']
+# Since 2026-12-29 the start under test (no key) names it, in its own list; the everyday entry (key 2, the way back) does not.
 with_metal = [v['id'] for v in menu if any('metal:1' in a or 'surface-metal=1' in a for a in v.get('add', []))]
-assert with_metal == ['metal'], with_metal
-board = (root / 'board.toml').read_text()
-assert 'metal:1' not in board and 'surface-metal' not in board, 'the everyday start must not name the native plugin'
+assert with_metal == [] and [v['id'] for v in menu] == ['day'], with_metal
+board = tomllib.loads((root / 'board.toml').read_text())['payload']['kernel_args']
+assert sum('metal:1' in a for a in board) == 1 and [a for a in board if 'metal:1' in a][0].startswith('surface-on=') and not any('surface-metal' in a for a in board), 'the start under test names the native plugin once, in its list'
 local = (root / 'tools/build-local.sh').read_text()
 assert '--native-metal "$WORK/cache/native-metal"' in local
 # Built after the everyday plugin, whose steps bring the tools it needs, and its failure takes nothing else with it.
 addon = (root / 'tools/build-surface-gpu-addon-ci.py').read_text()
 assert addon.index('build_plugin(tree, plugin)') < addon.index('tools/build-native-metal.py\'') < addon.index("script('make-gpu-addon.py'") and 'the native Metal plugin was NOT built' in addon
-print(f'PASS: native Metal is one menu entry, bundle {tool.BUNDLE}, class {tool.PLUGIN_CLASS}, revision {tool.PIN["commit"][:7]} without a830-direct')
+print(f'PASS: native Metal is in the list of the start under test and in no menu entry, bundle {tool.BUNDLE}, class {tool.PLUGIN_CLASS}, revision {tool.PIN["commit"][:7]} without a830-direct')

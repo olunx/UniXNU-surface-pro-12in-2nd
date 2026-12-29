@@ -1148,7 +1148,8 @@ void publishMetalAccelerator() {
     // Which Metal plugin user space loads. The everyday one is AdrenoMetal over Turnip (NativeAdrenoMetal.bundle). With
     // metal:1 in surface-on (or surface-metal=1) it is the native one, NativeMetal built for the X2-45
     // (NMAdrenoMetal.bundle, tools/build-native-metal.py): the same kernel service and tunnel, another bundle of the
-    // same payload, chosen for one start by a menu entry. Not on the device yet.
+    // same payload, chosen by the start's list. On the device since builds 1621796 and 9366261 (no garbled picture); the start
+    // under test names it since 2026-12-29, the everyday entry not yet.
     const bool nativeMetal = surfaceSwitch("metal") == 1u;
     accelerator->setProperty("MetalPluginName", nativeMetal ? "NMAdrenoMetal" : "NativeAdrenoMetal");
     accelerator->setProperty("NativeSandboxGrantProcess", "*");

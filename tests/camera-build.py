@@ -3,6 +3,7 @@
 """tools/build-camera.py on a host with made-up compilers, and the rules of the cameras' path to macOS that a host can hold:
 what the build puts where, that a failure costs the extension alone, who may open the kernel's service, and that it is off
 unless a start asks for it. The extension and the service themselves have not been compiled for or run on the machine."""
+import re
 import os, plistlib, re, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -107,5 +108,10 @@ assert 'IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr)'
 assert 'int surface_camera_wide = 1;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text() and 'bool offered(size_t n) { return gWide || kShapes[n].width != 1920; }' in extension
 assert '_shapeOf[_offered++] = static_cast<uint32_t>(n);' in extension and 'index.unsignedIntegerValue < _offered' in extension and extension.count('if (!offered(n)) continue;') == 1
 assert 'if (wideNow() != gWide && gRunning.load() == 0) exit(0);' in extension and extension.count('++gRunning;') == 1 and extension.count('--gRunning;') == 1
+# The shapes of 3:2 (Photo Booth's view) come out of the middle 1620 of the width: nothing wider than the sensor's cut, all even.
+shapes = [tuple(map(int, t)) for t in re.findall(r'\{(\d+), (\d+), ([01])\}', extension[extension.index('constexpr Shape kShapes[]'):extension.index('constexpr size_t kShapeCount')])]
+assert shapes[:2] == [(1280, 720, 1), (1920, 1080, 0)] and (1620, 1080, 0) in shapes and (1080, 720, 1) in shapes
+assert all(w % 2 == 0 and h % 2 == 0 and (w // 2 * 3 if t else w) <= 1920 and (h // 2 * 3 if t else h) == 1080 for w, h, t in shapes)
+assert max((w * h, w, h) for w, h, t in shapes if w != 1920)[1:] == (1620, 1080)
 assert 'kShapes[_chosen.load()]' not in extension and '_pools[_chosen' not in extension and '_descriptions[_chosen' not in extension
 print('PASS: cameras for macOS: the build and its three ways to fail, the job and the rights, on unless switched off, one client, sensor off and memory wiped at the end')

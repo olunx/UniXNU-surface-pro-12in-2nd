@@ -351,7 +351,7 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-camera.py "$RUNNER_TEMP/camera"
 say "Build the on-screen keyboard"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-touch-keyboard.py "$RUNNER_TEMP/touch-keyboard"
 
-say "Build the check of the GPU's drawing and try it on this Mac (it runs on the Surface with menu entry 3 only)"
+say "Build the check of the GPU's drawing and try it on this Mac (it runs on the Surface in the start that names metal:1, the one without a key)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-gpu-check.py "$RUNNER_TEMP/gpu-check"
 
 say "Write the display's list of sharp sizes for System Settings"
@@ -366,7 +366,7 @@ say "Build the sound device's plug-in for macOS (the reference project's, unchan
 python3 UniXNU-surface-pro-12in-2nd/tools/build-sound-device.py "$SURFACE_WIFI_REFERENCE" "$RUNNER_TEMP/sound-device"
 
 # The other Metal plugin (NativeMetal for the X2-45), in the same addon beside the everyday one; no start uses it unless its menu entry is
-# chosen (metal:1, key 3). It is built inside the next step, once the everyday plugin's tools are there, and kept between builds per
+# chosen (metal:1: the start without a key since 2026-12-29). It is built inside the next step, once the everyday plugin's tools are there, and kept between builds per
 # revision. When it cannot be built the rest goes on without it and says so. SURFACE_NATIVE_METAL=0 leaves it out.
 NATIVE_METAL=()
 if [ "${SURFACE_NATIVE_METAL:-1}" != 0 ]; then NATIVE_METAL=(--native-metal "$WORK/cache/native-metal"); fi

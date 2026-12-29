@@ -27,6 +27,7 @@ constexpr uint32_t kDpReady = 0x1040;                   // REG_DP_MAINLINK_READY
 constexpr uint32_t kDpUnit = 0x104c;                    // REG_DP_TU
 constexpr uint32_t kDpLinkReset = 0x2;                  // DP_MAINLINK_CTRL_RESET, in kDpMainLink
 constexpr uint32_t kDpLinkOn = 0x2000001;               // DP_MAINLINK_CTRL_ENABLE and DP_MAINLINK_FB_BOUNDARY_SEL
+constexpr uint32_t kDpClockTold = 0x3;                  // DP_CONFIGURATION_CTRL_SYNC_ASYNC_CLK and _STATIC_DYNAMIC_CN, in kDpSetup: the pixel clock is tied to the link's and its ratio is the one written
 constexpr uint32_t kDpPattern1 = 0x1;                   // DP_STATE_CTRL_LINK_TRAINING_PATTERN1, in kDpState
 constexpr uint32_t kDpPattern4 = 0x8;                   // DP_STATE_CTRL_LINK_TRAINING_PATTERN4
 constexpr uint32_t kDpPatternOut = 0x3;                 // DP_MAINLINK_READY_LINK_TRAINING_SHIFT: in kDpReady the pattern's bit this much higher says that it is going out
@@ -59,18 +60,20 @@ constexpr Units kUnits60 = {0x210023, 0x3a, 0x0};       // 213460 kHz
 constexpr Units kUnits90 = {0xd001e, 0x20, 0x95003b};   // 320190 kHz
 // Timings to tell apart what the panel does not take, each one thing away from the firmware's own: the divider's M, the lines of a frame
 // (more than 1510: the rest after the picture), the pixel clock in kHz, what the link is told of that clock in thousandths of the truth,
-// whether the panel is told that the timing may vary, and the units.
-struct Probe { uint32_t m, lines, khz, told, vary; Units units; };
+// whether the panel is told that the timing may vary, how the change is made (0 as ever; 1 the sender measures the clock's ratio itself
+// and says so; 2 the panel is told to sleep for 0.3 s first; 3 that, and the link's sender off for that time), and the units.
+struct Probe { uint32_t m, lines, khz, told, vary, how; Units units; };
 constexpr Probe kProbes[] = {
-    {2938, 1510, 213460, 1000, 0, {0x210023, 0x3a, 0x0}},       // the firmware's own: 60.00 Hz, 59.3 % of the link
-    {2938, 1510, 213460, 1000, 1, {0x210023, 0x3a, 0x0}},       // only: the panel told that the timing may vary: 60.00 Hz, 59.3 % of the link
-    {2938, 1510, 213460, 1250, 0, {0x210023, 0x3a, 0x0}},       // only: the link told a clock a quarter faster than it is: 60.00 Hz, 59.3 % of the link
-    {2938, 1510, 213460, 1000, 0, {0x260026, 0x3f, 0x0}},       // only: other units that fit (38 of 64): 60.00 Hz, 59.3 % of the link
-    {2938, 1510, 213460, 1000, 0, {0x21001e, 0x3a, 0x0}},       // only: units that do not fit (30 of 59 where 35 are needed): 60.00 Hz, 59.3 % of the link
-    {2938, 1699, 213460, 1000, 1, {0x210023, 0x3a, 0x0}},       // only: a longer frame: 53.33 Hz, 59.3 % of the link
-    {2939, 1510, 213533, 1000, 0, {0x210023, 0x3a, 0x0}},       // only: the clock, by a third of a thousandth: 60.02 Hz, 59.3 % of the link
-    {2997, 1510, 217747, 1000, 1, {0x180016, 0x22, 0x92002b}},  // the clock 2 % faster: 61.21 Hz, 60.5 % of the link
-    {2997, 1510, 217747, 1000, 1, {0x170017, 0x25, 0x0}},       // the same, first pass: 61.21 Hz, 60.5 % of the link
-    {4407, 1510, 320190, 1000, 0, {0xd001e, 0x20, 0x95003b}},   // 90 Hz as before: 90.00 Hz, 88.9 % of the link
+    {2938, 1510, 213460, 1000, 0, 0, {0x210023, 0x3a, 0x0}},        // the firmware's own: 60.00 Hz, 59.3 % of the link
+    {2938, 1510, 213460, 1500, 0, 0, {0x210023, 0x3a, 0x0}},        // only: the link told the clock of 90 Hz while the pixels come as for 60: 60.00 Hz, 59.3 % of the link
+    {2938, 1510, 213460, 1000, 0, 1, {0x210023, 0x3a, 0x0}},        // only: the clock's ratio measured by the sender itself, not told: 60.00 Hz, 59.3 % of the link
+    {3020, 1510, 219418, 1000, 1, 0, {0x170019, 0x28, 0x0}},        // the clock 2.8 % faster: less than the blanking of a frame (46 of 1510 lines, 3.05 %): 61.68 Hz, 60.9 % of the link
+    {3041, 1510, 220943, 1000, 1, 0, {0x1e0023, 0x38, 0x0}},        // the clock 3.5 % faster: more than that: 62.11 Hz, 61.4 % of the link
+    {4407, 1510, 320190, 1000, 0, 0, {0xd001e, 0x20, 0x95003b}},    // 90 Hz as before: 90.00 Hz, 88.9 % of the link
+    {4407, 1510, 320190, 667, 0, 0, {0xd001e, 0x20, 0x95003b}},     // 90 Hz, the link told the clock of 60: 90.00 Hz, 88.9 % of the link
+    {4407, 1510, 320190, 1000, 0, 1, {0xd001e, 0x20, 0x95003b}},    // 90 Hz, the ratio measured by the sender: 90.00 Hz, 88.9 % of the link
+    {4407, 1510, 320190, 1000, 0, 2, {0xd001e, 0x20, 0x95003b}},    // 90 Hz, the panel asleep for 0.3 s before: 90.00 Hz, 88.9 % of the link
+    {2938, 1510, 213460, 1000, 0, 3, {0x210023, 0x3a, 0x0}},        // only: the panel asleep and the link dark for 0.3 s before: 60.00 Hz, 59.3 % of the link
+    {4407, 1510, 320190, 1000, 0, 3, {0xd001e, 0x20, 0x95003b}},    // 90 Hz, the panel asleep and the link dark before: 90.00 Hz, 88.9 % of the link
 };
 }  // namespace surfaceHz

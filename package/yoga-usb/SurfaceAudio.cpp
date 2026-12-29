@@ -66,6 +66,7 @@ extern "C" {
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 }
+#include "SurfaceRouterFlow.h"
 
 extern "C" boolean_t pmap_valid_page(ppnum_t pn);        // osfmk/vm/pmap.h: whether the kernel manages this page
 namespace {
@@ -128,6 +129,7 @@ struct Audio {
     uint8_t routerStore[8 * 1200], packetStore[20 * 512], answer[512];
     struct { uint32_t length; uint8_t bytes[1200]; } waiting[16];                   // for the router channel, sent from turn()
     uint32_t first, count, lost;
+    surfaceRouter::Flow flow;                               // the router's flow control, answered as the protocol has it
     volatile uint32_t answerBytes;
     uint32_t bits, asked, answered;
     bool bridges, routerUp, packetsUp;
@@ -428,13 +430,13 @@ void routerState(void *, QcomGlinkChannel *, int up)
 {
     g->routerUp = up;
     g->count = 0;
+    g->flow.count = 0;                                      // whoever waited for an answer is gone with the channel
     g->names.hello_sent = g->names.hello_received = 0;
     g->names.remote_count = 0;
     g->names.remote_node = QCOM_QRTR_NODE_BROADCAST;
     if (!up) g->sensors.port = 0;
     if (up) qcom_qrtr_start(&g->names);
 }
-void routerIn(void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length) { (void)qcom_qrtr_receive(&g->names, bytes, length); }
 int routerOut(void *, const uint8_t *bytes, uint32_t length)     // called while a message is being read: only kept here
 {
     if (g->count == 16 || length > sizeof(g->waiting[0].bytes)) { ++g->lost; return -1; }
@@ -442,6 +444,14 @@ int routerOut(void *, const uint8_t *bytes, uint32_t length)     // called while
     memcpy(w.bytes, bytes, length);
     w.length = length;
     return 0;
+}
+// A sender that asks whether it may go on is answered here (SurfaceRouterFlow.h); two places of the queue stay free for others.
+void flowTurn() { g->flow.turn(g->names.local_node, [](const uint8_t *bytes, uint32_t length) { return g->count < 14 ? routerOut(nullptr, bytes, length) : -1; }); }
+void routerIn(void *, QcomGlinkChannel *, const uint8_t *bytes, uint32_t length)
+{
+    g->flow.seen(bytes, length);
+    (void)qcom_qrtr_receive(&g->names, bytes, length);
+    flowTurn();
 }
 // The processor's audio part does not start before somebody has told it which of its parts offers which service (Linux's pd-mapper).
 void whereIs(void *, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, const uint8_t *bytes, uint32_t length)
@@ -488,7 +498,7 @@ struct Sensors {
     size_t settingsBytes;
     uint32_t key, saved, keptBytes, keptDone, barren, loaded;
     uint64_t served;
-    bool judged, again;
+    bool judged, again, later;
     char number[16], version[16];
 };
 constexpr uint64_t kSensorPlace = 0x92870000;               // 512 KiB, up to the sound buffer at 0x928f0000
@@ -585,6 +595,17 @@ void sensorsKeep(Sensors *s, uint64_t now)                  // a piece at a time
     if (s->kept) IOFreeData(s->kept, kKeptBytes);
     s->kept = nullptr;
 }
+// What came of the questions and the sensors, in lines of their own: the log cuts a line off at some 330 characters, and build 9366261's
+// one long line ended before the part that was new in it.
+void sensorsSay(const Sensors *s)
+{
+    const auto &t = s->streams;
+    IOLog("Surface sensors: asked by name %u times: %u answers with a sensor, %u without, others found %x of %u asked; the service replied %u times, sent %u reports; asked as: %s%s\n", t.questions, t.answers, t.empty,
+          t.otherThere, t.others, t.replies, t.reports, surfaceSensors::kWays[t.way].name, t.settled ? " (kept: values came)" : "");
+    IOLog("Surface sensors: packets and values: light %u %u, colour %u %u, motion %u %u, from others %u; the router: %u packets asked whether to go on, %u answered, %u still owed, %u forgotten\n",
+          t.source[surfaceSensors::Light].events, t.source[surfaceSensors::Light].samples, t.source[surfaceSensors::Colour].events, t.source[surfaceSensors::Colour].samples, t.source[surfaceSensors::Motion].events,
+          t.source[surfaceSensors::Motion].samples, t.strays, g->flow.asked, g->flow.sent, g->flow.count, g->flow.forgotten);
+}
 void sensorsTurn()
 {
     Sensors *s = g->served;
@@ -608,12 +629,11 @@ void sensorsTurn()
         s->barren = some ? 0 : was + 1;
         s->again = s->barren != was;
         const auto &f = s->session;
-        IOLog("Surface sensors: after three minutes: light %u, colour %u, motion %u; files: %u calls, %u opened, %u not there, %u bytes written, %u renamed, %u calls not served, %s; asked by name: %u answers with a sensor, %u without, others found %x of %u asked; packets and values: light %u %u, colour %u %u, motion %u %u, from others %u; asked as: %s%s\n", unsigned(s->streams.found(surfaceSensors::Light)),
-              unsigned(s->streams.found(surfaceSensors::Colour)), unsigned(s->streams.found(surfaceSensors::Motion)), f.calls, f.opened, f.missing, f.wrote, f.renamed, f.unknown, surfaceSensorFiles::kStages[f.stage],
-              s->streams.answers, s->streams.empty, s->streams.otherThere, s->streams.others, s->streams.source[surfaceSensors::Light].events, s->streams.source[surfaceSensors::Light].samples,
-              s->streams.source[surfaceSensors::Colour].events, s->streams.source[surfaceSensors::Colour].samples, s->streams.source[surfaceSensors::Motion].events, s->streams.source[surfaceSensors::Motion].samples,
-              s->streams.strays, surfaceSensors::kWays[s->streams.way].name, s->streams.settled ? " (kept: values came)" : "");
+        IOLog("Surface sensors: after three minutes: light %u, colour %u, motion %u; files: %u calls, %u opened, %u not there, %u bytes written, %u renamed, %u calls not served, %s\n", unsigned(s->streams.found(surfaceSensors::Light)),
+              unsigned(s->streams.found(surfaceSensors::Colour)), unsigned(s->streams.found(surfaceSensors::Motion)), f.calls, f.opened, f.missing, f.wrote, f.renamed, f.unknown, surfaceSensorFiles::kStages[f.stage]);
+        sensorsSay(s);
     }
+    if (s->judged && !s->later && now - s->served > 600000) { s->later = true; sensorsSay(s); }      // and once more after ten minutes
     if (s->served && !playing()) sensorsKeep(s, now);
 }
 
@@ -625,6 +645,7 @@ bool turn()                                                 // false: the proces
         if (volatile uint8_t *in = item(kLinkIn, &bytes)) qcom_glink_set_rx(&g->link, in, bytes);
     }
     if (qcom_glink_poll(&g->link) == QcomGlinkCorrupt || g->link.broken) return false;
+    if (g->routerUp) flowTurn();                            // an answer the queue had no room for
     while (g->routerUp && g->count) {
         const auto &w = g->waiting[g->first];
         if (qcom_glink_send(&g->link, g->router, w.bytes, w.length) == QcomGlinkAgain) break;      // no room or no buffer over there yet

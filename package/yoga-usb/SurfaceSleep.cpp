@@ -713,9 +713,12 @@ void body(void *, wait_result_t)
     if (!gSleepAckTimeout) gSleepAckTimeout = 6;
     IOLog("Surface sleep: CPU driver %d, notifications %u, cover %s, touch pin %s\n", r, unsigned(notifier != nullptr), high(kCover) ? "open" : "closed", high(kTouch) ? "quiet" : "busy");
     if (r || !notifier) thread_terminate(current_thread());
-    // Level 1 (the screen stopped over a sleep) from the start: it ran through a sleep of 2.7 hours on build 4ee52ed. nap:1 is level 0, nap:3 level 2, and so on.
+    // Level 1 (the screen stopped over a sleep) from the start: it ran through a sleep of 2.7 hours on build 4ee52ed. nap:3 is level 2, and so on.
+    // The start under test (nap in its list, with the records of each sleep) sleeps at level 3 since 2026-12-29: on build 9366261 levels 2,
+    // 3 and 4 all came back (the screen, the GPU with its controller woken, the other USB port, the system disk's link), in sleeps of ten
+    // seconds to a minute, too short to say what they save; a night at level 3 says it. kern.surface_sleep_save=0 is that start as before.
     const unsigned nap = surface_switch_get("nap", 0u);
-    (void)surface_save_set(nap == 1 ? 0 : nap > 1 ? static_cast<int>(nap) - 1 : 1);
+    (void)surface_save_set(nap == 1 ? 3 : nap > 1 ? static_cast<int>(nap) - 1 : 1);
     IOSleep(60000);                                         // not while the desktop is still coming up
     bool wasDown = true, wasClosed = true, armed = false;
     uint64_t down = 0, closed = 0;

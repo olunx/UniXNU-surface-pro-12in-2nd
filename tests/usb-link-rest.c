@@ -12,6 +12,7 @@
 #define PORT2 (OP + 0x410u)
 static uint64_t now, settles;
 static uint32_t state, wanted, stopped, clears, slow, stuck, refuse, enabled = 1;
+static uint32_t runs = 1u << 1 | 1u << 3 | 1u << 4, already;         /* the endpoints that run; stops answered "stopped already" */
 static uint8_t arena[8192] __attribute__((aligned(64)));
 static struct xhci x;
 static uint32_t events, cycle = 1;
@@ -37,7 +38,7 @@ void xhci_wr32(uintptr_t a, uint32_t v)
 {
     if (a == PORT2) {
         assert(!(v & 2u) && !(v & 1u << 4) && !(v & 1u << 31));        /* never disabled, never reset */
-        if (v & 1u << 16) { wanted = v >> 5 & 15; settles = now + slow; if (wanted == 3) assert(stopped == 3); }
+        if (v & 1u << 16) { wanted = v >> 5 & 15; settles = now + slow; if (wanted == 3) assert(stopped == 3 && !runs); }
         if (v & 1u << 22) ++clears;
     }
     if (a == DB && !v) {                                                /* one command each time */
@@ -47,7 +48,11 @@ void xhci_wr32(uintptr_t a, uint32_t v)
         const uint32_t dci = c[3] >> 16 & 31;
         assert(dci == (stopped == 0 ? 1u : stopped == 1 ? 4u : 3u));
         ++stopped;
-        post(x.dma_bus_base + (uint64_t)((const uint8_t *)c - x.dma), refuse ? 19 : 1);
+        /* A real controller stops an endpoint that runs, and refuses with 19 (context state error) to stop one that is stopped. */
+        const uint32_t code = refuse ? 5 : runs >> dci & 1 ? 1 : 19;
+        if (code == 19) ++already;
+        if (code == 1) runs &= ~(1u << dci);
+        post(x.dma_bus_base + (uint64_t)((const uint8_t *)c - x.dma), code);
         if (++taken == x.cmd.count - 1) taken = 0;
     }
 }
@@ -63,10 +68,12 @@ int main(void)
         assert(!xhci_link_rest(&x, &d, dci, 3) && state == 3 && stopped == 3);
         now += 3600ull * 1000000;                                       /* an hour */
         assert(!xhci_link_wake(&x, &d) && state == 0);
+        runs |= n % 2 ? 1u << 3 | 1u << 4 : 1u << 4;                    /* what was used meanwhile: never the control endpoint, as on the machine */
     }
+    assert(already == 25 * 2 + 24);                                       /* and those left stopped did not keep the link up */
     assert(clears == 100);
     assert(!xhci_link_wake(&x, &d) && clears == 100);                   /* awake already: nothing is written */
-    stopped = 0; refuse = 1; assert(xhci_link_rest(&x, &d, dci, 3) == -2 && state == 0); refuse = 0;
+    stopped = 0; refuse = 1; assert(xhci_link_rest(&x, &d, dci, 3) == -2 && state == 0); refuse = 0;     /* any other refusal: the link stays up */
     stopped = 0; assert(!xhci_link_rest(&x, &d, dci, 3));               /* does not come back: said, within a second or so */
     { const uint64_t t = now; stuck = 1; assert(xhci_link_wake(&x, &d) == -1 && now - t < 1100000); stuck = 0; }
     assert(!xhci_link_wake(&x, &d));

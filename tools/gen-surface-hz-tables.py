@@ -30,16 +30,17 @@ FOUND = {'m': 2938, 'of': 18581, 'lines': 1510}             # the pixel clock's 
 # the divider's M; the lines of a frame (more than 1510: the rest after the picture); what the link is told of the clock, in thousandths
 # of what is true; whether the panel is told that the timing may vary; and the units: 'found' the firmware's, 'linux' the algorithm's,
 # 'first' those of its first pass (before its search for two alternating fillings), or three words written out.
-PROBES = [(2938, 1510, 1000, 0, 'found', 'the firmware\'s own'),
-          (2938, 1510, 1000, 1, 'found', 'only: the panel told that the timing may vary'),
-          (2938, 1510, 1250, 0, 'found', 'only: the link told a clock a quarter faster than it is'),
-          (2938, 1510, 1000, 0, (38 << 16 | 38, 63, 0), 'only: other units that fit (38 of 64)'),
-          (2938, 1510, 1000, 0, (33 << 16 | 30, 58, 0), 'only: units that do not fit (30 of 59 where 35 are needed)'),
-          (2938, 1699, 1000, 1, 'found', 'only: a longer frame'),
-          (2939, 1510, 1000, 0, 'found', 'only: the clock, by a third of a thousandth'),
-          (2997, 1510, 1000, 1, 'linux', 'the clock 2 % faster'),
-          (2997, 1510, 1000, 1, 'first', 'the same, first pass'),
-          (4407, 1510, 1000, 0, 'linux', '90 Hz as before')]
+PROBES = [(2938, 1510, 1000, 0, 'found', 0, 'the firmware\'s own'),
+          (2938, 1510, 1500, 0, 'found', 0, 'only: the link told the clock of 90 Hz while the pixels come as for 60'),
+          (2938, 1510, 1000, 0, 'found', 1, 'only: the clock\'s ratio measured by the sender itself, not told'),
+          (3020, 1510, 1000, 1, 'linux', 0, 'the clock 2.8 % faster: less than the blanking of a frame (46 of 1510 lines, 3.05 %)'),
+          (3041, 1510, 1000, 1, 'linux', 0, 'the clock 3.5 % faster: more than that'),
+          (4407, 1510, 1000, 0, 'linux', 0, '90 Hz as before'),
+          (4407, 1510, 667, 0, 'linux', 0, '90 Hz, the link told the clock of 60'),
+          (4407, 1510, 1000, 0, 'linux', 1, '90 Hz, the ratio measured by the sender'),
+          (4407, 1510, 1000, 0, 'linux', 2, '90 Hz, the panel asleep for 0.3 s before'),
+          (2938, 1510, 1000, 0, 'found', 3, 'only: the panel asleep and the link dark for 0.3 s before'),
+          (4407, 1510, 1000, 0, 'linux', 3, '90 Hz, the panel asleep and the link dark before')]
 LINK = {'lclk': 270, 'hactive': 2196, 'hporch': 160, 'nlanes': 4, 'bpp': 24}
 
 
@@ -139,11 +140,11 @@ pixels = lambda m: round(LINK['lclk'] * 5000 * m / FOUND['of'])     # kHz
 if pixels(FOUND['m']) != PANEL[60] or pixels(FOUND['m'] * 3 // 2) != PANEL[90]:
     sys.exit('the divider found does not make the panel\'s clocks')
 units = {hz: u for hz, u in zip(PANEL, fitting(transfer_units(PANEL.values())).values())}
-searched = fitting(transfer_units(sorted({pixels(m) for m, *_, kind, _ in PROBES if kind == 'linux'} | set(PANEL.values()))))
-first = fitting(transfer_units(sorted({pixels(m) for m, *_, kind, _ in PROBES if kind == 'first'}), plain=True))
+searched = fitting(transfer_units(sorted({pixels(m) for m, *_, kind, _, _ in PROBES if kind == 'linux'} | set(PANEL.values()))))
+first = fitting(transfer_units(sorted({pixels(m) for m, *_, kind, _, _ in PROBES if kind == 'first'}), plain=True)) if any(p[4] == 'first' for p in PROBES) else {}
 if searched[PANEL[60]] != units[60] or searched[PANEL[90]] != units[90] or any(u[2] for u in first.values()):
     sys.exit('the probes\' units are not what they are meant to be')
-fitting({pixels(m): units[60] for m, *_, kind, _ in PROBES if kind == 'found'})     # the firmware's still fit a clock moved that little
+fitting({pixels(m): units[60] for m, *_, kind, _, _ in PROBES if kind == 'found'})     # the firmware's still fit a clock moved that little
 taycan = one(r'\[CLK_ALPHA_PLL_TYPE_TAYCAN_ELU\] = \{(.*?)\n\t\}', 'pll')
 offset = lambda name: int(re.search(r'\[' + name + r'\] = (0x[0-9a-f]+)', taycan).group(1), 16)
 
@@ -164,6 +165,7 @@ rows = [('kDpStatus2', define('dp', 'REG_DP_INTR_STATUS2'), 'REG_DP_INTR_STATUS2
         ('kDpUnit', 0x1000 + define('dp', 'REG_DP_TU'), 'REG_DP_TU'),
         ('kDpLinkReset', define('dp', 'DP_MAINLINK_CTRL_RESET'), 'DP_MAINLINK_CTRL_RESET, in kDpMainLink'),
         ('kDpLinkOn', define('dp', 'DP_MAINLINK_CTRL_ENABLE') | define('dp', 'DP_MAINLINK_FB_BOUNDARY_SEL'), 'DP_MAINLINK_CTRL_ENABLE and DP_MAINLINK_FB_BOUNDARY_SEL'),
+        ('kDpClockTold', define('dp', 'DP_CONFIGURATION_CTRL_SYNC_ASYNC_CLK') | define('dp', 'DP_CONFIGURATION_CTRL_STATIC_DYNAMIC_CN'), 'DP_CONFIGURATION_CTRL_SYNC_ASYNC_CLK and _STATIC_DYNAMIC_CN, in kDpSetup: the pixel clock is tied to the link\'s and its ratio is the one written'),
         ('kDpPattern1', define('dp', 'DP_STATE_CTRL_LINK_TRAINING_PATTERN1'), 'DP_STATE_CTRL_LINK_TRAINING_PATTERN1, in kDpState'),
         ('kDpPattern4', define('dp', 'DP_STATE_CTRL_LINK_TRAINING_PATTERN4'), 'DP_STATE_CTRL_LINK_TRAINING_PATTERN4'),
         ('kDpPatternOut', define('dp', 'DP_MAINLINK_READY_LINK_TRAINING_SHIFT'), 'DP_MAINLINK_READY_LINK_TRAINING_SHIFT: in kDpReady the pattern\'s bit this much higher says that it is going out'),
@@ -191,11 +193,11 @@ sums = '\n'.join(f'//   {FILES[k]} sha256 {hashlib.sha256(text[k].encode()).hexd
 body = '\n'.join(f'constexpr uint32_t {n} = {v:#x};'.ljust(56) + f'// {w}' for n, v, w in rows)
 lines = '\n'.join(f'constexpr Units kUnits{hz} = {{{b:#x}, {s:#x}, {t:#x}}};'.ljust(56) + f'// {PANEL[hz]} kHz' for hz, (b, s, t) in units.items())
 probes = []
-for m, down, told, vary, kind, what in PROBES:
+for m, down, told, vary, kind, how, what in PROBES:
     khz = pixels(m)
     b, s, t = units[60] if kind == 'found' else searched[khz] if kind == 'linux' else first[khz] if kind == 'first' else kind
     hz = khz * 1000 / (2356 * down)
-    probes.append(f'    {{{m}, {down}, {khz}, {told}, {vary}, {{{b:#x}, {s:#x}, {t:#x}}}}},'.ljust(64) + f'// {what}: {hz:.2f} Hz, {khz * LINK["bpp"] / 8 / (LINK["lclk"] * 10 * LINK["nlanes"]):.1f} % of the link')
+    probes.append(f'    {{{m}, {down}, {khz}, {told}, {vary}, {how}, {{{b:#x}, {s:#x}, {t:#x}}}}},'.ljust(68) + f'// {what}: {hz:.2f} Hz, {khz * LINK["bpp"] / 8 / (LINK["lclk"] * 10 * LINK["nlanes"]):.1f} % of the link')
 probes = '\n'.join(probes)
 out.write_text(f'''// SPDX-License-Identifier: GPL-2.0-only
 // Generated by tools/gen-surface-hz-tables.py. Do not edit.
@@ -212,8 +214,9 @@ struct Units {{ uint32_t boundary, unit, boundary2; }};
 {lines}
 // Timings to tell apart what the panel does not take, each one thing away from the firmware's own: the divider's M, the lines of a frame
 // (more than 1510: the rest after the picture), the pixel clock in kHz, what the link is told of that clock in thousandths of the truth,
-// whether the panel is told that the timing may vary, and the units.
-struct Probe {{ uint32_t m, lines, khz, told, vary; Units units; }};
+// whether the panel is told that the timing may vary, how the change is made (0 as ever; 1 the sender measures the clock's ratio itself
+// and says so; 2 the panel is told to sleep for 0.3 s first; 3 that, and the link's sender off for that time), and the units.
+struct Probe {{ uint32_t m, lines, khz, told, vary, how; Units units; }};
 constexpr Probe kProbes[] = {{
 {probes}
 }};

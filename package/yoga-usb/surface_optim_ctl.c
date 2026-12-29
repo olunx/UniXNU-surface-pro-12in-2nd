@@ -38,7 +38,7 @@
  *     sudo sysctl kern.surface_camera_mirror=1   the front camera's picture turned round left to right, for everything macOS does with it
  *                                                (what is recorded and what others see too: writing reads backwards); 0 as the sensor
  *                                                sees. Read with every picture.
- *     sudo sysctl kern.surface_camera_wide=0     the cameras without their 1920x1080 picture, so that the largest is 1440x1080 (4:3): a try for Photo
+ *     sudo sysctl kern.surface_camera_wide=0     the cameras without their 1920x1080 picture, so that the largest is 1620x1080 (3:2, as Photo Booth's view): a try for Photo
  *                                                Booth's white band, which stayed with 1920x1080 chosen. The camera's program takes it up within
  *                                                two seconds when no camera runs; 1 is as before.
  *     sudo sysctl kern.surface_camera_rear=N     the rear camera's picture: 3 turned by half a turn (the start's own: the owner saw it upside down,
@@ -47,7 +47,7 @@
  *                                                1 its channel beside the network's while a device is near, a minute at the most; 0 short
  *                                                visits alone, as before; 2 beside the network's all the time AirDrop is on (slower network).
  *     sudo sysctl kern.surface_hz=90             the built-in screen at 90 Hz for 20 seconds, then back (SurfaceHz.cpp); 91 and 92 stay there, 60 goes
- *                                                back; 93 a try with the panel put to sleep first; 94 ten timings of three seconds each, to tell apart what the panel does not take. macOS still draws 60 pictures a second: this is about the panel. Reads the rate now.
+ *                                                back; 93 a try with the panel put to sleep first; 94 eleven timings of three seconds each, to tell apart what the panel does not take. macOS still draws 60 pictures a second: this is about the panel. Reads the rate now.
  *     sudo sysctl kern.surface_video=N           the video unit by hand, once (SurfaceVideo.cpp): 1 power, 2 its view of the memory, 3 its firmware,
  *                                                4 one small picture decoded; all of it taken back at the end. Reads how far the last run came,
  *                                                or minus the reason it did not. macOS's playback does not use the unit yet.
@@ -221,7 +221,7 @@ SYSCTL_INT(_kern, OID_AUTO, surface_camera_way, CTLFLAG_RW | CTLFLAG_LOCKED, &su
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_pattern, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_pattern, 0, "The cameras' colour pattern for macOS: 0 the port's own, 1 to 4 by hand");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_mirror, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_mirror, 0, "The front camera's picture as the sensor sees it (0) or turned round left to right (1)");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_rear, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_rear, 0, "The rear camera's picture: 0 as the sensor sees it, 1 left and right changed, 2 top and bottom, 3 both");
-SYSCTL_INT(_kern, OID_AUTO, surface_camera_wide, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_wide, 0, "The cameras' largest picture: 1 1920x1080 is offered, 0 it is left out and 1440x1080 is the largest; the camera program starts anew by itself");
+SYSCTL_INT(_kern, OID_AUTO, surface_camera_wide, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_wide, 0, "The cameras' largest picture: 1 1920x1080 is offered, 0 it is left out and 1620x1080 (3:2) is the largest; the camera program starts anew by itself");
 SYSCTL_INT(_kern, OID_AUTO, surface_airdrop_near, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_awdl_near_way, 0, "AirDrop's channel beside the network's: 1 while a device is near, 0 never, 2 always");
 SYSCTL_INT(_kern, OID_AUTO, surface_volume_swap, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_volume_swap, 0, "The two volume buttons turned round (1) or not (0)");
 SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_cpu_governor, 0, "Processor speed follows the load (1) or stays at its ceiling (0)");
@@ -241,5 +241,5 @@ surface_sleep_save SYSCTL_HANDLER_ARGS
 }
 
 SYSCTL_PROC(_kern, OID_AUTO, surface_sleep_save, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_sleep_save, "I", "What is switched off while the system sleeps: 0 to 4");
-SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 and 92 stay, 93 tries with a sleep, 94 tries ten timings, 60 goes back");
+SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 and 92 stay, 93 tries with a sleep, 94 tries eleven timings, 60 goes back");
 SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded");

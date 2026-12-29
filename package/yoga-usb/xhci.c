@@ -518,8 +518,13 @@ int xhci_link_rest(struct xhci *x, struct xhci_device *d, const uint32_t *dci, u
 {
     struct xhci_event event;
     if (!superspeed_up(x, d->port) || link_state(x, d->port) > 2) return -1;       /* U0 to U2 */
-    for (uint32_t n = 0; n < count; n++)
-        if (command(x, 0, (TRB_STOP_ENDPOINT << 10) | (1u << 23) | (dci[n] << 16) | (d->slot << 24), &event, 500)) return -2;
+    /* An endpoint that has not run since the last rest is stopped still, and the controller says so (19, context state error): that is
+     * what is wanted. Build 9366261: the first rest of a start went well, and every later one ended here, "left on (-2)": nothing had
+     * used the control endpoint in between. */
+    for (uint32_t n = 0; n < count; n++) {
+        const int r = command(x, 0, (TRB_STOP_ENDPOINT << 10) | (1u << 23) | (dci[n] << 16) | (d->slot << 24), &event, 500);
+        if (r && !(r == -2 && event.code == 19)) return -2;
+    }
     return link_to(x, d->port, 3, 500) ? -3 : 0;
 }
 

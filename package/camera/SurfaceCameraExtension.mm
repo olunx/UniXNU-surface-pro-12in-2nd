@@ -98,15 +98,19 @@ static os_log_t gLog;
 namespace {
 constexpr uint32_t kRawWidth = 1920, kRawHeight = 1080;     // cut from the middle of the sensor's picture
 struct Shape { uint32_t width, height; int thirds; };
-// What is offered of it: three pixels made two, or as it is; the whole width, or the middle 1440 of it. The two of 4:3 since 2026-12-29:
+// What is offered of it: three pixels made two, or as it is; the whole width, or the middle 1440 or 1620 of it. The two of 4:3 since 2026-12-29:
 // with 16:9 alone Photo Booth, whose view is 3:2, drew the picture at the top of its view with a white band under it and said in the log
 // that a transform of its own "contains NAN values" (build 4ee52ed, the owner's photo). The OnePlus Pad 2 Pro port, where Photo Booth is
 // reported right, offers 1280x720 with 1280x960 and 640x480 (userland/camera-extension/ErhaiCameraExtension.m, 4c19514f).
 // Build 1621796 on the machine: with the two of 4:3 offered Photo Booth still took 1920x1080 (the largest) and the band stayed. So that
-// it can be tried without the largest: kern.surface_camera_wide=0 leaves 1920x1080 out, and then the largest shape is 1440x1080. The
+// it can be tried without the largest: kern.surface_camera_wide=0 leaves 1920x1080 out (the largest was 1440x1080 then). The
 // shapes are fixed when this program starts, so it ends itself, when no camera runs, once that setting differs from the one it started
 // with; macOS starts it again for the next program that wants a camera.
-constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}, {960, 720, 1}, {1440, 1080, 0}};
+// Build 9366261 on the machine: with 1920x1080 left out Photo Booth took 1440x1080 ("surface-pictures: the last of format 10,
+// 1440x1080"), its log still spoke of the transform, and the band stayed. Its view is 3:2, and so is this machine's screen: the two of
+// 3:2 (the middle 1620 of the width) are the last, so that with kern.surface_camera_wide=0 the largest one is 1620x1080 and Photo Booth
+// has nothing to cut or to fit.
+constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}, {960, 720, 1}, {1440, 1080, 0}, {1080, 720, 1}, {1620, 1080, 0}};
 constexpr size_t kShapeCount = sizeof(kShapes) / sizeof(kShapes[0]);
 std::atomic<int> gRunning{0};                               // streams that run
 int wideNow()

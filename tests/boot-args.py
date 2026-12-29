@@ -54,9 +54,8 @@ with tempfile.TemporaryDirectory() as temp:
     menu = tomllib.loads((root / 'boot-menu.toml').read_text())
     names = ('perf', 'wifi', 'bt', 'probe', 'ufs', '5g')
     # 2026-12-27, the owner: no key is everything under test, key 2 the everyday start and the way back, key 3 Windows; nothing else.
-    # Since 2026-12-28 on dev too: one entry more, native Metal on the everyday start (likely to end without a desktop, so its own entry).
-    assert [v['id'] for v in menu['variant']] == ['day', 'metal'] and menu['windows'].startswith('4  ') and menu['variant'][0]['remove'] == ['surface-on'] and set(menu['variant'][1]['remove']) == {'surface-on', 'awdl'}
-    assert entry['metal'] == entry['day'] + ',metal:1' and ask(entry['metal'], 'metal', 'gc', 'camera') == ['1', '0', '0']
+    # 2026-12-28 to 29 there was one entry more, native Metal on the everyday start; it ran, and is a switch of the start under test now.
+    assert [v['id'] for v in menu['variant']] == ['day'] and menu['windows'].startswith('3  ') and menu['variant'][0]['remove'] == ['surface-on']
     day = entry['day']
     assert day == 'surface-on=wifi:4,5g:3,audio:9,5gx,id,vol,perf:6' and ask(day, *names) == ['6', '4', '0', '0', '0', '3'] and ask(day, 'audio', 'wifi-ref', 'dp') == ['9', '0', '0']
     # The everyday start has nothing that has not run on the device: none of the switches under test. AirDrop ran (build 8d4626a, files both
@@ -65,12 +64,12 @@ with tempfile.TemporaryDirectory() as temp:
     # vol and perf:6 ran there too (build e40043d, boots 46 and 47).
     # The cameras, both volume buttons, the on-screen keyboard, the screen stopped over a sleep and the disk's new way of reading ran on
     # build 4ee52ed: they are what the drivers do by default now, named in no entry (the list of the start under test lost 9 characters).
-    every_day, under_test = ('5gx', 'id', 'vol'), ('nap', 'ss', 'sens')
-    assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test) == ['0'] * 3 and ask(day, 'camera') == ['0'] and 'awdl' not in day and 'awdl=1' in main.split()
+    every_day, under_test = ('5gx', 'id', 'vol'), ('nap', 'ss', 'sens', 'metal')
+    assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test) == ['0'] * 4 and ask(day, 'camera') == ['0'] and 'awdl' not in day and 'awdl=1' in main.split()
     # The start without a key: the everyday ones, and every switch under test, each by its own name (surface-<name>=0 leaves one
     # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
-    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens' and ' awdl=1 ' in f' {main} '
-    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 6 + ['9']
+    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens,metal:1' and ' awdl=1 ' in f' {main} '
+    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 7 + ['9'] and ask(main + ' surface-metal=0', 'metal', 'sens') == ['0', '1']
     assert ask(main + ' surface-perf=0', 'perf') == ['0'] and ask(main, 'peek') == ['0'] and ask(main + ' surface-peek=1', 'peek') == ['1'] and ask(day, 'peek') == ['0']
     assert ask(main + ' surface-nap=0', 'nap', 'vol') == ['0', '1'] and ask(main.replace(',nap,', ',nap:2,'), 'nap') == ['2']
     # What the drivers do by default since build 9acee5b ran (sound with all the memory, the place in Maps, the retention state, the

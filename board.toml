@@ -179,7 +179,11 @@ kernel_args = [
   # 2026-12-29, after build 4ee52ed on the device (the D500): volume down, the cameras with the rear one turned, the on-screen keyboard, the
   # screen stopped over a sleep (level 1) and the system disk's reads in cached memory ran. They are the drivers' defaults now and named
   # in no list: surface-camera=0, surface-vol=3, surface-osk=0, kern.surface_sleep_save=0 and surface-read=0 are the ways back.
-  "surface-on=wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens",
+  # 2026-12-29, after builds 1621796 and 9366261 on the device (key 3: no garbled picture, as smooth as the everyday start or smoother, 38 of
+  # 38 of the GPU's checks right, shaders kept between starts): metal:1 is in this list, so the start under test draws with the native Metal
+  # plugin (NMAdrenoMetal.bundle) beside AirDrop, the cameras and the sensors, which the entry of its own had no room for. Key 2 still draws
+  # with Turnip and is the way back; surface-metal=0 is this start without it.
+  "surface-on=wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens,metal:1",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

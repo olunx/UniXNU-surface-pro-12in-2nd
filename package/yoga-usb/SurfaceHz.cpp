@@ -5,7 +5,7 @@
 //     sudo sysctl kern.surface_hz=91     stay there, the first part's way, until kern.surface_hz=60 or the next start; macOS is told of 90 refreshes a second
 //     sudo sysctl kern.surface_hz=92     the same, the second part's way
 //     sudo sysctl kern.surface_hz=93     one more try of eight seconds, with the panel put to sleep before the change; then back
-//     sudo sysctl kern.surface_hz=94     ten timings of three seconds each, one thing away from the firmware's own each, to tell apart what the panel does not take (below); then back
+//     sudo sysctl kern.surface_hz=94     eleven timings of three seconds each, one thing away from the firmware's own or from 90 Hz each, to tell apart what the panel does not take (below); then back
 //     sudo sysctl kern.surface_hz=60     back
 //
 // The picture is the firmware's and stays it: same memory, same path, same timing interface. The panel's own list (read in boot 46) has two
@@ -61,6 +61,20 @@
 // vary; the link told a clock a quarter too fast; other units that fit; units that cannot fit; a longer frame; the clock moved by a third
 // of a thousandth; then 2 % with either kind of units, and 90 Hz as before. A word whose lie leaves the picture whole is not in force,
 // and the first single change that breaks it names what the sender or the panel does not follow.
+//
+// Fifth time (build 9366261, 2026-12-29, the ten, filmed): nine of the ten kept the picture, the two lies among them (a clock told a
+// quarter too fast; units of 30 in 59 where a line needs 35), the longer frame and the clock 2 % faster with either kind of units. Only 90
+// Hz itself did not. So at the firmware's clock neither what the link is told nor the units decide anything the panel shows. In the film
+// of 90 Hz the Dock stands at two thirds of the screen's height: the whole picture is there, two of every three lines of it, and the
+// panel's lines below are not reached before the next frame begins. The panel goes on drawing its lines at the rate of 60 Hz while they
+// come half as fast again. 2 % faster it takes, and a frame has 3.05 % of blanking (46 of 1510 lines) to make that up. What is not known is
+// where the panel has its lines' rate from: from the clock the link tells it, with the word written here never reaching the wire (the
+// lie would then have been no lie); or from the link as it found it when it last woke.
+// The eleven now ask that: the 60 Hz clock told as 90's; the ratio measured by the sender itself instead of written (also at 90 Hz); the
+// clock 2.8 % and 3.5 % faster, either side of what the blanking makes up; 90 Hz told the clock of 60 (the same garbage as before, if
+// telling does nothing); 90 Hz after the panel slept for 0.3 s; and, last, with the sender off meanwhile, so that the panel wakes to a
+// link that was gone, tried at the firmware's clock first. The way back is the plain one; should the panel then give no checksums, once
+// more with the sleep and the dark link.
 #include "SurfaceLook.h"
 #include "SurfaceLookTables.h"
 #include "SurfaceHzTables.h"
@@ -126,7 +140,7 @@ uint32_t sideRead(void *c, uint32_t at) { return static_cast<const Block *>(c)->
 void sideWrite(void *c, uint32_t at, uint32_t v) { static_cast<const Block *>(c)->write(at, v); }
 void sideWait(void *, uint32_t us) { if (us >= 1000) IOSleep((us + 999) / 1000); else IODelay(us); }
 
-struct Words { uint32_t m, n, video, boundary, unit, boundary2, period, total; };   // all that differs between the timings: the clock, what the link is told of it, its units, a frame's lines
+struct Words { uint32_t m, n, video, boundary, unit, boundary2, period, total, setup, misc; };   // all that differs between the timings: the clock, what the link is told of it, its units, a frame's lines
 bool gFlush;                                                // the timing interface takes a new period only when its path is told
 Words gFound;                                               // the firmware's, taken before the first change
 bool gHaveFound;
@@ -149,7 +163,7 @@ struct Screen {
     Words words() const
     {
         return {clocks.read(kDispPixelSource + kSourceM) & 0xffff, clocks.read(kDispPixelSource + kSourceN) & 0xffff, link.read(kDpMvid), link.read(kDpBoundary), link.read(kDpUnit), link.read(kDpBoundary2),
-                dpu.read(kIntf + kIntfVperiod), link.read(kDpTotal)};
+                dpu.read(kIntf + kIntfVperiod), link.read(kDpTotal), link.read(kDpSetup), link.read(kDpMisc)};
     }
     // The screen's path told to take up what was written for its timing interface, at the next frame (Linux: dpu_hw_ctl_trigger_flush_v1).
     bool flush() const
@@ -251,7 +265,9 @@ struct Screen {
               first[0], first[1], first[4], first[5], second[0], second[1], second[2], second[4], second[5], lost);
         return well;
     }
-    enum How { Trained, Varying, Slept };
+    // Slept: the panel told to sleep for 0.3 s before the change (it was 20 ms until build 9366261); Dark: that, and the link's sender
+    // off for that time, so that the panel finds a link that was gone and comes anew.
+    enum How { Trained, Varying, Slept, Dark };
     bool put(const Words &w, const char *what, How how) const
     {
         const Link was = trainedAs();                       // while the link still runs
@@ -260,7 +276,11 @@ struct Screen {
         const bool idle = wait(link, kDpStatus2, kDpIdleSent, kDpIdleSent, 60);
         dpu.write(kIntf + kIntfEnable, 0);
         const bool stopped = wait(dpu, kIntf + kIntfStatus, 1, 0, 60);
-        if (how == Slept) { (void)tell(kPowerSet, 2); IOSleep(20); }
+        if (how == Slept || how == Dark) {
+            (void)tell(kPowerSet, 2);
+            if (how == Dark) link.write(kDpMainLink, link.read(kDpMainLink) & ~(kDpLinkReset | kDpLinkOn));
+            IOSleep(300);
+        }
         clocks.write(kDispPixelSource + kSourceM, w.m);
         clocks.write(kDispPixelSource + kSourceN, w.n);
         clocks.write(kDispPixelSource, clocks.read(kDispPixelSource) | kSourceUpdate);
@@ -274,9 +294,11 @@ struct Screen {
             if (gFlush) (void)flush();
         }
         if (link.read(kDpTotal) != w.total) link.write(kDpTotal, w.total);
+        if (link.read(kDpSetup) != w.setup) link.write(kDpSetup, w.setup);             // who works out the clock's ratio: only the 94 timings, and the way back
+        if (link.read(kDpMisc) != w.misc) link.write(kDpMisc, w.misc);
         bool awake = false;                                 // Linux's first step of every start; a panel asleep may miss the first calls
         for (unsigned n = 0; n < 5 && !awake; ++n) if (!(awake = tell(kPowerSet, 1))) IOSleep(4);
-        IOSleep(how == Slept ? 20 : 2);
+        IOSleep(how == Slept || how == Dark ? 20 : 2);
         const bool well = train(was, how == Varying);
         takeBack();
         link.write(kDpState, kDpSendVideo);
@@ -345,6 +367,14 @@ struct Screen {
         IOLog("Surface 90 Hz: the panel (%s): self refresh %02x %02x, set %02x, state %02x %02x %02x; replay %02x %02x; compression %02x %02x\n", heard ? "heard" : "NOT all heard", self[0], self[1], set, state[0], state[1], state[2],
               replay[0], replay[1], packed[0], packed[1]);
     }
+    // The sender's own words as the firmware left them, for whoever reads the log: the link block's first twenty.
+    void sender() const
+    {
+        uint32_t v[20];
+        for (unsigned n = 0; n < 20; ++n) v[n] = link.read(0x1000 + 4 * n);
+        IOLog("Surface 90 Hz: the sender's words from 0: %x %x %x %x %x %x %x %x %x %x\n", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
+        IOLog("Surface 90 Hz: the sender's words from 28: %x %x %x %x %x %x %x %x %x %x\n", v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19]);
+    }
     void part(const char *what, unsigned ms) const
     {
         const Count c = watch(ms);
@@ -400,7 +430,7 @@ void body(void *, wait_result_t)
             gFound = s.words();
             gHaveFound = true;
             const uint32_t m = gFound.m * 3 / 2, of = (~gFound.n & 0xffff) + gFound.m;
-            const Words fast = {m, ~(of - m) & 0xffff, gFound.video * 3 / 2, kUnits90.boundary, kUnits90.unit, kUnits90.boundary2, gFound.period, gFound.total};
+            const Words fast = {m, ~(of - m) & 0xffff, gFound.video * 3 / 2, kUnits90.boundary, kUnits90.unit, kUnits90.boundary2, gFound.period, gFound.total, gFound.setup, gFound.misc};
             const uint32_t before = s.rate(1000);
             s.part("at 60 Hz", 1000);
             const auto reach = [&](Screen::How how, const char *what) {
@@ -424,14 +454,19 @@ void body(void *, wait_result_t)
                     const unsigned count = sizeof(kProbes) / sizeof(kProbes[0]);
                     uint32_t period = gFound.period;
                     s.abilities();
+                    s.sender();
                     for (unsigned n = 0; n < count && !gFaults; ++n) {
                         const Probe &p = kProbes[n];
                         const uint32_t told = static_cast<uint32_t>(uint64_t(gFound.video / gFound.m) * p.m * p.told / 1000);
-                        const Words w = {p.m, ~(of - p.m) & 0xffff, told, p.units.boundary, p.units.unit, p.units.boundary2, gFound.period / kDown * p.lines, (gFound.total & 0xffff) | p.lines << 16};
+                        // Measured: the sender counts the pixel clock against the link's itself and says that the two are not tied (Linux's
+                        // DP_CONFIGURATION_CTRL_SYNC_ASYNC_CLK and _STATIC_DYNAMIC_CN off, and the first bit of MISC0 with them).
+                        const bool measured = p.how == 1;
+                        const Words w = {p.m, ~(of - p.m) & 0xffff, told, p.units.boundary, p.units.unit, p.units.boundary2, gFound.period / kDown * p.lines, (gFound.total & 0xffff) | p.lines << 16,
+                                         measured ? gFound.setup & ~kDpClockTold : gFound.setup, measured ? gFound.misc & ~1u : gFound.misc};
                         const uint32_t due = static_cast<uint32_t>(p.khz * 10000ull / (kAcross * p.lines));
                         char name[24];
                         snprintf(name, sizeof(name), "timing %u of %u", n + 1, count);
-                        const bool trained = s.put(w, name, p.vary ? Screen::Varying : Screen::Trained);
+                        const bool trained = s.put(w, name, p.how == 2 ? Screen::Slept : p.how == 3 ? Screen::Dark : p.vary ? Screen::Varying : Screen::Trained);
                         uint32_t counted = s.rate(1000);
                         if (w.period != period && (counted * 100 < due * 97 || counted * 100 > due * 103)) {      // the frame's new length was not taken up
                             const bool told = s.flush();
@@ -444,11 +479,19 @@ void body(void *, wait_result_t)
                         period = w.period;
                         const bool content = s.panelContent();
                         IOLog("Surface 90 Hz: %s: %u kHz of pixels (the link told %u thousandths of it), frames of %u lines, units %x %x %x%s: link %s, %u.%u Hz counted, %u.%u due\n", name, p.khz, p.told, p.lines,
-                              p.units.boundary, p.units.unit, p.units.boundary2, p.vary ? ", the timing may vary" : "", trained && content ? "good" : "NOT good", counted / 10, counted % 10, due / 10, due % 10);
+                              p.units.boundary, p.units.unit, p.units.boundary2, p.vary ? ", the timing may vary" : p.how == 1 ? ", the ratio measured" : p.how == 2 ? ", the panel asleep before" : p.how == 3 ? ", the panel asleep and the link dark before" : "", trained && content ? "good" : "NOT good", counted / 10, counted % 10, due / 10, due % 10);
                         s.part(name, 1500);
                         s.errors(name);
                     }
+                    // The last timings leave a panel that was asleep with the link dark. If it then gives no checksums at the firmware's
+                    // timing, it may have kept the other one: back the same way once, and plainly again if that does not help either.
                     s.home(gFound);
+                    if (s.differing() < 0) {
+                        IOLog("Surface 90 Hz: no checksums at the firmware's timing: once more, the panel asleep and the link dark before\n");
+                        gFaults = 0;
+                        (void)s.put(gFound, "back, the panel asleep and the link dark before", Screen::Dark);
+                        if (s.differing() < 0) s.home(gFound);
+                    }
                     s.part("back at the firmware's timing", 1000);
                 }
             } else if (reach(wanted == 92 ? Screen::Varying : Screen::Trained, "to 90 Hz")) {
@@ -470,7 +513,7 @@ void body(void *, wait_result_t)
 }
 }  // namespace
 
-// 60, 90 (20 seconds), 91 or 92 (stay), 93 (8 seconds), 94 (ten timings, half a minute). 0 done or on its way, 1 not one of these, 2 the one before is still under way.
+// 60, 90 (20 seconds), 91 or 92 (stay), 93 (8 seconds), 94 (eleven timings, two thirds of a minute). 0 done or on its way, 1 not one of these, 2 the one before is still under way.
 extern "C" int surface_hz_set(int wanted)
 {
     if (wanted != 60 && (wanted < 90 || wanted > 94)) return 1;

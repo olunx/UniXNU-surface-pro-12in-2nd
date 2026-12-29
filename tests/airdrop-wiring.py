@@ -50,8 +50,8 @@ assert len(with_address) == 2 and all(any(line.startswith(w) and f'has(line, "{w
                                      for line in with_address), with_address
 args = tomllib.loads((root / 'board.toml').read_text())['payload']['kernel_args']
 menu = tomllib.loads((root / 'boot-menu.toml').read_text())
-# Since 2026-12-29 the everyday entry has AirDrop too (it leaves awdl=1 in); the entry for native Metal takes it out, for want of room.
-assert 'awdl=1' in args and [('awdl' in v['remove']) for v in menu['variant']] == [False, True] and not any(a.startswith('awdl') for v in menu['variant'] for a in v.get('add', []))
+# Since 2026-12-29 the everyday entry has AirDrop too (it leaves awdl=1 in). The entry for native Metal, which took it out for want of room, is gone.
+assert 'awdl=1' in args and [('awdl' in v['remove']) for v in menu['variant']] == [False] and not any(a.startswith('awdl') for v in menu['variant'] for a in v.get('add', []))
 patch = (root / 'patches/xnu/surface-own-identity.patch').read_text()
 assert '"sharingd,rapportd,wifip2pd"' in patch and 'PE_parse_boot_argn("awdl"' in patch
 print(f'PASS: AirDrop wiring: {len(package_names)} package functions and {len(component)} component functions found, no class, built and started, awdl=1 under test and every day')

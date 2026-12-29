@@ -36,7 +36,7 @@ patches here:
 | Plugin build | `tools/build-native-metal.py`, called by `tools/build-surface-gpu-addon-ci.py` once the everyday plugin is built | runs on the owner's Mac since `c67f21a`. Runs the fork's `tools/build-bundle` with `NM_FFI_FEATURES=""`, keeps the result per revision in `cache/native-metal/` |
 | In the payload | `GPUBundles/NMAdrenoMetal.bundle`, beside the everyday `NativeAdrenoMetal.bundle`; its code hashes go into the same trust-cache module | follows from the addon script's `--extra` |
 | Choice at a start | `metal:1` in `surface-on`: the kernel publishes `NMAdrenoMetal` / `NMAdrenoMetalDevice` (`YogaAdrenoRuntime.cpp`) | on the device since `c67f21a` |
-| Menu | entry `metal`, key 3 (Windows is key 4) | `tests/boot-args.py`, `tests/native-metal.py` |
+| Menu | no entry of its own since 2026-12-29: `metal:1` is in the list of the start without a key (`board.toml`); key 2 draws with Turnip, key 3 is Windows. Before that: entry `metal`, key 3 | `tests/boot-args.py`, `tests/native-metal.py` |
 | Scanout rule | accepts 2196 x 1464 (the rule is not on the plugin's live path) | `cargo test -p metal-plan` |
 | Display driver at the framework's revision (GopFramebuffer `c24022f`, reference `70a7880`) | `scripts/build-yoga-display.py` serves both revisions; `SURFACE_GOP=old` builds `2bb3503` as every device run so far | `tests/display-fit.py` on both; the changed source of both passes a syntax check against the kernel headers |
 

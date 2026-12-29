@@ -84,6 +84,8 @@ struct Streams {
     uint32_t strays;                                        // what came from a sensor nobody here asked
     uint32_t ways;                                          // changes of the way, for the log
     uint64_t changed;                                       // when the way was last changed
+    uint32_t questions, replies, reports;                   // questions by name sent; the service's replies to requests; its reports (answers and values)
+    bool census;                                            // the next question by name is for one of kOthers, if one is due
 
     void begin(uint64_t now) { *this = {}; begun = true; since = now; believed = Light; }
     void service(uint32_t number, uint32_t atNode, uint32_t atPort, bool added, uint64_t now)
@@ -126,9 +128,12 @@ struct Streams {
         }
         // By name, again and again: the sensors come up one after the other once the processor has read its settings. One question at a
         // time: a second one to the same service takes the place of the first, and the first's answer never comes.
+        // (Build 9366261: with one question a second the three sensors' questions, each due every three seconds, took every turn, and
+        // none of kOthers was ever asked: "found 0 of 0 asked". So the two lists take turns.)
         if (named && now - named < kAnswer) return;
         const uint32_t every = now - since < kEager ? kSoon : kLater;
-        for (unsigned n = 0; n < Kinds; ++n) {
+        const bool other = census && others < kOtherCount && now - since > kCensus;
+        for (unsigned n = 0; n < Kinds && !other; ++n) {
             const unsigned k = (looked + 1 + n) % Kinds;
             auto &s = source[k];
             if (s.found || (s.asked && now - s.asked < every)) continue;
@@ -143,6 +148,8 @@ struct Streams {
             if (!ask(send, now, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH}, QSH_MSGID_SUID_REQ, inner, w.pos)) return;
             s.asked = named = now;
             looked = k;
+            census = true;
+            ++questions;
             return;
         }
         if (others < kOtherCount && now - since > kCensus) {
@@ -154,13 +161,14 @@ struct Streams {
             qshpb_put_bytes(&w, 1, reinterpret_cast<const uint8_t *>(kOthers[others]), length);
             qshpb_put_bool(&w, 2, 0);
             qshpb_put_bool(&w, 3, 1);
-            if (ask(send, now, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH}, QSH_MSGID_SUID_REQ, inner, w.pos)) { ++others; named = now; }
+            if (ask(send, now, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH}, QSH_MSGID_SUID_REQ, inner, w.pos)) { ++others; named = now; census = false; ++questions; }
         }
     }
     void packet(uint64_t now, const uint8_t *bytes, uint32_t length)
     {
         if (!begun) return;
         if (length >= 7 && bytes[0] == QSH_QMI_TYPE_RESP) {
+            ++replies;
             if (length >= 14 && bytes[7] == 2 && qsh_rd16(bytes + 10) && ++refused <= 8) IOLog("Surface sensors: request %u refused: error %u\n", qsh_rd16(bytes + 1), qsh_rd16(bytes + 12));
             return;
         }
@@ -171,6 +179,7 @@ struct Streams {
             if (++unread <= 4) IOLog("Surface sensors: a packet of %u bytes that is not understood\n", length);
             return;
         }
+        ++reports;
         if (qsh_suid_eq(event.src_suid, {QSH_SUID_LOOKUP_LOW, QSH_SUID_LOOKUP_HIGH})) {
             named = 0;
             if (event.has_suid_resp && (event.found_suid.low || event.found_suid.high)) { ++answers; name(event); }

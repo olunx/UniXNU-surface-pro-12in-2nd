@@ -295,7 +295,7 @@ FILMS = ("round=0; said=0; while [ $round -lt 60 ] && [ $said -lt 6 ]; do round=
          "(messageType == 16 OR messageType == 17 OR eventMessage CONTAINS \"compiler-extra-args\" OR eventMessage CONTAINS \"function reflection\" OR eventMessage CONTAINS \"surface-pictures\") AND NOT subsystem == \"com.apple.iconservices\"' 2>/dev/null | "
          "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | /usr/bin/head -n 22 | " + MASK +
          " | /usr/bin/sed 's/^/Surface films: /' > /dev/console; fi; done")
-# The start with the other Metal plugin (surface-on=metal:1, menu entry 3). Boot 49 (build c67f21a) reached the desktop with a garbled picture, and nothing
+# The start with the other Metal plugin (surface-on=metal:1: menu entry 3 until 2026-12-29, the start without a key since). Boot 49 (build c67f21a) reached the desktop with a garbled picture, and nothing
 # the plugin itself says was in the log: its lines are in the system's store alone (subsystem org.unixnu.nativemetal). Three looks, 40 s apart:
 # the window server's lines and everybody's errors, numbers and addresses taken out, equal lines counted.
 NATIVE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) round=0; while [ $round -lt 6 ]; do round=$((round + 1)); /bin/sleep 40; '

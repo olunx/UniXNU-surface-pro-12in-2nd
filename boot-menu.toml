@@ -37,7 +37,7 @@
 timeout = 8
 # Windows, once: the firmware is asked for it (BootNext) and the machine restarts; the start after that is as always. After the variants,
 # so its key is one more than theirs.
-windows = "4  Windows, this once"
+windows = "3  Windows, this once"
 
 # The menu since 2026-12-26 (the owner: update the menu after build cad920f's starts): what is under test first, then the two ways back.
 # Gone: "all" (Wi-Fi, 5G, Bluetooth and sound under test with the sound processor's older level; all of it is in the main entry since
@@ -72,21 +72,13 @@ windows = "4  Windows, this once"
 id = "day"
 title = "2  Every day, and the way back: 5G, Wi-Fi, sound, sleep (uses your data plan, not when roaming)"
 # 2026-12-29, after build 8d4626a on the device: AirDrop is every day's too (files went both ways with an iPhone, with the Wi-Fi network left; the
-# owner: what is done goes to the main line). So awdl=1 is no longer taken out here. The entry "metal" still takes it out: with it that entry
-# would have 1029 characters of the 1023 there are.
+# owner: what is done goes to the main line). So awdl=1 is no longer taken out here.
 remove = ["surface-on"]
 # 2026-12-28, after build aa133c7 on the device: 5gx and id are every day's too (5G called 5G; this machine's own serial number, so
 # that the Apple account signed in to under test meets the same machine here).
 # After build e40043d on the device (boots 46 and 47): the volume button that is known and the processor's speed by the load are every day's too.
 add = ["surface-on=wifi:4,5g:3,audio:9,5gx,id,vol,perf:6"]
 
-# On dev since 2026-12-28 (the owner: merge it; branch native-metal before): the everyday start with the other Metal plugin. metal:1 makes the kernel name
-# NMAdrenoMetal.bundle (NativeMetal built for the X2-45, tools/build-native-metal.py) to macOS where every other entry names
-# NativeAdrenoMetal.bundle (AdrenoMetal over Turnip); both are in the payload, the kernel service is the same. An entry of its
-# own, because it is likely to end without a desktop (the owner's rule for what may stop the start); Windows is one key further
-# on this branch. Not on the device yet: if no desktop comes, restart and take key 2.
-[[variant]]
-id = "metal"
-title = "3  Under test: native Metal (NativeMetal for the X2-45 in place of Turnip), on the everyday start"
-add = ["surface-on=wifi:4,5g:3,audio:9,5gx,id,vol,perf:6,metal:1"]
-remove = ["surface-on", "awdl"]
+# 2026-12-29 (the owner: the plan is good): the entry "metal" is gone. Native Metal ran from it on builds 1621796 and 9366261 without a
+# garbled picture, so it is in the list of the start under test now (board.toml, metal:1), with AirDrop, the cameras and the sensors beside
+# it for the first time; after a round of ordinary use it goes into this entry. Windows is key 3 again.
