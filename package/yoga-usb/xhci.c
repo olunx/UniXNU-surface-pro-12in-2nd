@@ -354,7 +354,15 @@ static void portsc_write(struct xhci *x, uint32_t port, uint32_t bits)
     xhci_wr32(x->op + PORTSC(port), (xhci_portsc(x, port) & PORTSC_RW) | bits);
 }
 
-static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t complete)
+/* Connected and usable as it is, on the fast lanes. */
+static int superspeed_up(struct xhci *x, uint32_t port)
+{
+    const uint32_t status = xhci_portsc(x, port);
+    return (status & (P_CCS | P_PED)) == (P_CCS | P_PED) && ((status >> 10) & 15) >= 4;
+}
+
+/* yield: given up as soon as another port has a SuperSpeed link (xhci_wait_port). */
+static int reset_port_or(struct xhci *x, uint32_t port, uint32_t reset, uint32_t complete, int yield)
 {
     portsc_write(x, port, PORTSC_CHANGE);
     portsc_write(x, port, reset);
@@ -363,9 +371,16 @@ static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t co
         const uint32_t status = xhci_portsc(x, port);
         const uint32_t ready = complete | P_CCS | P_PED;
         if ((status & (reset | ready)) == ready) return 1;
+        for (uint32_t n = 1; yield && n <= x->max_ports; n++)
+            if (n != port && superspeed_up(x, n)) return 0;
         xhci_delay_us(1000);
     }
     return 0;
+}
+
+static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t complete)
+{
+    return reset_port_or(x, port, reset, complete, 0);
 }
 
 /* Bit n: link state n was seen on that root port during the last wait (5 RxDetect: no receiver found; 7 Polling: one found, training;
@@ -444,34 +459,40 @@ uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms)
     for (uint32_t n = 1; n <= x->max_ports; n++) {
         if (!(xhci_portsc(x, n) & P_PP)) portsc_write(x, n, P_PP);
     }
-    do {
+    /* 2026-12-29: a disk is on the slow port first and moves to the fast one while its lanes train. In four of the 47 starts read back
+     * from the D500 (19, 28, 32, 33) the slow port was taken in between, its reset waited 1.5 s for a disk that had gone, and the start
+     * was given up with the link up on port 2 (ports 0x2202a0 0x2a1203); a second start of the controller found it. So a reset that
+     * fails is no end now: the ports are looked at again until the time is up, and a reset is left as soon as the fast port is there. */
+    for (;;) {
+        port = 0;
         while (xhci_poll(x, &event)) defer(x, &event);
         for (uint32_t n = 1; n <= x->max_ports; n++) {
-            const uint32_t status = xhci_portsc(x, n);
-            if (!(status & P_CCS)) continue;
+            if (!(xhci_portsc(x, n) & P_CCS)) continue;
             if (!port) port = n;
-            if (((status >> 10) & 15) >= 4 && (status & P_PED)) {
+            if (superspeed_up(x, n)) {
                 port = n;
                 break;
             }
         }
-        if (port) break;
+        if (port) {
+            const uint32_t status = xhci_portsc(x, port);
+            const int superspeed = ((status >> 10) & 15) >= 4;
+            /* Snapintosh's right-port path can address a SuperSpeed link in U0
+             * immediately after HCRST. An extra hot reset can drop that link. */
+            const int ready = superspeed && (status & P_PED) && !(status & (15u << 5));
+            if (ready || reset_port_or(x, port, P_PR, P_PRC, !superspeed) ||
+                ((superspeed || port >= 2) && reset_port(x, port, P_WPR, P_WRC))) {
+                portsc_write(x, port, PORTSC_CHANGE);
+                while (xhci_poll(x, &event)) defer(x, &event);
+                if (xhci_portsc(x, port) & P_PED) {
+                    if (!ready) xhci_delay_us(50 * 1000);
+                    return port;
+                }
+            }
+        }
+        if (xhci_now_us() >= deadline) return 0;
         xhci_delay_us(1000);
-    } while (xhci_now_us() < deadline);
-    if (!port) return 0;
-
-    const uint32_t status = xhci_portsc(x, port);
-    const int superspeed = ((status >> 10) & 15) >= 4;
-    /* Snapintosh's right-port path can address a SuperSpeed link in U0
-     * immediately after HCRST. An extra hot reset can drop that link. */
-    const int ready = superspeed && (status & P_PED) && !(status & (15u << 5));
-    if (!ready && !reset_port(x, port, P_PR, P_PRC) &&
-        (!(superspeed || port >= 2) || !reset_port(x, port, P_WPR, P_WRC))) return 0;
-    portsc_write(x, port, PORTSC_CHANGE);
-    while (xhci_poll(x, &event)) defer(x, &event);
-    if (!(xhci_portsc(x, port) & P_PED)) return 0;
-    if (!ready) xhci_delay_us(50 * 1000);
-    return port;
+    }
 }
 
 /* Input contexts are shifted by one: the input control context sits at 0, so

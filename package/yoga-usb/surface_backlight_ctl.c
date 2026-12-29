@@ -92,12 +92,15 @@ surface_brightness SYSCTL_HANDLER_ARGS
  * 2026-12-29, switch sens (SurfaceAudio.cpp, SurfaceSensorData.h): what the light and the motion sensor say.
  *     sysctl kern.surface_light        the light around the machine in thousandths of a lux, -1 without a value
  *     sysctl kern.surface_side         1 as a laptop, 2 left edge up, 3 right edge up, 4 upside down, 0 not known yet, -1 without the
- *                                      sensors. Asking keeps the motion sensor on for five seconds; with the keyboard on it is always 1.
+ *                                      sensors. Asking keeps the motion sensor on for five seconds; locked or off it is 0.
  *     sysctl kern.surface_autoturn=0   the picture is not turned by itself (package/cell-menu/turn.swift does it); 1 it is; 2 it is, with left
  *                                      and right the other way round. Any user may set it.
+ *     sysctl kern.surface_turn_lock=1  the picture stays as it is until it is 0 again: "Lock Rotation" in the menu bar app. Any user may set
+ *                                      it; no such value in a start without the switch.
  */
 extern int surface_side_get(void);
 extern int surface_autoturn_mode(int mode);
+extern int surface_turn_lock(int lock);
 extern int surface_light_get(void);
 
 static int
@@ -132,6 +135,26 @@ surface_autoturn SYSCTL_HANDLER_ARGS
 	return 0;
 }
 
+static int
+surface_turn_lock_ctl SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_turn_lock(-1);
+	if (value < 0) {
+		return ENXIO;
+	}
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value < 0 || value > 1) {
+		return EINVAL;
+	}
+	(void)surface_turn_lock(value);
+	return 0;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, surface_turn_lock, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_turn_lock_ctl, "I", "The picture is not turned with the tablet: 0 or 1");
 SYSCTL_PROC(_kern, OID_AUTO, surface_side, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_side, "I", "Which side of the tablet is up");
 SYSCTL_PROC(_kern, OID_AUTO, surface_light, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_light, "I", "Light around the machine, thousandths of a lux");
 SYSCTL_PROC(_kern, OID_AUTO, surface_autoturn, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_autoturn, "I", "Turn the picture with the tablet: 0, 1, 2");

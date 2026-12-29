@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
-// The picture turns with the tablet (2026-12-29, switch sens): without the keyboard, and stood on its side, macOS is given the upright size that
-// was until now chosen by hand, with its top where the tablet's upper edge is; stood back or with the keyboard on, it gets the size it had. The
-// kernel says which side is up (kern.surface_side: 1 as a laptop, 2 left edge up, 3 right edge up, 4 upside down, 0 not known, -1 without the
-// sensors; it takes 0.4 s of standing still) and turns the picture of an upright size (kern.surface_turn).
+// The picture turns with the tablet (2026-12-29, switch sens): stood on its side, macOS is given the upright size that was until now chosen by
+// hand, with its top where the tablet's upper edge is; stood back, it gets the size it had. The motion sensor alone decides, with the keyboard
+// on or off (the owner's wish). The kernel says which side is up (kern.surface_side: 1 as a laptop, 2 left edge up, 3 right edge up, 4 upside
+// down, 0 not known or locked, -1 without the sensors; it takes 0.4 s of standing still) and turns the picture of an upright size
+// (kern.surface_turn).
+//
+// Locked with "Lock Rotation" in the menu bar app (kern.surface_turn_lock, kept as turnlock in org.surface.cell and given to the kernel again
+// here after a login): the picture stays as it is; unlocked, it turns to the side that is up then.
 //
 // Only a change of side does anything: a size chosen by hand afterwards stays until the tablet is turned again, and an upright size chosen by hand
-// is never put back. To switch it off for good: defaults write org.surface.cell autoturn -int 0 (1 on, 2 on with left and right the other way
-// round), then log in again; at once and for this start only: sysctl kern.surface_autoturn=0.
+// is never put back. Left and right the other way round: defaults write org.surface.cell autoturn -int 2 (1 as it comes, 0 never), then log in
+// again; at once and for this start only: sysctl kern.surface_autoturn=2.
 // Compiled together with main.swift when it compiles (tools/build-cell-menu.py tries with it, then without).
 import AppKit
 import CoreGraphics
@@ -21,6 +25,8 @@ final class Turner: NSObject {
     private var quiet = 0                                           // looks without sensors
 
     func start() {
+        // At once, before the sensors are up; a kernel without them has no such value and refuses it.
+        if let lock = UserDefaults(suiteName: "org.surface.cell")?.object(forKey: "turnlock") as? Int, lock == 1 { write("kern.surface_turn_lock", 1) }
         let every = Timer(timeInterval: 0.5, target: self, selector: #selector(look), userInfo: nil, repeats: true)
         every.tolerance = 0.2
         RunLoop.main.add(every, forMode: .common)

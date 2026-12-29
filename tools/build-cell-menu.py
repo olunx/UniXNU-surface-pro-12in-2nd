@@ -36,7 +36,7 @@ shutil.rmtree(out, ignore_errors=True)
 for name in ('bin', 'etc/cell', 'Library/LaunchAgents'):
     (out / name).mkdir(parents=True)
 
-ERHAI = {'repository': 'https://github.com/olunx/ErhaiStatus.git', 'commit': 'ef9f3b895372edaa9ed18011c484cce4fc83bd03',
+ERHAI = {'repository': 'https://github.com/olunx/ErhaiStatus.git', 'commit': 'bb08887d6a685d83d0780324f9a5ec5a85d082dc',
          'profile': 'docs/examples/surface-pro-12in-2nd.json5'}
 ERHAI_PROGRAM = 'apps/ErhaiStatus.app/Contents/MacOS/ErhaiStatus'
 

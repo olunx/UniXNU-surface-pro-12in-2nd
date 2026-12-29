@@ -46,7 +46,6 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_audio_service_static_init(void) __asm__("__GLOBAL__sub_I_ShengAudioService.cpp");
 extern "C" void sheng_audio_service_start(void);
 extern "C" volatile int32_t native_audio_service[8];     // defined there: [0] 1 once the service is published, [1] opens, [5] memory maps
-extern "C" volatile uint32_t surface_cover_there;          // SurfaceInput.cpp: the keyboard is on
 extern "C" void surface_light_set(uint32_t millilux);      // SurfaceLight.cpp: the light around the machine, for macOS
 bool yogaUsbSensorsRead(uint32_t block, uint8_t *bytes, uint32_t count);           // YogaUsbTransport.h: the sensors' register on the system disk
 bool yogaUsbSensorsWrite(uint32_t block, const uint8_t *bytes, uint32_t count);
@@ -498,6 +497,7 @@ volatile int gSensorRest;                                   // the system sleeps
 volatile uint64_t gSideAsked;                               // when somebody last wanted to know which side is up
 volatile int gSide = -1;                                    // surfaceSensors::Side; -1 without the sensors
 int gAutoTurn = 1;                                          // kern.surface_autoturn: 0 off, 1 on, 2 on with left and right the other way round
+int gTurnLock;                                              // kern.surface_turn_lock: 1 the picture stays as it is
 
 void sensorsSay(const char *what, const char *name, int64_t a, int64_t b) { IOLog("Surface sensors: files: %s %s (%lld %lld)\n", what, name, a, b); }
 bool serves() { return g && g->served && g->served->session.stage != surfaceSensorFiles::Off && g->served->session.stage != surfaceSensorFiles::Over; }
@@ -592,7 +592,7 @@ void sensorsTurn()
     s->session.turn(now, [](void *, const uint8_t *bytes, uint32_t length) { return qcom_glink_send(&g->link, g->served->channel, bytes, length) == QcomGlinkOk; }, nullptr);
     if (s->session.serving() && !s->served) s->served = now;
     const bool rest = __atomic_load_n(&gSensorRest, __ATOMIC_ACQUIRE) != 0;
-    const bool motion = !rest && gAutoTurn && !surface_cover_there && gSideAsked && now - gSideAsked < 5000;
+    const bool motion = !rest && gAutoTurn && !gTurnLock && gSideAsked && now - gSideAsked < 5000;
     if (g->routerUp) s->streams.turn(now, {!rest, motion}, [](uint32_t node, uint32_t port, const uint8_t *bytes, uint32_t length) {
         return g->count < 8 ? qcom_qrtr_send_data(&g->names, surfaceSensors::kDataPort, node, port, bytes, length) : -1;
     });
@@ -2262,12 +2262,13 @@ extern "C" void surface_audio_probe(void)
 }
 
 // Which side of the tablet is up (surface_backlight_ctl.c, kern.surface_side): surfaceSensors::Side, -1 without the sensors. Asking keeps the
-// motion sensor on for five seconds more; with the keyboard on, the tablet stands as a laptop does and the sensor stays off.
+// motion sensor on for five seconds more. The keyboard cover plays no part (the owner, 2026-12-29: go by the sensor). Locked or switched off, the
+// side is not known (0) and the sensor rests: the picture stays as it is, and turns to the side that is up then when the lock is taken off.
 extern "C" int surface_side_get(void)
 {
     const int side = __atomic_load_n(&gSide, __ATOMIC_ACQUIRE);
     if (side < 0) return -1;
-    if (surface_cover_there || !gAutoTurn) return surfaceSensors::Upright;
+    if (gTurnLock || !gAutoTurn) return surfaceSensors::Unknown;
     gSideAsked = milliseconds();
     return gAutoTurn == 2 && (side == surfaceSensors::LeftUp || side == surfaceSensors::RightUp) ? surfaceSensors::LeftUp + surfaceSensors::RightUp - side : side;
 }
@@ -2275,4 +2276,11 @@ extern "C" int surface_autoturn_mode(int mode)
 {
     if (mode >= 0 && mode <= 2) gAutoTurn = mode;
     return gAutoTurn;
+}
+// 0 or 1: off, on; anything else only asks. -1 in a start without the sensors' switch: the menu bar app then shows no such switch.
+extern "C" int surface_turn_lock(int lock)
+{
+    if (!surfaceSwitch("sens", 0)) return -1;
+    if (lock == 0 || lock == 1) gTurnLock = lock;
+    return gTurnLock;
 }

@@ -48,7 +48,6 @@ static unsigned peek, sensorAsked;                          // surface-peek (4: 
 static unsigned sens;                                       // surface-sens: the sensors' files served, their values used
 static std::vector<uint8_t> settings, registerDisk(1u << 20);          // sensors.pak; the register's place on the system disk
 static std::vector<uint32_t> lights;                        // what macOS was told of the light
-volatile uint32_t surface_cover_there;
 void surface_light_set(uint32_t v) { lights.push_back(v); }
 bool PE_parse_boot_argn(const char *n, void *v, int)
 {
@@ -782,8 +781,10 @@ int main()
     { const auto kept = registerDisk; registerDisk[5000] ^= 1; assert(run(6) == 1 && part.before == "none" && said("-1 files")); registerDisk = kept; registerDisk[24] = 3; assert(run(6) == 1 && part.before == "none" && said("starts without a sensor 3")); registerDisk = kept; }
     part.end = true; assert(run(8) == 1 && said("failed serve (39") && said("Surface sensors: files: released") && gSound->done > 150);     // the listener ends: released, not tried again
     kernelsPage = 0x92880; assert(run(6) == 1 && dsp.graph == whole && said("left out")); kernelsPage = 0;
-    surface_cover_there = 1; assert(run(6) == 1 && surface_side_get() == surfaceSensors::Upright && surface_autoturn_mode(-1) == 1 && surface_autoturn_mode(3) == 1 && surface_autoturn_mode(0) == 0 && surface_autoturn_mode(1) == 1); surface_cover_there = 0;
-    sens = 0; blocked = false; assert(run(6) == 1 && dsp.graph == whole && !said("Surface sensors") && surface_side_get() == -1);
+    gSide = surfaceSensors::LeftUp; assert(surface_turn_lock(-1) == 0 && surface_side_get() == surfaceSensors::LeftUp && surface_turn_lock(1) == 1 && surface_turn_lock(7) == 1 && surface_side_get() == surfaceSensors::Unknown && surface_turn_lock(0) == 0 && surface_side_get() == surfaceSensors::LeftUp);     // locked: the picture stays
+    assert(surface_autoturn_mode(2) == 2 && surface_side_get() == surfaceSensors::RightUp && surface_autoturn_mode(0) == 0 && surface_side_get() == surfaceSensors::Unknown && surface_autoturn_mode(1) == 1);
+    assert(run(6) == 1 && surface_autoturn_mode(-1) == 1 && surface_autoturn_mode(3) == 1 && surface_autoturn_mode(0) == 0 && surface_autoturn_mode(1) == 1);
+    sens = 0; blocked = false; assert(run(6) == 1 && dsp.graph == whole && !said("Surface sensors") && surface_side_get() == -1 && surface_turn_lock(1) == -1);
     noService = true;                                       // the service cannot be published: nothing is served, the driver goes on as before
     assert(run(8) == 1 && said("sound: device for macOS NOT published (service state -2)") && played.empty() && said("streams off: 0"));
     noService = false;
