@@ -144,7 +144,7 @@ static void gmuService() {
 int main(int argc, char **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     assert(argc == 4);
-    const unsigned mode = unsigned(atoi(argv[1]));
+    const unsigned asked = unsigned(atoi(argv[1])), mode = asked == 5 ? 4 : asked;       // 5: started, off for a sleep, and started again
     scenario = unsigned(atoi(argv[2]));
     points = unsigned(atoi(argv[3]));
     for (auto *v : {&sqeFw, &aqeFw}) for (unsigned i = 0; i < 20004; ++i) v->push_back(uint8_t(i * 37 + (i >> 8) + (v == &sqeFw)));
@@ -177,7 +177,8 @@ int main(int argc, char **argv) {
     if (points) { a.points = points; for (unsigned i = 0; i < points; ++i) a.point[i] = table[i]; }
     SurfaceGmuReport rep;
     std::vector<std::string> stages;
-    SurfaceGpuGmu::run(mode, a, fw.data(), uint32_t(fw.size()), sqeFw.data(), uint32_t(sqeFw.size()), aqeFw.data(), uint32_t(aqeFw.size()),
+    const auto start = [&](unsigned how) {
+    SurfaceGpuGmu::run(how, a, fw.data(), uint32_t(fw.size()), sqeFw.data(), uint32_t(sqeFw.size()), aqeFw.data(), uint32_t(aqeFw.size()),
         [](uint32_t off, uint32_t &v, uint64_t &) { v = cc.count(off) ? cc[off] : 0; return true; },
         [](uint32_t off, uint32_t v, uint64_t &) { if (off == 0x90bc) v &= ~1u; cc[off] = v & ~(1u << 31); return true; },
         [](uint32_t dw, uint32_t &v, uint64_t &) {
@@ -207,6 +208,25 @@ int main(int argc, char **argv) {
         [](uint32_t off) { return 0x900000000ull + off; },
         [](const void *, size_t) {}, [](unsigned) {},
         [&](const char *name) { stages.push_back(name); }, rep);
+    };
+    start(mode);
+    if (asked == 5) {
+        using G = SurfaceGpuGmu;
+        // The driver's own entries of the I/O memory unit stay through a sleep; the core is found off, its controller stopped, its clocks on.
+        smmu[0x800] = 0x80000000u; smmu[0x804] = 0x80000001u; smmu[0xc00] = smmu[0xc04] = 0; smmu[0x20000] = 0x1167;
+        const auto clocks = cc; const auto kept = smmu;
+        const size_t sent = received.size();
+        const G::Rest r = G::rest(misc + 0x8000, [](uint32_t dw) { return dw == G::kRscStatus0Drv0 ? (gpu[G::kRscControlReq] == 1 ? 1u << 16 : 0u) : dw == G::kGbifHaltAck ? gpu[G::kGbifHalt] : gpu[dw]; },
+            [](uint32_t dw, uint32_t v) { if (dw == G::kG2hIrqClr) gpu[G::kG2hIrqInfo] &= ~v; else if (dw == G::kH2gIrqSet) { if (v & 1) gmuService(); if (v >> 31) gpu[G::kPwrClkStatus] = 3; } else gpu[dw] = v; if (dw == G::kCm3SysReset) released = v == 0; },
+            [](const void *, size_t) {}, [](unsigned) {}, rep);
+        assert(!r.slumber && r.quiet && r.slept && r.power == 3 && r.gbifAck[0] == 1 && r.gbifAck[1] == 2 && gpu[G::kCm3SysReset] == 1 && gpu[G::kGbifHalt] == 0 && gpu[G::kRscControlReq] == 0);
+        assert(received.size() == sent + 1 && (received.back()[0] & 0xff) == 33 && cc == clocks && smmu == kept);
+        gpu.erase(G::kRscControlReq); gpu[G::kH2gIrqSet] = 0; received.clear(); initPolls = 0;
+        // Something else in the unit: not started. Then as it should be.
+        smmu[0x800 + 12] = 0x80000003u; start(5); assert(!strcmp(rep.phase, "smmu-guard")); smmu[0x800 + 12] = 0;
+        start(5);
+        assert(smmu[0x800] == 0x80000000u && smmu[0x804] == 0x80000001u && smmu[0x20000] == 0x1167);
+    }
     printf("mode=%u scenario=%u phase=%s step=%u faults=%u stages=%zu\n", mode, scenario, rep.phase, rep.lastStep, rep.faultCount, stages.size());
     if (mode >= 2) {
         printf("  cmddb magic=%x found=%x counts gfx=%u sec=%u mx=%u cx=%u gbx=%u\n", rep.cmdDbMagic, rep.cmdDbFound, rep.gfxCount, rep.secCount, rep.mxCount, rep.cxCount, rep.gbxCount);

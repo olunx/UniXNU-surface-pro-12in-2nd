@@ -27,15 +27,66 @@ bool PE_parse_boot_argn(const char *, void *, unsigned) { return false; }
 uint64_t mach_absolute_time() { return now; } void absolutetime_to_nanoseconds(uint64_t t, uint64_t *n) { *n = t * 625 / 12; }
 int kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *) { return 1; } void thread_deallocate(thread_t) {} [[noreturn]] void thread_terminate(thread_t) { abort(); } thread_t current_thread() { return nullptr; }
 void *IOMallocData(size_t n) { return calloc(1, n); } void IOFreeData(void *p, size_t) { free(p); }
-std::map<uint64_t, uint32_t> regs; std::vector<std::pair<uint64_t, uint32_t>> written; bool nack;
+std::map<uint64_t, uint32_t> regs; std::vector<std::pair<uint64_t, uint32_t>> written; bool nack; uint32_t keyAsked;
+extern std::map<uint32_t, uint8_t> keyRegs;       // the power key's block beside its status byte: kind, edges, latched, enabled
 constexpr uint64_t key = 0x0c4c0000 + 0x20 * 77, sets = 0x18920d00, box = 0x0c300000;
 std::map<uint32_t, std::map<uint32_t, uint8_t>> blocks;      // a channel's block: register -> byte
-uint32_t rd(uint64_t at) { return regs.count(at) ? regs[at] : 0; }
+uint32_t rd(uint64_t at) { if (at == key + 0x18 && keyAsked >= 0x11 && keyAsked <= 0x16) return keyRegs[keyAsked]; return regs.count(at) ? regs[at] : 0; }
+// 2026-12-29, the wait's interrupts (SurfaceWakes.h): the pins' edges, the power key's block and this side's channel to it, and the two
+// lines' masks at the distributor. An edge is seen when the model's time passes with the level changed since the last look at it.
+constexpr uint64_t channel = 0x0c900000 + 0x200 * 77, wakeCfg = 0x0b220000 + 0x110 + 4;
+std::map<uint32_t, bool> lineOn; std::map<uint32_t, uint32_t> pinSeen; std::map<uint32_t, uint8_t> keyRegs; uint8_t keyLatched; bool keyWasDown, keyGate = true, shareFails, stormy;
+struct { void (*call)(void *); void *with; } lineCall[2];
+extern "C" int armcpu_spi_share(uint32_t id, void (*f)(void *), void *c) { assert(id == 240 || id == 778); if (shareFails) return 1; lineCall[id == 778] = {f, c}; lineOn[id] = true; return 0; }
+extern "C" int armcpu_spi_mask(uint32_t id, bool masked) { assert(lineOn.count(id)); lineOn[id] = !masked; return 0; }
+void edges()
+{
+    for (uint32_t p : {2u, 43u, 71u}) {
+        const uint64_t at = 0x0f100000 + p * 0x1000;
+        const uint32_t cfg = rd(at + 8), level = rd(at + 4) & 1, how = cfg >> 2 & 3;
+        if (pinSeen.count(p) && level != pinSeen[p] && cfg & 1 && (cfg >> 5 & 7) == 3 && how & (level ? 1 : 2)) regs[at + 0xc] = 1;
+        pinSeen[p] = level;
+    }
+    const bool down = regs[key + 0x18] & 0x80;
+    if (down && !keyWasDown && keyRegs[0x15] & 0x80 && keyRegs[0x12] & 0x80 && keyRegs[0x11] & 0x80) { keyLatched = 0x80; if (rd(channel + 0x100) & 1 && keyGate) regs[channel + 0x104] |= 0x80; }
+    keyWasDown = down;
+}
+uint32_t modelLine()
+{
+    edges();
+    bool pinCalls = stormy;
+    for (uint32_t p : {2u, 43u, 71u}) pinCalls = pinCalls || (rd(0x0f100000 + p * 0x1000 + 0xc) & 1 && rd(0x0f100000 + p * 0x1000 + 8) & 1);
+    if (lineOn.count(240) && lineOn[240] && pinCalls) return 240;
+    if (lineOn.count(778) && lineOn[778] && rd(channel + 0x104)) return 778;
+    return 1023;
+}
+unsigned modelRests;
+void modelRest(uint64_t until) { ++modelRests; do pass(1920); while (now < until && modelLine() == 1023); }
+std::string saved;                                          // the order of what is switched off and on (SurfaceSave.cpp has its own test)
+int saveLevel;
+extern "C" { int surface_save_set(int l) { saveLevel = l; return 0; } int surface_save_level(void) { return saveLevel; } void surface_save_down(void) { assert(!(rd(0x0f100000 + 18 * 0x1000 + 4) & 2)); saved += 'd'; } void surface_save_up(void) { assert(!(rd(0x0f100000 + 18 * 0x1000 + 4) & 2)); saved += 'u'; }
+int surface_save_wait(void) { return 0; } void surface_save_report(void) { saved += 'r'; } }
 void wr(uint64_t at, uint32_t v)
 {
+    if (at >= channel && at < channel + 0x200) {            // this side's own channel to the key's block: the key's bit alone, one byte at a time
+        const uint32_t r = uint32_t(at - channel);
+        assert(r == 0 || r == 0x10 || r == 0x100 || r == 0x108);
+        if (r == 0x108) { assert(v == 0x80); regs[channel + 0x104] &= ~v; return; }
+        regs[at] = v;
+        if (r) return;
+        const uint32_t to = v >> 4 & 0xff, b = regs[channel + 0x10];
+        assert(!(v & ~0xff0u) && to >= 0x11 && to <= 0x16);
+        if (to == 0x14) { assert(b == 0x80); keyLatched = 0; }
+        else if (to == 0x15) { assert(b == 0x80); keyRegs[0x15] |= b; }
+        else if (to == 0x16) { assert(b == 0x80); keyRegs[0x15] &= uint8_t(~b); }
+        else { assert(((b ^ keyRegs[to]) & 0x7f) == 0); keyRegs[to] = uint8_t(b); }                    // the other seven inputs' bits stay
+        regs[channel + 8] = 1;
+        return;
+    }
+    for (uint32_t p : {2u, 43u, 71u}) if (at == 0x0f100000 + p * 0x1000 + 0xc) { assert(v == 0); regs[at] = 0; return; }
     written.push_back({at, v});
     regs[at] = v;
-    if (at == key) { assert(v >> 27 == 1 && !(v & 0xfu)); regs[key + 8] = nack ? 3 : 1; }
+    if (at == key) { assert(v >> 27 == 1 && !(v & 0xfu)); regs[key + 8] = nack ? 3 : 1; keyAsked = v >> 4 & 0xff; }
     // Other blocks of the power chips, for the wide look: a channel answers when the test gave it bytes, and only ever a read.
     if (at != key && at >= 0x0c4c0000 && at < 0x0c4c0000 + 0x40000 && (at - 0x0c4c0000) % 0x20 == 0) {
         assert(v >> 27 == 1 && !(v & 0xfu));
@@ -81,8 +132,8 @@ extern "C" uint32_t surface_cover_listen(int begin, uint32_t *heard) { if (begin
 extern "C" { int surface_display_off = 1, surface_volume_swap = 0; }
 uint32_t gSleepAckTimeout = 0;
 
-void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; }
-void press(bool down) { regs[key + 0x18] = down ? 0x80 : 0; }
+void pin(unsigned n, bool level) { uint32_t &v = regs[0x0f100000 + n * 0x1000 + 4]; v = (v & ~1u) | level; edges(); }
+void press(bool down) { regs[key + 0x18] = down ? 0x80 : 0; edges(); }
 bool lit() { return regs[0x0f100000 + 18 * 0x1000 + 4] & 2; }
 // The CPU driver's wait: how many seconds until something ends it, at most `most`.
 unsigned sleepFor(unsigned most)
@@ -211,6 +262,47 @@ int main()
     // A sleep called off: the light that went out at the announcement is on again.
     assert(lit()); sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0); assert(!lit());
     sleepWake(nullptr, nullptr, kIOMessageSystemWillNotSleep, nullptr, nullptr, 0); assert(lit() && surface_sleep_phase() == 0 && strstr(lines, "the controller's line: display told off 0"));
+
+    // 2026-12-29, the wait with interrupts (SurfaceWakes.h) and the rest of the machine off (SurfaceSave.cpp). Level 0 until here: nothing was
+    // set up, and what is switched off was asked at every sleep (its own level said nothing to do).
+    assert(!gWakes.tried && lineOn.empty() && !saved.empty() && saved.find("dd") == std::string::npos);
+    { // the level comes with nothing of it: no line at the distributor to be had
+        press(false); shareFails = true; saveLevel = 1; saved.clear(); lines[0] = 0;
+        sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+        assert(gWakes.tried && !gWakes.pinLine && !gWakes.keyLine && saved.empty());
+        world = [] {}; press(false); after({{35, [] { press(true); }}, {37, [] { press(false); }}}); assert(sleepFor(60) == 3 && gLast == Key && saved == "du" && gWakes.looks > 100);
+        sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); assert(saved == "dur");
+        shareFails = false; gWakes = Wakes{};
+    }
+    regs[0x0c42a000 + 4 * 77] = 0; regs[wakeCfg] = 0xc; keyRegs = {{0x11, 0x3f}, {0x12, 0x05}, {0x13, 0x85}, {0x15, 0x01}};
+    regs[0x0f100000 + 2 * 0x1000 + 8] = 0x2c0; regs[0x0f100000 + 43 * 0x1000 + 8] = 0xe2; regs[0x0f100000 + 71 * 0x1000 + 8] = 0;
+    const auto keyAtRest = keyRegs; lines[0] = 0;
+    sleepWake(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+    assert(gWakes.pinLine && gWakes.keyLine && !lineOn[240] && !lineOn[778]);                           // masked while awake
+    assert(strstr(lines, "interrupts for the wait: pins 1, power key 1 (its channel 77 is this side's), the wake-up controller's setting for it c"));
+    auto asBefore = [&] { return keyRegs == keyAtRest && !lineOn[240] && !lineOn[778] && regs[0x0f100000 + 2 * 0x1000 + 8] == 0x2c0 && regs[0x0f100000 + 43 * 0x1000 + 8] == 0xe2 && !regs[0x0f100000 + 71 * 0x1000 + 8] && !regs[channel + 0x100]; };
+    // Nothing happens for a minute: ten looks a second, no more. Then each of the reasons, seen by its interrupt within a millisecond or so.
+    world = [] {}; press(false); after({}); assert(sleepFor(60) == 60 && gWakes.looks == 540 && gLast == Nothing && !gWakes.calls[0] && !gWakes.calls[1] && asBefore());
+    auto by = [&](uint32_t reason, unsigned line) { return gLast == reason && gWakes.first == 1 && gWakes.calls[line] && asBefore(); };
+    world = [] {}; press(false); after({{35, [] { press(true); }}, {36, [] { press(false); }}}); assert(sleepFor(60) == 3 && by(Key, 1));
+    pin(2, false); world = [] {}; press(false); after({{42, [] { pin(2, true); }}}); assert(sleepFor(60) == 4 && by(Cover, 0));
+    world = [] {}; press(false); after({{20, [] { pin(2, false); }}, {80, [] { pin(2, true); }}}); assert(sleepFor(60) == 8 && by(Cover, 0) && gWakes.calls[0] == 2 && gWakes.idle[0] == 1);   // closing alone does not wake
+    world = [] {}; press(false); after({{11, [] { pin(43, false); }}}); assert(sleepFor(60) == 1 && by(Touch, 0)); pin(43, true);
+    pin(2, false); world = [] {}; press(false); after({{11, [&] { pin(43, now - at >= 15 * second / 10); }}}); assert(sleepFor(20) == 20 && gLast == Nothing && gWakes.calls[0] == 1 && asBefore());   // the closed cover presses on the screen
+    pin(2, true); surface_sleep_held(1);                                                               // with the cover's port to be emptied: fifty looks again
+    world = [] {}; press(false); after({{15, [] { pin(71, true); }}}); assert(sleepFor(60) == 1 && by(Keys, 0) && gWakes.looks > 60); pin(71, false); surface_sleep_held(0);
+    // The wake-up controller keeps the key's interrupt back: the look sees the key, and the log says so.
+    keyGate = false; world = [] {}; press(false); after({{35, [] { press(true); }}, {38, [] { press(false); }}}); assert(sleepFor(60) == 3 && gLast == Key && gWakes.first == 2 && !gWakes.calls[1] && asBefore()); keyGate = true;
+    lines[0] = 0; saved.clear(); gWakes.report(); assert(strstr(lines, "power key 0 times (0 without; set up 0)") && strstr(lines, "seen by a look"));
+    // A line that calls without end is switched off after two hundred times, and the looks go on, fifty a second.
+    stormy = true; world = [] {}; press(false); after({{35, [] { press(true); }}, {37, [] { press(false); }}}); assert(sleepFor(60) == 3 && gLast == Key && gWakes.calls[0] == Wakes::kMost && !gWakes.pinsLive && asBefore()); stormy = false;
+    // The power chip does not answer: the key by the look, everything as it was.
+    nack = true; world = [] {}; press(false); after({{25, [] { nack = false; }}, {35, [] { press(true); }}, {37, [] { press(false); }}}); assert(sleepFor(60) >= 3 && gLast == Key && gWakes.keyWhy == -1 && !gWakes.keyLive && asBefore());
+    // A line that calls while the system runs is masked and counted.
+    lineOn[240] = true; lineCall[0].call(lineCall[0].with); assert(!lineOn[240] && gWakes.awake == 1);
+    world = [] {}; saveLevel = 0; sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); assert(saved == "dudur");
+    // The key's channel is another owner's: only the pins.
+    gWakes = Wakes{}; regs[0x0c42a000 + 4 * 77] = 3; gWakes.prepare(gKeyChannel); assert(gWakes.pinLine && !gWakes.keyLine); regs[0x0c42a000 + 4 * 77] = 0;
 
     // A supply: on, voltage, full strength, in that order, in the second set, and the set given back.
     auto put16 = [](uint32_t o, uint16_t v) { uint32_t &w = regs[0x81c60000 + (o & ~3u)]; w = o & 2 ? (w & 0xffff) | uint32_t(v) << 16 : (w & 0xffff0000) | v; };

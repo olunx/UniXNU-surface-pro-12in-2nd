@@ -375,6 +375,7 @@ void worker(void *, wait_result_t)
     tryLanes();
     unsigned failed = 0;
     for (;;) {
+        if (gState == -9) thread_terminate(current_thread());   // its clocks did not come back after a sleep (surface_usb_port_rest)
         const uint32_t pause = usb_hid_service(&gUsb);
         if (!pause) {
             explain();
@@ -594,6 +595,83 @@ extern "C" void surface_usb_input_report(void)
     if (gUsb.fast_wanted || gUsb.fast_links || gUsb.fast_misses)
         IOLog("Surface input: fast lanes: wanted=%u up=%u links=%u without one=%u lost soon=%u\n", gUsb.fast_wanted, gUsb.lanes, gUsb.fast_links, gUsb.fast_misses,
               gUsb.fast_lost);
+}
+
+// ---- This port at rest for a sleep of the system (kern.surface_sleep_save=2 and up, SurfaceSave.cpp) -----------------------------------------------
+// Only with nothing plugged in: the controller is stopped, both of its PHYs may suspend, and its two fast clocks go off (Linux's gcc-glymur.c:
+// the core's and the one to memory). Its power domain and so its registers stay, and after the wake it runs on where it was. Called on
+// the last core with interrupts masked; the thread above stands still meanwhile. While the clocks are off nothing may touch the registers.
+namespace {
+constexpr uint64_t kGcc = 0x00100000;
+struct PortClocks { uint32_t core, bus; };
+constexpr PortClocks kPortClocks[] = {{0x3f030, 0x3f00c}, {0xe2024, 0xe2004}};
+constexpr uint32_t kUsb2Phy = 0xc200, kUsb3Phy = 0xc2c0, kUsb2Suspend = 1u << 6, kUsb3Suspend = 1u << 17;
+volatile uint32_t *gPortClocks;
+struct PortNap { int why; uint32_t usb2, usb3; unsigned us; bool down; } gPortNap;
+bool branch(uint32_t offset, bool on)
+{
+    volatile uint32_t *at = gPortClocks + (offset & 0xfff) / 4;
+    *at = on ? *at | 1u : *at & ~1u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (unsigned n = 0; n < 200; ++n) {
+        if (((*at >> 31) == 0) == on) return true;
+        IODelay(5);
+    }
+    return false;
+}
+}
+extern "C" int surface_usb_port_rest_ready(void)
+{
+    if (gPortClocks) return 0;
+    if (gState != 1 || gIndex > 1) return -1;
+    IODeviceMemory *memory = IODeviceMemory::withRange(kGcc + (kPortClocks[gIndex].core & ~0xfffu), 0x1000);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (memory) memory->release();
+    if (!map) return -1;
+    gPortClocks = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+    return 0;
+}
+// 0 done, -1 not running or not made ready, -2 something is plugged in, -3 it did not stop, -4 a clock did not come back (told; tried twice).
+extern "C" int surface_usb_port_rest(int rest)
+{
+    PortNap &n = gPortNap;
+    if (rest) {
+        n.down = false;
+        if (gState != 1 || !gUsbState || !gPortClocks || !gUsb.running) return n.why = -1;
+        if (gAttached || gUsb.root_port || gUsb.lanes) return n.why = -2;
+        struct xhci &x = gUsb.controller;
+        xhci_stop(&x);
+        if (xhci_running(&x)) return n.why = -3;
+        const uintptr_t base = gRegisters->getVirtualAddress();
+        n.usb2 = xhci_rd32(base + kUsb2Phy);
+        n.usb3 = xhci_rd32(base + kUsb3Phy);
+        xhci_wr32(base + kUsb2Phy, n.usb2 | kUsb2Suspend);
+        xhci_wr32(base + kUsb3Phy, n.usb3 | kUsb3Suspend);
+        (void)xhci_rd32(base + kUsb3Phy);
+        IODelay(50);
+        (void)branch(kPortClocks[gIndex].bus, false);
+        (void)branch(kPortClocks[gIndex].core, false);
+        n.down = true;
+        return n.why = 0;
+    }
+    if (!n.down) return 0;
+    n.down = false;
+    const bool core = branch(kPortClocks[gIndex].core, true) || branch(kPortClocks[gIndex].core, true);
+    const bool bus = branch(kPortClocks[gIndex].bus, true) || branch(kPortClocks[gIndex].bus, true);
+    if (!core || !bus) {                                     // its registers must not be touched: the port is given up until the next start
+        gState = -9;
+        return n.why = -4;
+    }
+    const uintptr_t base = gRegisters->getVirtualAddress();
+    xhci_wr32(base + kUsb2Phy, n.usb2);
+    xhci_wr32(base + kUsb3Phy, n.usb3);
+    struct xhci &x = gUsb.controller;
+    xhci_wr32(x.op, xhci_rd32(x.op) | 1u);
+    return 0;
+}
+extern "C" void surface_usb_port_rest_report(void)
+{
+    IOLog("Surface save: the other USB port: %s (%d)\n", gPortNap.why == -4 ? "ITS CLOCKS DID NOT COME BACK" : gPortNap.why ? "left on" : "rested and runs again", gPortNap.why);
 }
 
 extern "C" void surface_usb_input_probe(void)

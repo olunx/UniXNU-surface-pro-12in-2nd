@@ -86,6 +86,8 @@ IOLock *ioLock;
 uint64_t firstSector;
 uint64_t endSector;
 bool storageReady;
+uint64_t arenaBus;                                         // where the controller sees the arena, for a start after a sleep
+struct DiskNap { int why, wake; unsigned starts, stopUs, startUs; bool down, lost; } diskNap;
 // The controllers that answered and are clocked (bit n), and the one the disk took: the other is for input devices.
 unsigned usableControllers, diskController = kXhciCount, spareController = kXhciCount;
 bool busy;
@@ -137,9 +139,13 @@ extern "C" void xhci_wr64(uintptr_t address, uint64_t value)
     *reinterpret_cast<volatile uint64_t *>(address) = value;
 }
 
+// With interrupts masked (the last core on its way into a sleep or out of it, surface_disk_rest) nothing may block.
+extern "C" boolean_t ml_get_interrupts_enabled(void);
 extern "C" void xhci_delay_us(uint64_t us)
 {
-    if (us >= 1000) {
+    if (us >= 1000 && !ml_get_interrupts_enabled()) {
+        for (; us >= 1000; us -= 1000) IODelay(1000);
+    } else if (us >= 1000) {
         IOSleep(static_cast<unsigned>(us / 1000));
         us %= 1000;
     }
@@ -332,6 +338,7 @@ bool yogaUsbStart(const char **reason)
         return false;
     }
     auto *memory = static_cast<uint8_t *>(arena->getBytesNoCopy());
+    arenaBus = bus;
     surface_usb3_describe(0, "at hand-off");
     if (usableControllers & 2u) surface_usb3_describe(1, "at hand-off");
     // SuperSpeed for the system disk (surface-usb3 bit 0). The way round the firmware had set is tried first, then the other; if
@@ -1393,6 +1400,49 @@ void yogaSampleReport()
 
 // For the sleep's record (SurfaceSleep.cpp, switch nap): the system disk's speed code and its controller's two ports as they are now
 // (bits 5 to 8 of a port's word are the link's state: 0 in use, 3 suspended). Read only; 0 when the system is on the internal disk.
+// The USB system disk for the length of a sleep (kern.surface_sleep_save=3 and up, SurfaceSave.cpp): its cache written out, its link to rest; and
+// back: the link, a word with the disk, and if either fails the start of the controller as at boot, four times at most. On the last core with
+// interrupts masked, every program stopped. 0 done; -1 not this disk, -2 not a fast link, -3 in use, others the step that failed: it stays up.
+extern "C" int surface_disk_rest(int rest);
+extern "C" int surface_disk_rest(int rest)
+{
+    DiskNap &n = diskNap;
+    const uint64_t began = xhci_now_us();
+    if (rest) {
+        n.wake = 0;
+        n.starts = 0;
+        if (!storageReady || disk.inner || n.lost) return n.why = -1;
+        if (storage.device.speed < 4) return n.why = -2;
+        if (!claimBus()) return n.why = -3;                 // held until the wake
+        n.why = yoga_usb_msc_rest(&storage);
+        n.stopUs = static_cast<unsigned>(xhci_now_us() - began);
+        n.down = !n.why;
+        if (!n.why) return 0;
+    } else if (!n.down) return 0;
+    n.wake = yoga_usb_msc_wake(&storage);
+    for (n.starts = 0; n.wake && n.starts < 4;) {
+        ++n.starts;
+        yoga_usb_msc_fast_ms = 0;
+        const uint32_t sectors = disk.sectors;
+        n.wake = yoga_usb_msc_start(&storage, registers->getVirtualAddress(), static_cast<uint8_t *>(arena->getBytesNoCopy()), arenaBus, kArenaBytes);
+        if (!n.wake && storage.sectors != sectors) n.wake = -20;
+        disk.buffer = storage.buffer;
+    }
+    n.lost = n.wake != 0;
+    n.down = false;
+    n.startUs = static_cast<unsigned>(xhci_now_us() - began);
+    releaseBus();
+    return rest ? n.why : n.wake;
+}
+extern "C" void surface_disk_rest_report(void);
+extern "C" void surface_disk_rest_report(void)
+{
+    const DiskNap &n = diskNap;
+    IOLog("Surface save: system disk: %s (%d), to rest in %u us, back in %u us (%d), starts of its controller %u, ports %x %x\n",
+          n.lost ? "DID NOT COME BACK" : n.why ? "left on" : "rested and is back", n.why, n.stopUs, n.startUs, n.wake, n.starts,
+          storageReady && !disk.inner ? xhci_portsc(&storage.controller, 1) : 0, storageReady && !disk.inner ? xhci_portsc(&storage.controller, 2) : 0);
+}
+
 extern "C" unsigned surface_usb_disk_ports(uint32_t out[3]);
 extern "C" unsigned surface_usb_disk_ports(uint32_t out[3])
 {

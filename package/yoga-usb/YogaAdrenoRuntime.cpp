@@ -1736,7 +1736,8 @@ static void surfaceCacheSlice(Wr &&wr, Rd &&rd) {
     if (!gSurfaceCacheSlice1) return;
     uint32_t cntl0 = 0, cntl1 = 0;
     SurfaceGpuGmu::cacheSliceRegs(wr, rd, gSurfaceCacheSlice1, cntl0, cntl1);
-    IOLog("Surface GPU live: system cache slice %u named to the bus interface; read back %x %x\n", gSurfaceCacheSlice1 - 1u, cntl0, cntl1);
+    if (ml_get_interrupts_enabled())                        // not in the start after a sleep, which runs with them masked
+        IOLog("Surface GPU live: system cache slice %u named to the bus interface; read back %x %x\n", gSurfaceCacheSlice1 - 1u, cntl0, cntl1);
 }
 
 void surfaceStage(uint32_t n, const char *name) {
@@ -1801,6 +1802,50 @@ void surfaceDescribeHang() {
     }
 }
 
+// The core's registers, its ring and its command processor, after a reset (below) or with its power back after a sleep (surface_gpu_rest).
+// `completed` is the fence the ring goes on from. Nothing in it sleeps. *step names what it was at when it failed.
+IOReturn surfaceCoreAgain(NativeAdrenoRing *ring, uint32_t completed, bool *gated, const char **step) {
+    auto wr = [](uint32_t dw, uint32_t v) { gpuWr(dw, v); };
+    auto rd = [](uint32_t dw) { return gpuRd(dw); };
+    surfaceCacheSlice(wr, rd);
+    gSurfaceGmemProtect = SurfaceGpuGmu::hwInitRegs(wr, rd);
+    gpuWr(kA8xxRbbmIntClear, 0xffffffffu);
+    gpuWr(kA8xxRbbmInt0Mask, 0u);
+    gpuWr64(SurfaceGpuGmu::kCpSqeInstrBase, gGpuBuffers[0].iova);
+    gpuWr64(SurfaceGpuGmu::kCpAqeInstrBase0, gGpuBuffers[5].iova);
+    *step = "ring";
+    IOReturn status = ring->restart(completed);
+    if (status) return status;
+    gpuWr64(SurfaceGpuGmu::kCpRbRptrAddrBv, gGpuBuffers[2].iova + 8u);
+    gpuWr(SurfaceGpuGmu::kCpSqeCntl, 1u);
+
+    // CP_ME_INIT without a fence of its own: the numbers belong to the jobs that are replayed next.
+    static const NativeAdrenoRingIo rio{nullptr, ringWrite, ringRead, ringBarrier, nullptr, nullptr};
+    static const NativeAdrenoRingClock clock{nullptr, ringNow, ringIdle};
+    const NativeAdrenoCpInitConfig cfg{gGpuBuffers[0].iova, gGpuBuffers[3].iova, 1u, gGpuBuffers[5].iova};
+    NativeAdrenoCpInit init;
+    uint32_t fence = 0;
+    status = init.run(&rio, ring, &cfg, &fence, false);
+    if (!status) status = ring->idle(&clock, 1000000u);
+    *step = "cp init";
+    if (status) return status;
+    gpuWr(SurfaceGpuGmu::kSecvidTrustCntl, 0u);
+    *step = "secure exit";
+    if (gpuRd(SurfaceGpuGmu::kSecvidTrustCntl)) return kIOReturnNotPermitted;
+    gpuWr(SurfaceGpuGmu::kApertureHost, SurfaceGpuGmu::kPipeBr << 12);
+    gpuWr(SurfaceGpuGmu::kRbGmemProtect, gSurfaceGmemProtect);
+    gpuWr(SurfaceGpuGmu::kApertureHost, 0u);
+
+    unsigned wantHwcg = 1u;
+    PE_parse_boot_argn("surface-gpu-hwcg", &wantHwcg, sizeof(wantHwcg));
+    uint32_t p2s = 0;
+    *gated = wantHwcg && SurfaceGpuGmu::enableHwcg(wr, rd, [](unsigned us) { IODelay(us); }, p2s);
+    if (gSurfaceUnitsOn) surfaceSelectUnits();
+    *step = "interrupt mask";
+    if (gGpuIrqAttached && gIrq.programMask(nullptr)) return kIOReturnIOError;
+    return kIOReturnSuccess;
+}
+
 // The core after a hang, without its power domain or the GMU being touched: what a8xx_recover and a6xx_gpu_sw_reset do in Linux
 // (command processor stopped, bus traffic stopped and acknowledged, RBBM_SW_RESET_CMD held for 100 us), then the registers of the
 // first start again. Snapintosh runs the same order on the X2-90 (compat/adreno-ib.c, MIT). GPU_SET stays held, so the GMU keeps the
@@ -1833,40 +1878,10 @@ IOReturn surfaceGpuRestart(void *, NativeAdrenoRing *ring, uint32_t completed) {
     IODelay(10);
     if (gpuRd(SurfaceGpuGmu::kCpSqeCntl) & 3u) return failed("reset", kIOReturnNotResponding);
 
-    auto wr = [](uint32_t dw, uint32_t v) { gpuWr(dw, v); };
-    auto rd = [](uint32_t dw) { return gpuRd(dw); };
-    surfaceCacheSlice(wr, rd);
-    gSurfaceGmemProtect = SurfaceGpuGmu::hwInitRegs(wr, rd);
-    gpuWr(kA8xxRbbmIntClear, 0xffffffffu);
-    gpuWr(kA8xxRbbmInt0Mask, 0u);
-    gpuWr64(SurfaceGpuGmu::kCpSqeInstrBase, gGpuBuffers[0].iova);
-    gpuWr64(SurfaceGpuGmu::kCpAqeInstrBase0, gGpuBuffers[5].iova);
-    IOReturn status = ring->restart(completed);
-    if (status) return failed("ring", status);
-    gpuWr64(SurfaceGpuGmu::kCpRbRptrAddrBv, gGpuBuffers[2].iova + 8u);
-    gpuWr(SurfaceGpuGmu::kCpSqeCntl, 1u);
-
-    // CP_ME_INIT without a fence of its own: the numbers belong to the jobs that are replayed next.
-    static const NativeAdrenoRingIo rio{nullptr, ringWrite, ringRead, ringBarrier, nullptr, nullptr};
-    static const NativeAdrenoRingClock clock{nullptr, ringNow, ringIdle};
-    const NativeAdrenoCpInitConfig cfg{gGpuBuffers[0].iova, gGpuBuffers[3].iova, 1u, gGpuBuffers[5].iova};
-    NativeAdrenoCpInit init;
-    uint32_t fence = 0;
-    status = init.run(&rio, ring, &cfg, &fence, false);
-    if (!status) status = ring->idle(&clock, 1000000u);
-    if (status) return failed("cp init", status);
-    gpuWr(SurfaceGpuGmu::kSecvidTrustCntl, 0u);
-    if (gpuRd(SurfaceGpuGmu::kSecvidTrustCntl)) return failed("secure exit", kIOReturnNotPermitted);
-    gpuWr(SurfaceGpuGmu::kApertureHost, SurfaceGpuGmu::kPipeBr << 12);
-    gpuWr(SurfaceGpuGmu::kRbGmemProtect, gSurfaceGmemProtect);
-    gpuWr(SurfaceGpuGmu::kApertureHost, 0u);
-
-    unsigned wantHwcg = 1u;
-    PE_parse_boot_argn("surface-gpu-hwcg", &wantHwcg, sizeof(wantHwcg));
-    uint32_t p2s = 0;
-    const bool gated = wantHwcg && SurfaceGpuGmu::enableHwcg(wr, rd, [](unsigned us) { IODelay(us); }, p2s);
-    if (gSurfaceUnitsOn) surfaceSelectUnits();
-    if (gGpuIrqAttached && gIrq.programMask(nullptr)) return failed("interrupt mask", kIOReturnIOError);
+    bool gated = false;
+    const char *step = "";
+    const IOReturn status = surfaceCoreAgain(ring, completed, &gated, &step);
+    if (status) return failed(step, status);
     gSurfaceRestarts = gSurfaceRestarts + 1u;
     IOLog("Surface GPU restart: #%u done, going on after fence %u (bus %x, gating %u, busy %x)\n", gSurfaceRestarts, completed,
           unsigned(halted), unsigned(gated), gpuRd(kA8xxRbbmStatus));
@@ -2046,61 +2061,18 @@ void surfaceStartClock() {
     if (kernel_thread_start(surfaceClockThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
 
-bool surfaceLiveBringup() {
-    native_adreno_vm_now_us = vmNowUs;
-
-    surfaceStage(1u, "map");
-    gCcMap = mapRange(kGpuccBase, kSurfaceCcSize, kIOMapInhibitCache, 0);
-    gSmmuMap = mapRange(kSmmuBase, kSmmuSize, kIOMapInhibitCache, 0);
-    gGpuMap = mapRange(kGpuBase, kGpuSize, kIOMapInhibitCache, 0);
-    gSurfaceGccMap = mapRange(0x00171000u, 0x1000u, kIOMapInhibitCache, 0);
-    gSurfaceCxMap = mapRange(0x03d9e000u, 0x2000u, kIOMapInhibitCache, kIOMapReadOnly);
-    auto *cmdDbMap = mapRange(kCmdDbBase, kCmdDbSize, kIOMapWriteCombineCache, kIOMapReadOnly);
-    const bool dmaOk = gCcMap && gSmmuMap && gGpuMap && gSurfaceGccMap && gSurfaceCxMap && cmdDbMap &&
-                       gCb1Pt.alloc(128u * 1024u, true) && gGmuMisc.alloc(64u * 1024u, true) &&
-                       gSurfaceGmuDebug.alloc(SurfaceGpuGmu::kDebugSize, true) &&
-                       gIcache.alloc(SurfaceGpuGmu::kIcacheSize, false);
-    if (!dmaOk) {
-        IOLog("Surface GPU live: alloc/map failed cc=%u smmu=%u gpu=%u gcc=%u cx=%u cmddb=%u\n",
-              unsigned(gCcMap != nullptr), unsigned(gSmmuMap != nullptr), unsigned(gGpuMap != nullptr),
-              unsigned(gSurfaceGccMap != nullptr), unsigned(gSurfaceCxMap != nullptr), unsigned(cmdDbMap != nullptr));
-        if (cmdDbMap) cmdDbMap->release();
-        return false;
-    }
-    gCc = reinterpret_cast<volatile uint32_t *>(gCcMap->getVirtualAddress());
-    gSmmu = reinterpret_cast<volatile uint32_t *>(gSmmuMap->getVirtualAddress());
-    gGpu = reinterpret_cast<volatile uint32_t *>(gGpuMap->getVirtualAddress());
-    auto *gcc = reinterpret_cast<volatile uint32_t *>(gSurfaceGccMap->getVirtualAddress());
-    auto *cx = reinterpret_cast<volatile const uint32_t *>(gSurfaceCxMap->getVirtualAddress());
-    auto *cmdDb = reinterpret_cast<volatile const uint32_t *>(cmdDbMap->getVirtualAddress());
-
-    // Stage 2: GMU cold boot, HFI start and GX power-on, left running (SurfaceGpuGmu mode 4).
-    surfaceStage(2u, "gmu");
-    SurfaceGmuArena arena = {};
-    surfaceChoosePoints(arena);
-    arena.cb1TablesVa = gCb1Pt.va;
-    arena.cb1TablesPa = gCb1Pt.pa;
-    arena.cb1TablesBytes = gCb1Pt.bytes;
-    arena.miscVa = gGmuMisc.va;
-    arena.miscPa = gGmuMisc.pa;
-    arena.debugVa = gSurfaceGmuDebug.va;
-    arena.debugPa = gSurfaceGmuDebug.pa;
-    arena.icacheVa = gIcache.va;
-    arena.icacheBytes = gIcache.bytes;
-    // 2026-12-27, switch gc: the GPU's two slices of the chip's system cache, as Linux gives them (SurfaceLlcc.cpp), before the GPU
-    // starts; gc:2 stops after the cache controller's side and tells the GPU nothing. The default since it ran on the machine
-    // (build e534c46, boot 43 of 2026-12-28: "both of the GPU's slices are in use", 812 s of use with no hang and no restart of the
-    // GPU, and the owner saw no fault in the picture); surface-gc=0 leaves the cache as the firmware left it.
-    const unsigned cacheAsked = surface_switch_get("gc", 1u);
-    const unsigned cacheSlice1 = cacheAsked ? surface_llcc_gpu_start() : 0u;
-    gSurfaceCacheSlice1 = cacheAsked == 1u ? cacheSlice1 : 0u;
+SurfaceGmuArena gSurfaceArena;
+volatile const uint32_t *gSurfaceCmdDb = nullptr;
+// The GMU's start with everything it needs, for the first start (mode 4) and for the one after a sleep (mode 5, surface_gpu_rest).
+void surfaceGmuStart(unsigned mode) {
+    const SurfaceGmuArena &arena = gSurfaceArena;
     uint32_t gmuLen = 0, sqeLen = 0, aqeLen = 0;
     const uint8_t *gmuFw = surface_gen80100_fw(0u, &gmuLen);
     const uint8_t *sqeFw = surface_gen80100_fw(1u, &sqeLen);
     const uint8_t *aqeFw = surface_gen80100_fw(2u, &aqeLen);
     SurfaceGmuReport &rep = gSurfaceGmuRep;
     SurfaceGpuGmu::run(
-        4u, arena, gmuFw, gmuLen, sqeFw, sqeLen, aqeFw, aqeLen,
+        mode, arena, gmuFw, gmuLen, sqeFw, sqeLen, aqeFw, aqeLen,
         [](uint32_t off, uint32_t &v, uint64_t &esr) {
             if (off >= kSurfaceCcSize) { v = ~0u; esr = 0; return false; }
             return yoga_safe_mmio_rd32(gCc + off / 4u, &v, &esr);
@@ -2125,29 +2097,128 @@ bool surfaceLiveBringup() {
             if (off >= kSmmuSize) { esr = 0; return false; }
             return yoga_safe_mmio_wr32(gSmmu + off / 4u, v, &esr);
         },
-        [gcc](uint32_t off, uint32_t &v, uint64_t &esr) {
+        [](uint32_t off, uint32_t &v, uint64_t &esr) {
             if (off >= 0x1000u) { v = ~0u; esr = 0; return false; }
-            return yoga_safe_mmio_rd32(gcc + off / 4u, &v, &esr);
+            return yoga_safe_mmio_rd32(reinterpret_cast<volatile uint32_t *>(gSurfaceGccMap->getVirtualAddress()) + off / 4u, &v, &esr);
         },
-        [gcc](uint32_t off, uint32_t v, uint64_t &esr) {
+        [](uint32_t off, uint32_t v, uint64_t &esr) {
             if (off != 0x10u) { esr = 0; return false; }
-            return yoga_safe_mmio_wr32(gcc + off / 4u, v, &esr);
+            return yoga_safe_mmio_wr32(reinterpret_cast<volatile uint32_t *>(gSurfaceGccMap->getVirtualAddress()) + off / 4u, v, &esr);
         },
-        [cx](uint32_t off, uint32_t &v, uint64_t &esr) {
+        [](uint32_t off, uint32_t &v, uint64_t &esr) {
             if (off >= 0x2000u) { v = ~0u; esr = 0; return false; }
-            return yoga_safe_mmio_rd32(cx + off / 4u, &v, &esr);
+            return yoga_safe_mmio_rd32(reinterpret_cast<volatile const uint32_t *>(gSurfaceCxMap->getVirtualAddress()) + off / 4u, &v, &esr);
         },
-        [cmdDb](uint32_t off, uint32_t &v, uint64_t &esr) {
+        [](uint32_t off, uint32_t &v, uint64_t &esr) {
             if (off >= kCmdDbSize) { v = ~0u; esr = 0; return false; }
-            return yoga_safe_mmio_rd32(cmdDb + off / 4u, &v, &esr);
+            return yoga_safe_mmio_rd32(gSurfaceCmdDb + off / 4u, &v, &esr);
         },
         [](uint32_t off) { return gIcache.pagePa(off); },
         [](const void *va, size_t len) { cleanVa(va, len); },
         [](unsigned us) { IODelay(us); },
         [](const char *) {},
         rep);
-    cmdDbMap->release();
-    cmdDbMap = nullptr;
+}
+
+// ---- Off for a sleep of the system (kern.surface_sleep_save=2 and up, SurfaceSave.cpp) ------------------------------------------------------
+// This port asks the GMU for the core at its start and never lets go (GPU_SET), so the core has its power and at least 410 MHz all the time, also
+// while the system sleeps. For the length of a sleep it is let go: SurfaceGpuGmu::rest, then the start from the GMU on. Both are called by the
+// CPU driver's wait, on the one core that is left, with interrupts masked and every program stopped: nobody else can want the core in between.
+// The I/O memory unit keeps its state (its power domain stays), so page tables and the driver's idea of them go on.
+struct SurfaceGpuNap { SurfaceGpuGmu::Rest off; uint32_t fence, tries, stopUs, startUs; int32_t why; const char *phase, *step; bool down, lost; } gSurfaceNap;
+
+int32_t surfaceGpuDown() {
+    SurfaceGpuNap &n = gSurfaceNap;
+    static const NativeAdrenoRingClock clock{nullptr, ringNow, ringIdle};
+    if (!__atomic_load_n(&gLiveActive, __ATOMIC_ACQUIRE) || !gPublished || !gSurfaceCmdDb || n.lost) return -1;
+    const uint32_t last = gRing.completedFence() + gRing.outstanding();
+    uint32_t seen = 0;
+    if (gRing.idle(&clock, 50000u)) return -2;              // something is still being drawn: the core stays on for this sleep
+    if (gRing.fenceValue(&seen) || seen != last) return -3;
+    n.fence = last;
+    gpuWr(kA8xxRbbmInt0Mask, 0u);
+    n.off = SurfaceGpuGmu::rest(
+        gGmuMisc.va + 0x8000u, [](uint32_t dw) { return gpuRd(dw); }, [](uint32_t dw, uint32_t v) { gpuWr(dw, v); },
+        [](const void *va, size_t len) { cleanVa(va, len); }, [](unsigned us) { IODelay(us); }, gSurfaceGmuRep);
+    n.down = true;
+    return 0;
+}
+
+int32_t surfaceGpuUp() {
+    SurfaceGpuNap &n = gSurfaceNap;
+    for (n.tries = 1; n.tries <= 3u; ++n.tries) {
+        surfaceGmuStart(5u);
+        n.phase = gSurfaceGmuRep.phase;
+        n.step = "power";
+        if (strcmp(n.phase, "gx-held") != 0 || gSurfaceGmuRep.faultCount) continue;
+        bool gated = false;
+        if (!surfaceCoreAgain(&gRing, n.fence, &gated, &n.step)) {
+            gSurfaceClock.now = gSurfaceArena.start;
+            n.step = "done";
+            n.down = false;
+            return 0;
+        }
+        n.off = SurfaceGpuGmu::rest(
+            gGmuMisc.va + 0x8000u, [](uint32_t dw) { return gpuRd(dw); }, [](uint32_t dw, uint32_t v) { gpuWr(dw, v); },
+            [](const void *va, size_t len) { cleanVa(va, len); }, [](unsigned us) { IODelay(us); }, gSurfaceGmuRep);
+    }
+    n.lost = true;
+    return -4;
+}
+
+bool surfaceLiveBringup() {
+    native_adreno_vm_now_us = vmNowUs;
+
+    surfaceStage(1u, "map");
+    gCcMap = mapRange(kGpuccBase, kSurfaceCcSize, kIOMapInhibitCache, 0);
+    gSmmuMap = mapRange(kSmmuBase, kSmmuSize, kIOMapInhibitCache, 0);
+    gGpuMap = mapRange(kGpuBase, kGpuSize, kIOMapInhibitCache, 0);
+    gSurfaceGccMap = mapRange(0x00171000u, 0x1000u, kIOMapInhibitCache, 0);
+    gSurfaceCxMap = mapRange(0x03d9e000u, 0x2000u, kIOMapInhibitCache, kIOMapReadOnly);
+    auto *cmdDbMap = mapRange(kCmdDbBase, kCmdDbSize, kIOMapWriteCombineCache, kIOMapReadOnly);
+    const bool dmaOk = gCcMap && gSmmuMap && gGpuMap && gSurfaceGccMap && gSurfaceCxMap && cmdDbMap &&
+                       gCb1Pt.alloc(128u * 1024u, true) && gGmuMisc.alloc(64u * 1024u, true) &&
+                       gSurfaceGmuDebug.alloc(SurfaceGpuGmu::kDebugSize, true) &&
+                       gIcache.alloc(SurfaceGpuGmu::kIcacheSize, false);
+    if (!dmaOk) {
+        IOLog("Surface GPU live: alloc/map failed cc=%u smmu=%u gpu=%u gcc=%u cx=%u cmddb=%u\n",
+              unsigned(gCcMap != nullptr), unsigned(gSmmuMap != nullptr), unsigned(gGpuMap != nullptr),
+              unsigned(gSurfaceGccMap != nullptr), unsigned(gSurfaceCxMap != nullptr), unsigned(cmdDbMap != nullptr));
+        if (cmdDbMap) cmdDbMap->release();
+        return false;
+    }
+    gCc = reinterpret_cast<volatile uint32_t *>(gCcMap->getVirtualAddress());
+    gSmmu = reinterpret_cast<volatile uint32_t *>(gSmmuMap->getVirtualAddress());
+    gGpu = reinterpret_cast<volatile uint32_t *>(gGpuMap->getVirtualAddress());
+    auto *cmdDb = reinterpret_cast<volatile const uint32_t *>(cmdDbMap->getVirtualAddress());
+
+    // Stage 2: GMU cold boot, HFI start and GX power-on, left running (SurfaceGpuGmu mode 4).
+    surfaceStage(2u, "gmu");
+    SurfaceGmuArena arena = {};
+    surfaceChoosePoints(arena);
+    arena.cb1TablesVa = gCb1Pt.va;
+    arena.cb1TablesPa = gCb1Pt.pa;
+    arena.cb1TablesBytes = gCb1Pt.bytes;
+    arena.miscVa = gGmuMisc.va;
+    arena.miscPa = gGmuMisc.pa;
+    arena.debugVa = gSurfaceGmuDebug.va;
+    arena.debugPa = gSurfaceGmuDebug.pa;
+    arena.icacheVa = gIcache.va;
+    arena.icacheBytes = gIcache.bytes;
+    // 2026-12-27, switch gc: the GPU's two slices of the chip's system cache, as Linux gives them (SurfaceLlcc.cpp), before the GPU
+    // starts; gc:2 stops after the cache controller's side and tells the GPU nothing. The default since it ran on the machine
+    // (build e534c46, boot 43 of 2026-12-28: "both of the GPU's slices are in use", 812 s of use with no hang and no restart of the
+    // GPU, and the owner saw no fault in the picture); surface-gc=0 leaves the cache as the firmware left it.
+    const unsigned cacheAsked = surface_switch_get("gc", 1u);
+    const unsigned cacheSlice1 = cacheAsked ? surface_llcc_gpu_start() : 0u;
+    gSurfaceCacheSlice1 = cacheAsked == 1u ? cacheSlice1 : 0u;
+    uint32_t sqeLen = 0, aqeLen = 0;
+    const uint8_t *sqeFw = surface_gen80100_fw(1u, &sqeLen);
+    const uint8_t *aqeFw = surface_gen80100_fw(2u, &aqeLen);
+    gSurfaceArena = arena;
+    gSurfaceCmdDb = cmdDb;                                  // stays mapped, for the start after a sleep
+    surfaceGmuStart(4u);
+    SurfaceGmuReport &rep = gSurfaceGmuRep;
     IOLog("Surface GPU live GMU: phase=%s step=%u faults=%u ver=%x init=%x/%u hfi=%x err=%d oob=%x pwr=%x gx=%u rbbm=%x slices=%x\n",
           rep.phase, rep.lastStep, rep.faultCount, rep.coreFwVer, rep.fwInitResult, rep.fwInitPolls, rep.hfiStepMask,
           rep.hfiLastErr, rep.oobG2h, rep.gxPwrStatus, unsigned(rep.gxOn), rep.rbbmStatus, rep.sliceMask);
@@ -2421,6 +2492,29 @@ void surface_vm_report(void);
 }
 // For the menu bar app (surface_optim_ctl.c: kern.surface_temp_chip, kern.surface_temp_gpu): tenths of a degree, 0 while no sensor is
 // mapped or valid. Readings only, of registers this file reads anyway.
+// 1: off, 0: on again; interrupts masked, the last core (SurfaceSave.cpp). 0 done, below zero why not: -1 not running, -2 not idle, -3 a job
+// not finished, -4 it did not come back.
+extern "C" int surface_gpu_rest(int rest);
+extern "C" int surface_gpu_rest(int rest) {
+    SurfaceGpuNap &n = gSurfaceNap;
+    const uint64_t began = ringNow(nullptr);
+    if (rest) {
+        n.why = surfaceGpuDown();
+        n.stopUs = uint32_t(ringNow(nullptr) - began);
+        return n.why;
+    }
+    if (!n.down) return 0;
+    n.why = surfaceGpuUp();
+    n.startUs = uint32_t(ringNow(nullptr) - began);
+    return n.why;
+}
+extern "C" void surface_gpu_rest_report(void);
+extern "C" void surface_gpu_rest_report(void) {
+    const SurfaceGpuNap &n = gSurfaceNap;
+    IOLog("Surface save: GPU: %s (%d), off in %u us (slumber %d, quiet %u, controller asleep %u, power %x, domain %x, bus %x/%x), on in %u us, try %u: %s, %s, fence %u\n",
+          n.lost ? "DID NOT COME BACK" : n.why ? "left on" : "off and on again", n.why, n.stopUs, n.off.slumber, unsigned(n.off.quiet), unsigned(n.off.slept), n.off.power,
+          n.off.domain, n.off.gbifAck[0], n.off.gbifAck[1], n.startUs, n.tries, n.phase ? n.phase : "-", n.step ? n.step : "-", n.fence);
+}
 extern "C" int surface_temperature(int gpu);
 extern "C" int surface_temperature(int gpu) {
     uint32_t chip = 0;

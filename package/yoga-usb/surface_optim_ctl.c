@@ -46,6 +46,8 @@
  *     sudo sysctl kern.surface_video=N           the video unit by hand, once (SurfaceVideo.cpp): 1 power, 2 its view of the memory, 3 its firmware,
  *                                                4 one small picture decoded; all of it taken back at the end. Reads how far the last run came,
  *                                                or minus the reason it did not. macOS's playback does not use the unit yet.
+ *     sudo sysctl kern.surface_sleep_save=N      what is switched off for the length of a sleep, 0 to 4 (SurfaceSave.cpp): 1 the picture, 2 and the GPU and
+ *                                                the empty USB port, 3 and the system disk's link, 4 and the cores' cluster. Until the next start.
  * Built with the BSD side's flags, as surface_cell_ctl.c is. */
 #include <sys/param.h>
 #include <sys/sysctl.h>
@@ -69,6 +71,8 @@ extern int surface_temperature(int gpu);
 extern int surface_hz_set(int);
 extern int surface_hz_now(void);
 extern int surface_video_set(int);
+extern int surface_save_set(int);
+extern int surface_save_level(void);
 extern int surface_video_now(void);
 
 static int
@@ -215,5 +219,18 @@ SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &
 SYSCTL_PROC(_kern, OID_AUTO, surface_temp_chip, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_temp, "I", "The chip's hottest temperature sensor, tenths of a degree C");
 SYSCTL_PROC(_kern, OID_AUTO, surface_temp_gpu, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, surface_temp, "I", "The GPU's hottest temperature sensor, tenths of a degree C");
 SYSCTL_PROC(_kern, OID_AUTO, surface_camera, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_camera, "I", "Cameras, once: 1 clocks, 2 the chip's test picture, 3 front sensor, 4 rear sensor; 5 the indicator light alone");
+static int
+surface_sleep_save SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_save_level();
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	return surface_save_set(value) ? EINVAL : 0;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, surface_sleep_save, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_sleep_save, "I", "What is switched off while the system sleeps: 0 to 4");
 SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 stays, 60 goes back");
 SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded");

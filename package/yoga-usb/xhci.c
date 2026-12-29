@@ -27,6 +27,7 @@
 #define P_PED (1u << 1)
 #define P_PR (1u << 4)
 #define P_PP (1u << 9)
+#define P_LWS (1u << 16)
 #define P_CSC (1u << 17)
 #define P_PEC (1u << 18)
 #define P_WRC (1u << 19)
@@ -51,6 +52,7 @@
 #define TRB_CONFIGURE_ENDPOINT 12
 #define TRB_EVALUATE_CONTEXT 13
 #define TRB_RESET_ENDPOINT 14
+#define TRB_STOP_ENDPOINT 15
 #define TRB_SET_TR_DEQUEUE 16
 #define EP_INTERRUPT_IN 7
 #define TRB_TRANSFER_EVENT 32
@@ -493,6 +495,38 @@ uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms)
         if (xhci_now_us() >= deadline) return 0;
         xhci_delay_us(1000);
     }
+}
+
+/* Surface: a SuperSpeed link put to rest (U3) and back (U0), for a sleep of the system. xHCI 4.15: the endpoints are stopped first, told that it
+ * is for a suspend; ringing an endpoint's bell starts it again where it was. Nothing may be on its way to the device or from it. */
+static uint32_t link_state(struct xhci *x, uint32_t port) { return (xhci_portsc(x, port) >> 5) & 15; }
+static int link_to(struct xhci *x, uint32_t port, uint32_t state, uint32_t timeout_ms)
+{
+    xhci_wr32(x->op + PORTSC(port), (xhci_portsc(x, port) & PORTSC_RW & ~(15u << 5)) | state << 5 | P_LWS);
+    const uint64_t deadline = xhci_now_us() + (uint64_t)timeout_ms * 1000;
+    while (link_state(x, port) != state) {
+        if (xhci_now_us() >= deadline) return -1;
+        xhci_delay_us(100);
+    }
+    portsc_write(x, port, P_PLC);
+    return 0;
+}
+
+int xhci_link_rest(struct xhci *x, struct xhci_device *d, const uint32_t *dci, uint32_t count)
+{
+    struct xhci_event event;
+    if (!superspeed_up(x, d->port) || link_state(x, d->port) > 2) return -1;       /* U0 to U2 */
+    for (uint32_t n = 0; n < count; n++)
+        if (command(x, 0, (TRB_STOP_ENDPOINT << 10) | (1u << 23) | (dci[n] << 16) | (d->slot << 24), &event, 500)) return -2;
+    return link_to(x, d->port, 3, 500) ? -3 : 0;
+}
+
+int xhci_link_wake(struct xhci *x, struct xhci_device *d)
+{
+    struct xhci_event event;
+    if (link_state(x, d->port) && link_to(x, d->port, 0, 1000)) return -1;
+    while (xhci_poll(x, &event)) defer(x, &event);
+    return superspeed_up(x, d->port) ? 0 : -2;
 }
 
 /* Input contexts are shifted by one: the input control context sits at 0, so

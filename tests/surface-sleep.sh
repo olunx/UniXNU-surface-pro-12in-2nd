@@ -8,7 +8,8 @@ change() {
     sed -e '/^#include </d' -e '/^#include "SurfaceRails.h"/d' -e '/^extern bool yoga_safe/d' -e '/^extern volatile uint64_t surface_slept/d' -e '/^extern volatile int32_t armcpu/d' \
         -e 's/^uint64_t ticks() .*/uint64_t ticks() { pass(40); return now; }/' -e 's/^uint64_t rate() .*/uint64_t rate() { return 19200000; }/' \
         -e 's/return at\[offset \/ 4\];/return rd(uint64_t(at) + offset);/' -e 's/{ at\[offset \/ 4\] = v; .*/{ wr(uint64_t(at) + offset, v); }/' \
-        -e 's/__asm__ volatile("msr cntv_cval.*/(void)on;/' -e 's/while (ticks() < until) __asm__.*/pass(until - now);/' "$1"
+        -e 's/__asm__ volatile("msr cntv_cval.*/(void)on;/' \
+        -e 's/^uint32_t pendingLine() .*/uint32_t pendingLine() { return modelLine(); }/' -e 's/^void rest(uint64_t) .*/void rest(uint64_t until) { modelRest(until); }/' "$1"
 }
 { change "$usb/SurfaceSleep.cpp"; change "$usb/SurfaceRails.cpp" | sed -e 's/struct Page/struct RailPage/' -e 's/    Page commands;/    RailPage commands;/' -e 's/^Page gController/RailPage gController/'; } > "$work/sleep.h"
 ! grep -n "__asm__" "$work/sleep.h"

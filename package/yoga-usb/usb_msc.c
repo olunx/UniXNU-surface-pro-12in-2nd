@@ -186,3 +186,25 @@ int yoga_usb_msc_sync(struct yoga_usb_msc *m)
     const uint8_t cdb[10] = {0x35};
     return command(m, cdb, sizeof(cdb), 0, 0);
 }
+
+int yoga_usb_msc_rest(struct yoga_usb_msc *m)
+{
+    const uint32_t dci[3] = {1, m->out_endpoint, m->in_endpoint};
+    if (yoga_usb_msc_sync(m)) return -10;
+    return xhci_link_rest(&m->controller, &m->device, dci, 3);
+}
+
+int yoga_usb_msc_wake(struct yoga_usb_msc *m)
+{
+    const uint8_t ready[6] = {0};
+    const int link = xhci_link_wake(&m->controller, &m->device);
+    if (link) return link;
+    for (unsigned i = 0; i < 20; ++i) {
+        const int result = command(m, ready, sizeof(ready), 0, 0);
+        if (!result) return 0;
+        if (result < 0) return -11;                 /* no answer: the caller starts it anew */
+        yoga_usb_msc_clear(m);
+        xhci_delay_us(50000);
+    }
+    return -12;
+}

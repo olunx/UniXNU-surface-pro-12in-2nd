@@ -142,8 +142,35 @@ static void asFound()
     assert(shows() && surface_hz_now() == 60);
 }
 
+// The picture off for a sleep, on the last core: nothing may sleep, map or log meanwhile.
+static void nap()
+{
+    begin();
+    assert(surface_screen_rest(1) == -1 && shows());                                                    // not made ready
+    assert(!surface_screen_rest_ready() && !surface_screen_rest_ready());
+    for (unsigned n = 0; n < 3; ++n) {
+        const std::string before = lines;
+        assert(!surface_screen_rest(1) && !shows() && idle && !(regs[kI + kIntfEnable] & 1));
+        const double had = frames;
+        passes(3600ull * 1000000);
+        assert(frames == had && !surface_screen_rest(0) && shows() && !surface_screen_rest(0) && lines == before);
+        asFound();
+        surface_screen_rest_report();
+        assert(said("screen: stopped and running again (0)") && said("the panel says of the link: 77 77 81, in step 1 (0): good"));
+    }
+    gBusy = 1; assert(surface_screen_rest(1) == -2 && shows()); gBusy = 0;
+    regs[kI + kIntfEnable] = 0; assert(surface_screen_rest(1) == -3); regs[kI + kIntfEnable] = 1;                // no picture: left alone
+    regs[kDispcc + kDispLink] |= 1u << 31; assert(surface_screen_rest(1) == -3); regs[kDispcc + kDispLink] &= ~(1u << 31);
+    asFound();
+    regs[kDp3 + kDpMvid] ^= 0x4000;                                                                       // it does not show again: tried four times, said
+    assert(!surface_screen_rest(1) && surface_screen_rest(0) == -5); regs[kDp3 + kDpMvid] ^= 0x4000;
+    lines.clear(); surface_screen_rest_report(); assert(said("DID NOT COME BACK (-5)") && said("try 4"));
+}
+
 int main()
 {
+    nap();
+    gKept = {}; gNap = {};
     begin();
     assert(shows() && mhz() > 213.4 && mhz() < 213.5);
     // The try: 90 Hz for about twenty seconds, then every word as it was.

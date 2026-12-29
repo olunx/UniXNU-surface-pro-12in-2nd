@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Host-only test. The wrapper substitutes a clock and masks the ARM-only IRQ hook.
 #include "yoga-worker-mock.h"
+// For a sleep of the system (surface_disk_rest), not exercised here: tests/usb-link-rest.sh has the link.
+typedef int boolean_t;
+extern "C" int IOLog(const char *, ...);
 #include "transport.cpp"
 extern "C" unsigned yoga_paced_opens(void) { return 23; }
 #include "YogaBootLog.cpp"
@@ -62,6 +65,10 @@ int yoga_usb_msc_write(yoga_usb_msc *, uint32_t lba, uint32_t sectors) {
     memcpy(media + lba * 512, dma, sectors * 512);
     return 0;
 }
+int yoga_usb_msc_rest(yoga_usb_msc *) { abort(); }
+int yoga_usb_msc_wake(yoga_usb_msc *) { abort(); }
+extern "C" boolean_t ml_get_interrupts_enabled(void) { return 1; }
+extern "C" int IOLog(const char *, ...) { return 0; }
 int yoga_usb_msc_sync(yoga_usb_msc *) { ++syncs; return 0; }
 void yoga_usb_msc_clear(yoga_usb_msc *) { abort(); }
 

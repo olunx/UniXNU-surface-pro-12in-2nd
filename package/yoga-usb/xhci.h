@@ -104,6 +104,9 @@ extern uint32_t xhci_link_event_count;
 /* Called once a second of such a wait with the seconds left, when set: for a line on the screen. */
 extern void (*xhci_wait_second)(uint32_t left);
 uint32_t xhci_portsc(struct xhci *x, uint32_t port);
+/* The device's SuperSpeed link to rest (U3), its endpoints `dci` stopped first, and back. 0, or the step that failed. */
+int xhci_link_rest(struct xhci *x, struct xhci_device *d, const uint32_t *dci, uint32_t count);
+int xhci_link_wake(struct xhci *x, struct xhci_device *d);
 
 /* Enable a slot, build the contexts, and address the device on `port`. */
 int xhci_address_device(struct xhci *x, struct xhci_device *d, uint32_t port);
