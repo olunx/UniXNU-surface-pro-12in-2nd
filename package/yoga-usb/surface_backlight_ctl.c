@@ -162,3 +162,38 @@ SYSCTL_PROC(_kern, OID_AUTO, surface_display_draws, CTLTYPE_INT | CTLFLAG_RW | C
 SYSCTL_PROC(_kern, OID_AUTO, surface_turn, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_turn, "I", "Which way up an upright display size is shown: 0 or 1");
 SYSCTL_PROC(_kern, OID_AUTO, surface_brightness, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_brightness, "I", "Panel brightness, 0 to 100");
 SYSCTL_INT(_kern, OID_AUTO, surface_display_off, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_display_off, 0, "Panel light out when macOS puts the display to sleep (1) or kept at its least (0)");
+
+/*
+ * 2026-12-29: sysctl kern.surface_osk, 1 "On-Screen Keyboard" in the menu bar app is on: macOS's own Accessibility Keyboard is on the
+ * desktop. The kernel only keeps the number: the menu bar app sets it, package/touch-keyboard/surface-osk.m does it and sets it back to 0 when
+ * the keyboard is closed with its own button. That program runs in the start under test alone, and so there is no such value in the others.
+ */
+extern char *PE_boot_args(void);
+static int gScreenKeyboard;
+
+static int
+surface_osk SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	static const char entry[] = "surface-entry=";
+	for (const char *at = PE_boot_args(); at && *at; at++) {
+		size_t n = 0;
+		while (entry[n] && at[n] == entry[n]) {
+			n++;
+		}
+		if (!entry[n]) {
+			return ENXIO;
+		}
+	}
+	int value = gScreenKeyboard;
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value < 0 || value > 1) {
+		return EINVAL;
+	}
+	gScreenKeyboard = value;
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, surface_osk, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_osk, "I", "The on-screen keyboard on the desktop: 0 or 1");

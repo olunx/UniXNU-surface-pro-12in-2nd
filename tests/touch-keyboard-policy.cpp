@@ -80,52 +80,29 @@ static void testLetters() {
 
 static void testRules() {
     // Every row of the rules, with each of the facts a row does not look at both ways.
-    for (unsigned bits = 0; bits < 16; ++bits) {
-        for (const auto touchKeyboard : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
-            const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4, coverUnknown = bits & 8;
-            ErhaiOskTarget want;
-            if (switchControl || (coverUnknown && !keyboard)) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_LEAVE};
-            else if (keyboard) want = {ERHAI_OSK_OFF, ERHAI_OSK_OFF};
-            else if (loginOrLocked) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_ON};
-            else if (touchKeyboard == ERHAI_TOUCH_FAILED) want = {ERHAI_OSK_ON, ERHAI_OSK_ON};
-            else want = {ERHAI_OSK_ON, ERHAI_OSK_OFF};
-            const ErhaiOskTarget target = erhai_osk_target({switchControl, keyboard, coverUnknown, loginOrLocked, touchKeyboard});
-            assert(target.touch == want.touch && target.system == want.system);
-        }
+    for (unsigned bits = 0; bits < 32; ++bits) {
+        const bool switchControl = bits & 1, keyboard = bits & 2, settled = bits & 4, loginOrLocked = bits & 8, wished = bits & 16;
+        const ErhaiOskState want = switchControl ? ERHAI_OSK_LEAVE
+            : !loginOrLocked ? (wished ? ERHAI_OSK_ON : ERHAI_OSK_OFF)
+            : keyboard ? ERHAI_OSK_OFF : settled ? ERHAI_OSK_ON : ERHAI_OSK_LEAVE;
+        assert(erhai_osk_target({switchControl, keyboard, settled, loginOrLocked, wished}) == want);
     }
 }
 
-// The daemon starts the touch keyboard once, and only where it is wanted: after a failure the system does.
-static void testStart() {
-    ErhaiTouchKeyboard touch = ERHAI_TOUCH_ABSENT;
-    assert(!erhai_osk_starts_touch(&touch, false) && touch == ERHAI_TOUCH_ABSENT);
-    assert(erhai_osk_starts_touch(&touch, true) && touch == ERHAI_TOUCH_STARTING);
-    for (const auto state : {ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
-        touch = state;
-        assert(!erhai_osk_starts_touch(&touch, true) && touch == state);
-    }
-}
-
-// On the desktop, the menu-bar toggle still needs ErhaiTouchKeyboard running while a physical keyboard is present.
-static void testTouchApp() {
-    for (unsigned bits = 0; bits < 8; ++bits) {
-        for (const auto touchKeyboard : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
-            const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4;
-            const ErhaiOskFacts now = {switchControl, keyboard, false, loginOrLocked, touchKeyboard};
-            const bool wantApp = !switchControl && !loginOrLocked;
-            assert(erhai_osk_wants_touch_app(now) == wantApp);
-            ErhaiTouchKeyboard state = ERHAI_TOUCH_ABSENT;
-            assert(erhai_osk_starts_touch(&state, erhai_osk_wants_touch_app(now)) == wantApp);
-            assert(state == (wantApp ? ERHAI_TOUCH_STARTING : ERHAI_TOUCH_ABSENT));
-        }
-    }
-    // Physical keyboard attached on the desktop: start the app for its menu-bar icon, keep auto-raise and fallback off.
-    for (const auto state : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
-        const ErhaiOskFacts now = {false, true, false, false, state};
-        const ErhaiOskTarget target = erhai_osk_target(now);
-        assert(erhai_osk_wants_touch_app(now));
-        assert(target.touch == ERHAI_OSK_OFF && target.system == ERHAI_OSK_OFF);
-    }
+// A day without the cover (the owner's words, build 8d4626a: it came by itself and could not be closed): after the login it is closed and stays
+// closed; opened in the status app; closed with its own button, which ends the wish; the lock screen has it and the desktop does not after it.
+static void testDay() {
+    ErhaiOskState last = ERHAI_OSK_LEAVE;
+    ErhaiOskFacts now = {false, false, true, false, false};
+    bool there = true;                                       // still on from the login window
+    const auto look = [&] { const auto t = erhai_osk_target(now); if (erhai_osk_switches(&last, t, there, there)) there = t == ERHAI_OSK_ON; return there; };
+    assert(!look() && !look());
+    now.wished = true; assert(look() && look());
+    there = now.wished = false; last = ERHAI_OSK_OFF; assert(!look() && !look());
+    now.loginOrLocked = true; assert(look()); there = false; assert(look());
+    now.loginOrLocked = false; assert(!look());
+    now.loginOrLocked = now.keyboard = true; assert(!look());
+    now.loginOrLocked = false; now.wished = true; assert(look());                     // with the cover there too, if it is asked for
 }
 
 // The system's keyboard through SEQUENCE: what is wanted, whether the preference is on, whether Assistive Control is
@@ -179,8 +156,7 @@ int main() {
     testDeviceClassification();
     testLetters();
     testRules();
-    testStart();
-    testTouchApp();
+    testDay();
     testSystemKeyboard();
     std::puts("osk policy PASS");
     return 0;
