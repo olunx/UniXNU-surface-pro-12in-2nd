@@ -49,4 +49,12 @@ assert listed.count('if (surface_wifi6_on()) {') == 1 and 'n < 400' in listed an
 every = text[text.index('static int surface_scan_every_channel() {'):text.index('void fill_channel(channel &c')]
 assert every.count('return nw_wifi_scan_frequencies(nullptr, 0, nullptr, 0);') == 2 and 'if (!surface_wifi6_on()) return' in every and 'if (!six) return' in every
 assert 'surface_wifi6_preferred(radio[i].freq_mhz)' in every and every.count('n < SURFACE_WIFI_SCAN_MOST') == 2
+# Every function of the radio's driver the network side calls keeps its name at the build (scripts/build-surface-wifi.py gives every other
+# global name of the component a prefix): build 42f6768 ended at the kernel's link because nw_wifi_channels_get was not among them.
+build = (root / 'scripts/build-surface-wifi.py').read_text()
+kept = set(re.findall(r"'_(nw_\w+)'", build[build.index('keep = {'):build.index('objs = [o for _, o, _ in jobs]')]))
+code = re.sub(r'//[^\n]*', '', text)
+called = set(re.findall(r'\b(nw_(?:wifi|awdl)_\w+)\s*\(', code))
+assert 'nw_wifi_channels_get' in called and len(called) > 15, sorted(called)
+assert called <= kept, f'not kept at the build: {sorted(called - kept)}'
 print('PASS: Wi-Fi log lines: fourteen places, eleven new lines that pass the filter, the availability event, the held list by the last scan and renewed when asked for, a changed source refused')

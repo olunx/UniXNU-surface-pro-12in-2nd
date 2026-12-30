@@ -347,6 +347,10 @@ keep.update({'_nw_wifi_awdl_set_events', '_nw_wifi_awdl_configure', '_nw_wifi_aw
              '_nw_wifi_awdl_status_get', '_nw_wifi_awdl_set_chanseq', '_nw_wifi_awdl_sleep_quiesce',
              '_nw_wifi_awdl_tx_action', '_nw_wifi_awdl_set_service_tlvs', '_nw_awdl_diag_rxcfg'})
 keep.update({'_nw_wifi_set_platform', '_nw_wifi_tx_follow', '_nw_wifi_try_setup', '_surface_awdl_near_way'})
+# 2026-12-30: the radio's own list of channels, which the 6 GHz band's part of the network side reads (SurfaceWifi6.h). Build 42f6768 ended at the
+# kernel's link without it: "_nw_wifi_channels_get", referenced from WifiNet.o. tests/surface-wifi-net.py now holds every name the network side
+# calls against this list.
+keep.add('_nw_wifi_channels_get')
 objs = [o for _, o, _ in jobs]
 names = set()
 for o in raw_objects:
