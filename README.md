@@ -17,8 +17,8 @@ Read these three parts first; the rest is reference:
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
-| Last build run on the machine | `9366261` (2026-12-29). The changes marked 🧪 below were written after it and have not been built or run |
-| Branches | `main` is at `9366261`, the last build run on the machine; `dev` is what came after it |
+| Last build run on the machine | `02de268` (2026-12-30). The changes marked 🧪 below were written after it and have not been built or run |
+| Branches | `main` is at `02de268`, the last build run on the machine; `dev` is what came after it |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -37,21 +37,21 @@ Read these three parts first; the rest is reference:
 | GPU | ✅ | Metal acceleration on the desktop (translated to Vulkan); a hung GPU is restarted within 3 seconds |
 | System disk | ✅ | An external USB disk or stick, at USB 3 speed |
 | Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
-| USB | 🟡 | USB 2 disks, mice and docks work; a USB 3 device plugged in while running gets USB 2 speed only |
+| USB | 🟡 | USB 2 disks, mice and docks work; a USB 3 device plugged in while running gets USB 2 speed only. The port without the system disk can be handed to macOS's own USB driver (written, not run) |
 | Keyboard cover, touchpad | ✅ | Typing, tap, drag, two-finger scroll |
 | Touch screen | ✅ | Up to 8 fingers: scroll, zoom, switch desktops |
 | Battery | ✅ | Charge and charging state in the menu bar |
 | Shut down, restart, sleep | ✅ | Sleep by the cover, the power key or the Apple menu; wake by a key or the cover |
-| Wi‑Fi | 🟡 | Joins networks and carries traffic, open networks with a sign-in page included; the list of networks is right; 2.4 and 5 GHz only, no 6 GHz; a phone's hotspot shows in the menu bar's list only |
+| Wi‑Fi | 🟡 | Joins networks and carries traffic, open networks with a sign-in page included; the list of networks is right; 6 GHz is written and not run (in the start without a key); a phone's hotspot shows in the menu bar's list only |
 | Bluetooth | 🟡 | A Bluetooth mouse works; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
-| Cameras | 🟡 | Preview and recording work in QuickTime and Photo Booth, both the right way up; Photo Booth has a white strip at the bottom with 16:9 and with 4:3 pictures alike, the cause is not found, and the next build tries 3:2 |
+| Cameras | 🟡 | Preview and recording work in QuickTime and Photo Booth, both the right way up; Photo Booth has a white strip at the bottom (3:2 is tried next); in the start that draws with native Metal Photo Booth ends at once, the cause is found and changed, not run |
 | Volume buttons | ✅ | Volume up and volume down work |
-| Auto brightness, auto rotation | 🧪 | The sensors are found and no value ever arrived. The cause is found: the message channel's flow-control answer named the wrong address, so the other side stopped after ten packets; corrected, not run |
+| Auto brightness, auto rotation | 🟡 | The motion sensor's values arrive (about 26 a second) and the machine knows which side is up; the light sensor refuses to be asked for changes only and is now asked at a fixed rate, not run; whether the picture turns with the machine is not confirmed |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
 | Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right; playback is still decoded by the processor |
-| 90 Hz | 🟡 | The panel can do it, the rate is reached and the link is good, but the picture is garbage: the panel still draws its lines at the speed of 60 Hz. What makes it change is not found; the next build tries four ways |
+| 90 Hz | 🟡 | The panel can do it, but six runs and more than twenty timings did not bring a picture at 90 Hz; set aside, the trial switch stays |
 
 ### System features
 
@@ -77,7 +77,7 @@ Read these three parts first; the rest is reference:
 | Processor speed following the load | ✅ | Down to its lowest step at rest, up to the firmware's 3.9 GHz under load; smooth and not hot |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
-| Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep is the default; levels 2 to 4, which also switch off the GPU and USB, all wake as they should, what they save is not measured yet, and the start under test sleeps at level 3; the chip's own deep sleep needs the system on the internal disk |
+| Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep is the default; level 3, which also switches off the GPU, USB and the system disk's link, woke as it should twice on the device and is the default of the start under test; what it saves is not measured (a night with the cover closed); the chip's own deep sleep needs the system on the internal disk |
 | Native Metal (no Vulkan in between) | 🟡 | Not garbled, as smooth as the everyday entry or smoother; the start without a key draws with it now, the everyday entry (key 2) still with Turnip |
 | On the internal disk beside Windows | 🧪 | Written, with its write switch locked |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
@@ -102,7 +102,7 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2026-12-29 (`9366261`, which ran); what is not confirmed yet is in the start without a key only |
+| `main` | The main line: what is done is merged here. Last merged on 2026-12-30 (`02de268`, which ran); what is not confirmed yet is in the start without a key only |
 | `native-metal`, `macos-27.3.1`, `sleep-power` | Merged into `dev`, no longer updated on their own |
 
 **Get the code and build.** The repository has no prebuilt output; the build takes the system from Apple's restore image on your Mac.

@@ -41,6 +41,7 @@ extern "C" int qcom_smem_find(const QcomSmem *, const QcomSmemPartition *p, uint
 struct xhci { uintptr_t op; bool running; };
 struct { uint32_t running, root_port, lanes; struct xhci controller; } gUsb;
 static int gState, gIndexV; static unsigned gAttached; static void *gUsbState = &gUsb; static IOMemoryMap *gRegisters;
+static volatile int gAppleWanted, gAppleOn;                 // macOS's own driver has the port (SurfaceUsbApple.cpp)
 #define gIndex gIndexV
 static bool ticks(uint32_t at) { return !(regs[0x100000 + at] >> 31); }
 static bool stuckClock, willNotStop;
@@ -102,6 +103,9 @@ int main()
     refuses = 16; sleepOnce(30); assert(state == 4 && said("waited 16 times in state 0, 16 refused (-3)")); refuses = 0;
     // Something in the port, one that will not stop, one that does not run: left alone, its clocks on.
     gAttached = 1; sleepOnce(1); assert(calls == "GS?D|dgs(s)(g)(p)(d)"); portAtRest(false); port::surface_usb_port_rest_report(); assert(said("other USB port: left on (-2)")); gAttached = 0;
+    // macOS's own driver has the port, or is about to: nothing of it is touched, and the report says whose it is.
+    gAppleOn = 1; sleepOnce(1); assert(calls == "GS?D|dgs(s)(g)(p)(d)"); portAtRest(false); port::surface_usb_port_rest_report(); assert(said("left on, macOS's own driver has it (-5)")); gAppleOn = 0;
+    gAppleWanted = 1; sleepOnce(1); assert(calls == "GS?D|dgs(s)(g)(p)(d)"); portAtRest(false); gAppleWanted = 0;
     willNotStop = true; sleepOnce(1); assert(calls.substr(0, 3) == "GS?"); portAtRest(false); assert(regs[0xa800c200] == before[0]); willNotStop = false;
     gUsb.running = 0; sleepOnce(1); assert(calls.substr(0, 3) == "GS?"); gUsb.running = 1;
     // Its clock does not come back: nothing touches its registers any more, and its thread is told.
