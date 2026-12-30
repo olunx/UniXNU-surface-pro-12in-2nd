@@ -13,5 +13,10 @@ Apple's: names, addresses, sizes and the authentication numbers of method pointe
 - `26C91/hid-event-26C91.json`: IOHIDFamily's `IOHIDEventService`, the class the light sensor's service for macOS stands on (`package/yoga-usb/SurfaceLight.cpp`):
   its 326 methods with their authentication numbers, four names of its own and the two of a light event. `tools/hid-event-table.py` makes it from the
   collection's names and pointers (on the owner's Mac, 2026-12-29); there is no older table to carry over, and `tools/read-new-system.py` makes it anew.
+- `26C91/usb-xhci-26C91.json`: `AppleUSBXHCI`, the class macOS's own driver on the second USB-C port stands on (`package/yoga-usb/SurfaceUsbApple.cpp`):
+  its 427 methods with their authentication numbers, the collection's names for them, made-up names that sign alike for the 155 above IOService's, the
+  instance size. Taken whole from yzddmr6/onepluspad-2pro-macos (`drivers/soc/usb/host/data/usb-xhci/abi-26C91-mac17j.json` at 4c19514f,
+  BSD-2-Clause-Patent), which made it for this same collection (the file's `kernelcache_sha256` is checked at every build); `slot_names` holds what was
+  that file's third column, and the second name for slot 397 is this port's addition. `scripts/surface-usb-xhci-abi.py` makes the declarations from it.
 - `26C91/bluetooth-adapter.json`: the places UniXNU/QcaBluetooth names in macOS's Bluetooth daemon, for the daemon of 26C91; made by
   `tools/carry-bluetooth-adapter.py` from the daemons of 26C5035r and 26C91, neither of which is in this repository. Numbers alone.

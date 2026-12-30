@@ -412,6 +412,19 @@ static void stop_all(struct usb_hid *h)
     h->root_port = 0;
 }
 
+/* The port is handed to another driver (SurfaceUsbApple.cpp): every device given up as if unplugged, the controller halted, and
+ * nothing of it touched again until usb_hid_service is called, which starts it anew. The fast lanes stay as they are. */
+void usb_hid_release(struct usb_hid *h)
+{
+    if (!h->running) return;
+    stop_all(h);
+    xhci_stop(&h->controller);
+    h->running = 0;
+    h->fast_step = 0;
+    h->fast_tried = 0;
+    h->rejected_port = 0;
+}
+
 static void scan(struct usb_hid *h)
 {
     struct xhci *x = &h->controller;

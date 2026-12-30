@@ -58,6 +58,8 @@ void usb_hid_prepare(struct usb_hid *h, uintptr_t base, uint8_t *dma, uint64_t b
 /* One pass: starts the controller when it is down, looks at ports now and then, hands finished input reports over.
  * Returns the time in microseconds the caller may sleep, or 0 when starting the controller failed (see step). */
 uint32_t usb_hid_service(struct usb_hid *h);
+/* Everything plugged in given up and the controller halted, for another driver to take the port; usb_hid_service starts it anew. */
+void usb_hid_release(struct usb_hid *h);
 /* An output or feature report, on the servicing thread only. 0 = done. */
 int usb_hid_set_report(struct usb_hid *h, void *client, uint32_t type, uint32_t id, const uint8_t *bytes, uint32_t length);
 

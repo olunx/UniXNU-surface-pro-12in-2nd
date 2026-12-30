@@ -48,6 +48,10 @@
  *                                                visits alone, as before; 2 beside the network's all the time AirDrop is on (slower network).
  *     sudo sysctl kern.surface_hz=90             the built-in screen at 90 Hz for 20 seconds, then back (SurfaceHz.cpp); 91 and 92 stay there, 60 goes
  *                                                back; 93 a try with the panel put to sleep first; 94 eleven timings of three seconds each, to tell apart what the panel does not take. macOS still draws 60 pictures a second: this is about the panel. Reads the rate now.
+ *     sudo sysctl kern.surface_usb_apple=1       the USB-C port without the system disk under macOS's own USB driver (SurfaceUsbApple.cpp): what is
+ *                                                plugged in there is given up and found again by macOS, and every kind of USB device macOS knows
+ *                                                works there. 0 gives the port back to this port's small driver. Until the next start. Reads 1 or
+ *                                                0, or minus the step at which macOS's driver did not start.
  *     sudo sysctl kern.surface_video=N           the video unit by hand, once (SurfaceVideo.cpp): 1 power, 2 its view of the memory, 3 its firmware,
  *                                                4 one small picture decoded; all of it taken back at the end. Reads how far the last run came,
  *                                                or minus the reason it did not. macOS's playback does not use the unit yet.
@@ -76,6 +80,8 @@ extern int surface_windows_next(int);
 extern int surface_camera_try(int);
 extern int surface_temperature(int gpu);
 extern int surface_hz_set(int);
+extern int surface_usb_apple_set(int);
+extern int surface_usb_apple_now(void);
 extern int surface_hz_now(void);
 extern int surface_video_set(int);
 extern int surface_save_set(int);
@@ -193,6 +199,25 @@ surface_hz SYSCTL_HANDLER_ARGS
 }
 
 static int
+surface_usb_apple SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = surface_usb_apple_now();
+	const int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	switch (surface_usb_apple_set(value)) {
+	case 0:
+		return 0;
+	case 1:
+		return EINVAL;
+	default:
+		return ENXIO;
+	}
+}
+
+static int
 surface_video SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2)
@@ -242,4 +267,5 @@ surface_sleep_save SYSCTL_HANDLER_ARGS
 
 SYSCTL_PROC(_kern, OID_AUTO, surface_sleep_save, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_sleep_save, "I", "What is switched off while the system sleeps: 0 to 4");
 SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 and 92 stay, 93 tries with a sleep, 94 tries eleven timings, 60 goes back");
+SYSCTL_PROC(_kern, OID_AUTO, surface_usb_apple, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_usb_apple, "I", "The USB-C port without the system disk: 1 macOS's own USB driver runs it, 0 this port's small one");
 SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded");

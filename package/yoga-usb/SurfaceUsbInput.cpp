@@ -30,6 +30,12 @@ extern kmod_info_t g_kernel_kmod_info;
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern bool surface_usb_input_controller(unsigned *index, uint64_t *physical);
+// macOS's own USB driver on this port (SurfaceUsbApple.cpp).
+extern int surface_usb_apple_start(unsigned index, uint64_t physical);
+extern int surface_usb_apple_stop(void);
+extern void surface_usb_apple_report(void);
+int surface_usb_apple_set(int on);
+int surface_usb_apple_now(void);
 void surface_usb_input_static_init(void) __asm__("__GLOBAL__sub_I_SurfaceUsbInput.cpp");
 }
 
@@ -46,6 +52,10 @@ usb_hid *gUsbState;                                  // allocated, not static: t
 IOMemoryMap *gRegisters;
 IOBufferMemoryDescriptor *gArena;
 unsigned gIndex, gAttached;
+uint64_t gPhysical;
+// kern.surface_usb_apple: who runs this port. Wanted is what was asked; On is what the thread has done about it (2: it was refused, and
+// the reason is kept for the reading).
+volatile int gAppleWanted, gAppleOn, gAppleWhy;
 bool gClassReady;
 volatile int gState;                                 // 0 not asked for, 1 running, negative: why it ended
 uint32_t gFirstReports;
@@ -305,6 +315,7 @@ int prepare()
     if (!gUsbState) return -8;
     uint64_t physical = 0;
     if (!surface_usb_input_controller(&gIndex, &physical)) return -1;
+    gPhysical = physical;
     IODeviceMemory *memory = IODeviceMemory::withRange(physical, kRegisterBytes);
     gRegisters = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     if (memory) memory->release();
@@ -362,6 +373,29 @@ void tryLanes()
     IOLog("Surface USB3: port %u: %s\n", gIndex, port ? "SuperSpeed works" : "no SuperSpeed link");
 }
 
+// The port handed to macOS's own driver and taken back, on the thread that owns the controller. True: macOS's driver has it now.
+bool appleTurn()
+{
+    const int wanted = __atomic_load_n(&gAppleWanted, __ATOMIC_ACQUIRE);
+    if (wanted && !gAppleOn) {
+        IOLog("Surface input: the port is handed to macOS's own USB driver: %u devices given up here first\n", gAttached);
+        usb_hid_release(&gUsb);
+        while (surface_usb_disk_serve()) {}                  // whoever waits for a stick hears that it is gone
+        const int result = surface_usb_apple_start(gIndex, gPhysical);
+        gAppleWhy = result;
+        if (result) {
+            IOLog("Surface input: macOS's own USB driver did not start (%d): this port's own driver goes on\n", result);
+            __atomic_store_n(&gAppleWanted, 0, __ATOMIC_RELEASE);
+        } else gAppleOn = 1;
+    } else if (!wanted && gAppleOn) {
+        const int result = surface_usb_apple_stop();
+        gAppleWhy = result;
+        gAppleOn = 0;
+        IOLog("Surface input: the port is taken back from macOS's own USB driver (%d); this port's own driver starts the controller anew\n", result);
+    }
+    return gAppleOn != 0;
+}
+
 void worker(void *, wait_result_t)
 {
     int failure = prepare();
@@ -376,6 +410,10 @@ void worker(void *, wait_result_t)
     unsigned failed = 0;
     for (;;) {
         if (gState == -9) thread_terminate(current_thread());   // its clocks did not come back after a sleep (surface_usb_port_rest)
+        if (appleTurn()) {
+            IOSleep(200);
+            continue;
+        }
         const uint32_t pause = usb_hid_service(&gUsb);
         if (!pause) {
             explain();
@@ -585,10 +623,25 @@ extern "C" int usb_hid_lanes(int on, uint32_t other_way)
     return step;
 }
 
+// 0 done or under way, 1 not 0 or 1, 2 the port's thread does not run.
+extern "C" int surface_usb_apple_set(int on)
+{
+    if (on != 0 && on != 1) return 1;
+    if (gState != 1 || !gUsbState) return 2;
+    __atomic_store_n(&gAppleWanted, on, __ATOMIC_RELEASE);
+    return 0;
+}
+// 1 macOS's driver has the port, 0 this port's own; negative: why macOS's did not start the last time it was asked.
+extern "C" int surface_usb_apple_now(void) { return gAppleOn ? 1 : gAppleWhy < 0 ? gAppleWhy : 0; }
+
 extern "C" void surface_usb_input_report(void)
 {
     surface_usb_disk_report();
     if (!gState || !gUsbState) return;
+    if (gAppleOn) {
+        surface_usb_apple_report();
+        return;
+    }
     IOLog("Surface input: state=%d devices=%u reports=%llu errors=%llu starts=%u port=%u transfers_failed=%llu\n", gState, gAttached,
           static_cast<unsigned long long>(gUsb.reports), static_cast<unsigned long long>(gUsb.errors), gUsb.starts, gUsb.root_port,
           static_cast<unsigned long long>(gUsb.controller.stats.transfer_failures));
@@ -631,7 +684,8 @@ extern "C" int surface_usb_port_rest_ready(void)
     gPortClocks = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
     return 0;
 }
-// 0 done, -1 not running or not made ready, -2 something is plugged in, -3 it did not stop, -4 a clock did not come back (told; tried twice).
+// 0 done, -1 not running or not made ready, -2 something is plugged in, -3 it did not stop, -4 a clock did not come back (told; tried twice),
+// -5 macOS's own driver has the port.
 extern "C" int surface_usb_port_rest(int rest)
 {
     PortNap &n = gPortNap;
@@ -640,6 +694,8 @@ extern "C" int surface_usb_port_rest(int rest)
         // Build 02de268: the start under test sets its level before this port's controller runs, so "made ready" failed (-1) and the
         // port was left on at every sleep of that start. It is made ready here if it was not.
         if (!gPortClocks) (void)surface_usb_port_rest_ready();
+        // macOS's own driver has the port: its controller keeps its clocks, and what it does at a sleep is its own (not tried yet).
+        if (gAppleOn || __atomic_load_n(&gAppleWanted, __ATOMIC_ACQUIRE)) return n.why = -5;
         if (gState != 1 || !gUsbState || !gPortClocks || !gUsb.running) return n.why = -1;
         if (gAttached || gUsb.root_port || gUsb.lanes) return n.why = -2;
         struct xhci &x = gUsb.controller;
@@ -674,7 +730,7 @@ extern "C" int surface_usb_port_rest(int rest)
 }
 extern "C" void surface_usb_port_rest_report(void)
 {
-    IOLog("Surface save: the other USB port: %s (%d)\n", gPortNap.why == -4 ? "ITS CLOCKS DID NOT COME BACK" : gPortNap.why ? "left on" : "rested and runs again", gPortNap.why);
+    IOLog("Surface save: the other USB port: %s (%d)\n", gPortNap.why == -4 ? "ITS CLOCKS DID NOT COME BACK" : gPortNap.why == -5 ? "left on, macOS's own driver has it" : gPortNap.why ? "left on" : "rested and runs again", gPortNap.why);
 }
 
 extern "C" void surface_usb_input_probe(void)

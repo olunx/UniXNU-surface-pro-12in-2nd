@@ -982,6 +982,49 @@ except (Exception, SystemExit) as error:
     compile_cpp(light_src, light_out / 'SurfaceLight.none.o', ('-DSURFACE_LIGHT_NONE=1',))
     extra_objects.append(light_out / 'SurfaceLight.none.o')
 
+# Surface: the USB-C port without the system disk under macOS's own xHCI driver (SurfaceUsbApple.cpp, 2026-12-30): a class on top of
+# AppleUSBXHCI by the table of this collection (abi/README.md, usb-xhci). The declarations are made from the table; the compiled class is
+# then held against it entry by entry, and every IOService method the original makes itself must be the original's in the class too.
+xhci_out = out / 'usb-apple'
+xhci_out.mkdir(parents=True, exist_ok=True)
+xhci_abi_path = tables / f'usb-xhci-{BUILD}.json'
+xhci_src = device / 'package/yoga-usb/SurfaceUsbApple.cpp'
+xhci_gen = device / 'scripts/surface-usb-xhci-abi.py'
+extra_sources += [xhci_abi_path, xhci_src, xhci_gen, device / 'package/yoga-usb/SurfaceUsbSources.h']
+try:
+    xhci_abi = json.loads(xhci_abi_path.read_text())
+    require(xhci_abi['kernelcache_sha256'] == ctx['abi']['kernelcache_sha256'], 'xHCI table of the same collection')
+    subprocess.run([sys.executable, str(xhci_gen), str(xhci_abi_path), str(xhci_out / 'OriginalUsbXhciABI.h')], check=True)
+    compile_cpp(xhci_src, xhci_out / 'SurfaceUsbApple.o', ('-I', str(xhci_out), '-I', str(device / 'package/yoga-usb')))
+    xhci_raw = (xhci_out / 'SurfaceUsbApple.o').read_bytes()
+    xhci_table = dict(xhci_abi, slots=[[t, d] for t, d in xhci_abi['slots']])
+    xhci_used, xhci_bindings = family_class(xhci_raw, 'SurfaceXhci', 'AppleUSBXHCI', xhci_table, ctx['discriminator'], slide)
+    xhci_entries = object_vtable(xhci_raw, object_symbols(xhci_raw), '__ZTV11SurfaceXhci', len(xhci_abi['slots']))
+    xhci_text = range(*(int(x, 16) for x in xhci_abi['kernel_text']))
+    xhci_mine = {'27maxCapabilityForDomainStateEm': 260, xhci_abi['methods']['292']['name']: 292, xhci_abi['methods']['419']['name']: 419, xhci_abi['methods']['421']['name']: 421}
+    xhci_made = {}
+    for i, (name, _) in enumerate(xhci_entries):
+        if name.startswith(('__ZN11SurfaceXhci', '__ZNK11SurfaceXhci')):
+            xhci_made[i] = name
+        elif i < xhci_abi['base_slots'] and int(xhci_abi['slots'][i][0], 16) not in xhci_text and i not in (0, 1, 7):
+            # Below the kernel's own code: a method the original's extensions make. The class must reach it, not IOService's.
+            require('12AppleUSBXHCI' in name, f'__ZTV11SurfaceXhci slot {i} ({name}) reaches the original\'s own method')
+    # Destructors, the class's own description and its allocation are every class's own (slots 0, 1, 7 and the like within IOService's part).
+    xhci_changed = {i: n for i, n in xhci_made.items() if i >= xhci_abi['base_slots'] or int(xhci_abi['slots'][i][0], 16) not in xhci_text and i not in (0, 1, 7)}
+    require(sorted(xhci_changed) == sorted(xhci_mine.values()) and all(any(tail in xhci_changed[slot] for tail in (t,)) for t, slot in xhci_mine.items()),
+            f'SurfaceXhci changes the four methods it says and no other: {xhci_changed}')
+    xhci_late = xhci_out / 'SurfaceUsbApple.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_SurfaceUsbApple.cpp', xhci_out / 'SurfaceUsbApple.o', xhci_late])
+    extra_objects += [xhci_late, *emit_collection_bindings(xhci_out, 'usb-apple', xhci_used, xhci_bindings)]
+    print(f'Surface USB under macOS\'s driver: {len(xhci_used)} original bindings, SurfaceXhci matches {len(xhci_abi["slots"])} diversities, changes slots {sorted(xhci_changed)}')
+except (Exception, SystemExit) as error:
+    # Written without a Mac to compile it on. A mistake here costs kern.surface_usb_apple and nothing else: the port stays with this port's own driver.
+    print(f'WARNING: macOS\'s own USB driver for the other port was NOT built ({type(error).__name__}: {error}). The build goes on without it\n'
+          '         (kern.surface_usb_apple answers -100); everything else is as before. Tell Claude.', flush=True)
+    compile_cpp(xhci_src, xhci_out / 'SurfaceUsbApple.none.o', ('-DSURFACE_USB_APPLE_NONE=1',))
+    extra_objects.append(xhci_out / 'SurfaceUsbApple.none.o')
+
 archive = out / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 ctx['run'](['xcrun', 'ar', 'rcs', archive, ctx['late'], out / 'original-bindings.o',
