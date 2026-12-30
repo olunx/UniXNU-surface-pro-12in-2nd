@@ -102,6 +102,7 @@ void surfacePowerInstall() {}
 void surfaceIdleInstall() {}                                   // SurfaceIdle.cpp: not part of this test
 // The internal disk (SurfaceInner.h) has no part in this test: a start from the USB disk.
 extern "C" int ufs_read(ufs *, uint8_t, uint32_t, uint16_t, uint32_t) { abort(); }
+extern "C" int ufs_read_far(ufs *, uint8_t, uint32_t, uint16_t, uint32_t) { abort(); }
 extern "C" int ufs_write(ufs *, uint8_t, uint32_t, uint16_t, uint32_t) { abort(); }
 extern "C" int ufs_flush(ufs *) { abort(); }
 extern "C" int inner_find(const inner_io *, uint64_t, uint8_t *, inner_place *) { abort(); }

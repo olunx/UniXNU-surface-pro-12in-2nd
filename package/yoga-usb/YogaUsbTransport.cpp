@@ -76,8 +76,14 @@ struct SystemDisk {
     uint8_t *buffer;                                        // YOGA_USB_READ_BYTES: what a write sends
     const uint8_t *in;                                      // where a read's data is afterwards: the same, or readAt (readsSet)
     uint32_t most;                                          // the 4 KiB blocks one read command may ask for: 16, or 32
+    bool far;                                               // the internal disk's reads come into readAt (innerReadsSet)
     static constexpr uint32_t k = 4096 / YOGA_USB_SECTOR_BYTES;
-    int read(uint32_t lba, uint32_t n) { return inner ? (lba % k || n % k ? -1 : ufs_read(inner, 0, lba / k, static_cast<uint16_t>(n / k), 4096)) : yoga_usb_msc_read(&storage, lba, n); }
+    int read(uint32_t lba, uint32_t n)
+    {
+        if (!inner) return yoga_usb_msc_read(&storage, lba, n);
+        if (lba % k || n % k) return -1;
+        return far ? ufs_read_far(inner, 0, lba / k, static_cast<uint16_t>(n / k), 4096) : ufs_read(inner, 0, lba / k, static_cast<uint16_t>(n / k), 4096);
+    }
     int write(uint32_t lba, uint32_t n) { return inner ? (lba % k || n % k ? -1 : ufs_write(inner, 0, lba / k, static_cast<uint16_t>(n / k), 4096)) : yoga_usb_msc_write(&storage, lba, n); }
     int sync() { return inner ? ufs_flush(inner) : yoga_usb_msc_sync(&storage); }
     void clear() { if (!inner) yoga_usb_msc_clear(&storage); }
@@ -179,6 +185,8 @@ static void surfacePlugLine(uint32_t left)
 // Round 71: before that, each way round is tried for four seconds with the cable left alone.
 static void surfaceLeaveLine(uint32_t left) { printf("Surface USB3: TRYING THE FAST LANES. LEAVE THE CABLE IN. %u s\n", left); }
 
+void innerReadsStart(ufs *u);                                // below, with the USB disk's own
+
 // The start from the internal disk (surface-inner=1): the store of this port's own partition there (surface_inner.h) in the place of the USB disk's
 // partitions 2, 4 and 5. Only a store whose system was copied whole is started from. Writing is opened for the logs' and the Data's
 // regions alone, and not at all in a build whose gate is shut: such a build does not start from here.
@@ -210,10 +218,12 @@ static bool innerStart(const char **reason)
     disk.buffer = u->memory + UFS_DATA_AT;
     disk.in = disk.buffer;
     disk.most = YOGA_USB_READ_BYTES / 4096;
+    disk.far = false;
     disk.sectors = blocks > UINT32_MAX / kSectorsPerBlock ? UINT32_MAX / kSectorsPerBlock * kSectorsPerBlock : blocks * kSectorsPerBlock;
     firstSector = (innerPlace.store_first + part[INNER_SYSTEM].first) * kSectorsPerBlock;
     endSector = firstSector + part[INNER_SYSTEM].used * kSectorsPerBlock;
     if ((innerPlace.store_first + innerPlace.store_blocks) * kSectorsPerBlock > disk.sectors) { *reason = "Surface internal disk: the store lies too far out"; return false; }
+    innerReadsStart(u);
     readCache.data = static_cast<uint8_t *>(IOMalloc(4096 * YogaReadCache::slots));
     storageReady = true;
     printf("Surface internal disk: ready, root [%llu, %llu)\n", (unsigned long long)firstSector, (unsigned long long)endSector);
@@ -370,6 +380,88 @@ bool readsStart(uintptr_t registersAt, uint8_t *memory, uint64_t bus)
     if (old) IOFree(old, bytes);
     if (got) IOFree(got, bytes);
     return true;
+}
+
+// The same for the internal disk (2026-12-31, before the first start from it; the owner: faster first, then install). Its reads came 64 KiB
+// a command into the controller's shared memory, which is mapped without the processor's cache (SurfaceUfs.cpp), the way the USB disk's
+// did through build 7da774c, where the copy out of such memory took 881 us for 64 KiB. Now they come into the same kind of memory the USB
+// disk's reads have (surface_ufs.c, ufs_read_far), compared first on the disk itself in the same way: level 1 into cached memory, level 2
+// also 128 KiB a command (one entry of the controller's data table holds 256 KiB). A difference, a failed command or no memory: as
+// before. Writes are as they were. surface-read=0|1|2 as for the USB disk.
+void innerReadsSet(unsigned level)
+{
+    readLevel = readAt && disk.inner && disk.inner->far ? level : 0;
+    disk.far = readLevel != 0;
+    disk.in = readLevel ? readAt : disk.buffer;
+    disk.most = (readLevel >= 2 ? YOGA_USB_LONG_BYTES : YOGA_USB_READ_BYTES) / 4096;
+}
+void innerReadsStart(ufs *u)
+{
+    const unsigned asked = surfaceSwitch("read", 2);
+    innerReadsSet(0);
+    if (!asked) {
+        printf("Surface internal disk reads: as before, through the controller's memory (asked 0)\n");
+        return;
+    }
+    if (!readMemory) {
+        readMemory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+            static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMemoryMapperNone), YOGA_USB_LONG_BYTES, 65536);
+        IOByteCount contiguous = 0;
+        const uint64_t at = readMemory && readMemory->prepare() == kIOReturnSuccess ? readMemory->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone) : 0;
+        if (!at || (at & 4095) || contiguous < YOGA_USB_LONG_BYTES) {
+            printf("Surface internal disk reads: as before: no memory for it (at 0x%llx, %llu bytes in one piece)\n", (unsigned long long)at, (unsigned long long)contiguous);
+            return;
+        }
+        readAt = static_cast<uint8_t *>(readMemory->getBytesNoCopy());
+        readBus = at;
+        bzero(readAt, YOGA_USB_LONG_BYTES);
+        readLines(readAt, YOGA_USB_LONG_BYTES, true);       // the zeroes to the memory itself and out of the cache: from here on the processor only reads it
+    }
+    u->far = readAt;
+    u->far_address = readBus;
+    u->far_bytes = YOGA_USB_LONG_BYTES;
+    u->arrived = [](void *, const uint8_t *data, uint32_t bytes) { readLines(data, bytes, false); };
+    const uint32_t bytes = kSurfaceProofBlocks * 4096;
+    uint8_t *old = static_cast<uint8_t *>(IOMalloc(bytes)), *got = static_cast<uint8_t *>(IOMalloc(bytes));
+    SurfaceReadProof proof = {};
+    uint64_t began = xhci_now_us();
+    if (old && got) {
+        bzero(got, bytes);
+        proof = surfaceReadProve(asked, firstSector / kSectorsPerBlock, endSector / kSectorsPerBlock, old, got, [](unsigned level, uint64_t block, uint8_t *out) {
+            innerReadsSet(level);
+            if (level) {
+                // What the memory held before, into the cache: a line left standing after the read would be seen in place of the disk's.
+                volatile uint8_t sum = 0;
+                for (uint32_t i = 0; i < YOGA_USB_LONG_BYTES; i += 64) sum = static_cast<uint8_t>(sum + readAt[i]);
+            }
+            for (uint32_t done = 0; done < kSurfaceProofBlocks; done += disk.most) {
+                if (disk.read(static_cast<uint32_t>((block + done) * kSectorsPerBlock), disk.most * kSectorsPerBlock)) return false;
+                memcpy(out + done * 4096ull, disk.in, disk.most * 4096ull);
+            }
+            return true;
+        });
+    }
+    const uint64_t took = xhci_now_us() - began;
+    innerReadsSet(0);
+    if (old && got && proof.level && !proof.failed) {
+        began = xhci_now_us();
+        memcpy(old, disk.buffer, YOGA_USB_READ_BYTES);
+        const uint64_t middle = xhci_now_us();
+        memcpy(got, readAt, YOGA_USB_READ_BYTES);
+        readCopyOld = middle - began;
+        readCopyNew = xhci_now_us() - middle;
+        innerReadsSet(proof.level);
+        printf("Surface internal disk reads: level %u of %u asked: %u places of 128 KiB read both ways and alike, %u of them telling, %u differed at a level above, %llu us; "
+               "64 KiB copied out of the controller's memory in %llu us, out of the new memory in %llu us; a command reads up to %u KiB\n", proof.level, asked,
+               proof.places, proof.told, proof.differed, (unsigned long long)took, (unsigned long long)readCopyOld, (unsigned long long)readCopyNew, disk.most * 4);
+    } else {
+        // A command that failed is not followed by a restart, as the USB disk's is: this controller is used as the firmware left it and is
+        // not set up anew here. The next read, the old way, says whether the drive still answers; if not, the start ends as it would have.
+        printf("Surface internal disk reads: as before: asked %u, %u places DIFFERED, a command failed %u, memory for the comparison %u\n", asked, proof.differed, proof.failed,
+               old && got ? 1u : 0u);
+    }
+    if (old) IOFree(old, bytes);
+    if (got) IOFree(got, bytes);
 }
 
 bool yogaUsbStart(const char **reason)

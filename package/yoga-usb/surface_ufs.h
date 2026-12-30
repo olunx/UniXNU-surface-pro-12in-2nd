@@ -28,6 +28,14 @@ struct ufs {
     uint32_t capabilities, version, status, taken, last_ocs, last_response;
     uint32_t write_first, write_end;                        /* blocks of unit 0 that may be written, [first, end); both 0: none */
     uint32_t written, refused;                              /* write commands sent, and turned away here */
+    /* 2026-12-31, reads in memory the processor caches (ufs_read_far), as the USB system disk has them since build 4ee52ed: memory of the
+     * caller's, 4 KiB aligned and in one piece, that nothing but the drive writes; after every read the caller drops its cache lines
+     * (arrived). All zero: there is none, and ufs_read_far answers UFS_NO_ROOM. */
+    uint8_t *far;
+    uint64_t far_address;
+    uint32_t far_bytes;
+    void (*arrived)(void *ctx, const uint8_t *data, uint32_t bytes);
+    uint32_t far_reads;
 };
 enum { UFS_OK = 0, UFS_FAULT = -1, UFS_NOT_RUNNING = -2, UFS_BUSY = -3, UFS_TIMEOUT = -4, UFS_FAILED = -5, UFS_FORBIDDEN = -6, UFS_NO_ROOM = -7, UFS_CHECK = -8 };
 
@@ -37,6 +45,9 @@ void ufs_leave(struct ufs *u);                              /* the list stopped 
 int ufs_command(struct ufs *u, uint8_t unit, const uint8_t *command, uint8_t length, uint32_t bytes);
 int ufs_capacity(struct ufs *u, uint8_t unit, uint32_t *blocks, uint32_t *block_bytes);
 int ufs_read(struct ufs *u, uint8_t unit, uint32_t block, uint16_t count, uint32_t block_bytes);
+/* The same read with the answer at u->far, one command of up to far_bytes (256 KiB at the most, one entry of the data's table). arrived is
+ * called for what was asked whether or not the command went through. */
+int ufs_read_far(struct ufs *u, uint8_t unit, uint32_t block, uint16_t count, uint32_t block_bytes);
 /* The only blocks ufs_write will write from now on; first >= end shuts it again. */
 void ufs_allow(struct ufs *u, uint32_t first, uint32_t end);
 /* count blocks from memory + UFS_DATA_AT to unit 0. UFS_FORBIDDEN, with nothing sent, for another unit or a block outside the allowed run. */

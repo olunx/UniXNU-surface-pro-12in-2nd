@@ -19,11 +19,12 @@ static int until(struct ufs *u, uint32_t at, uint32_t mask, uint32_t want, uint3
     }
 }
 
-/* One request in slot 0. direction 0 none, 2 from the drive, 1 to the drive (send() alone decides that, for ufs_write). */
-static int exchange(struct ufs *u, uint32_t direction, uint32_t bytes, uint32_t us)
+/* One request in slot 0. direction 0 none, 2 from the drive, 1 to the drive (send() alone decides that, for ufs_write). data: where the
+ * drive's bytes go or come from, as the controller addresses it. */
+static int exchange(struct ufs *u, uint32_t direction, uint32_t bytes, uint32_t us, uint64_t data)
 {
     uint8_t *d = u->memory, *c = u->memory + COMMAND_AT;
-    const uint64_t command = u->address + COMMAND_AT, data = u->address + UFS_DATA_AT;
+    const uint64_t command = u->address + COMMAND_AT;
     for (unsigned i = 0; i < 32; ++i) d[i] = 0;
     for (unsigned i = 0x200; i < 0x410; ++i) c[i] = 0;
     put32(d, 1u << 28 | direction << 25);
@@ -69,7 +70,7 @@ int ufs_take(struct ufs *u)
     if (u->wr(u->ctx, BASE, (uint32_t)u->address) || u->wr(u->ctx, BASE_HIGH, (uint32_t)(u->address >> 32)) || u->wr(u->ctx, RUN, 1)) return UFS_FAULT;
     u->taken = 1;
     for (unsigned i = 0; i < 32; ++i) u->memory[COMMAND_AT + i] = 0;        /* the empty request is all zeros */
-    const int r = exchange(u, 0, 0, 2000000);
+    const int r = exchange(u, 0, 0, 2000000, u->address + UFS_DATA_AT);
     if (r) return r;
     return u->memory[COMMAND_AT + 0x200] == 0x20 ? UFS_OK : UFS_FAILED;
 }
@@ -81,11 +82,13 @@ void ufs_leave(struct ufs *u)
     u->write_first = u->write_end = 0;
 }
 
-/* to_drive: the data at UFS_DATA_AT goes to the drive. Not reachable from outside this file but through ufs_write. */
-static int send(struct ufs *u, uint8_t unit, const uint8_t *command, uint8_t length, uint32_t bytes, int to_drive, uint32_t us)
+/* to_drive: the data at UFS_DATA_AT goes to the drive. Not reachable from outside this file but through ufs_write. far: the drive's
+ * bytes come into u->far (ufs_read_far alone; never with to_drive: what is written is always the shared memory's). */
+static int send(struct ufs *u, uint8_t unit, const uint8_t *command, uint8_t length, uint32_t bytes, int to_drive, uint32_t us, int far)
 {
     if (!u->taken) return UFS_NOT_RUNNING;
-    if (bytes & 3u || bytes > 0x40000u || bytes > u->bytes - UFS_DATA_AT) return UFS_NO_ROOM;
+    if (far && (to_drive || !u->far || !bytes || u->far_address & 4095u)) return UFS_NO_ROOM;
+    if (bytes & 3u || bytes > 0x40000u || bytes > (far ? u->far_bytes : u->bytes - UFS_DATA_AT)) return UFS_NO_ROOM;
     uint8_t *c = u->memory + COMMAND_AT;
     for (unsigned i = 0; i < 32; ++i) c[i] = 0;
     c[0] = 1;
@@ -96,7 +99,7 @@ static int send(struct ufs *u, uint8_t unit, const uint8_t *command, uint8_t len
     c[14] = (uint8_t)(bytes >> 8);
     c[15] = (uint8_t)bytes;
     for (unsigned i = 0; i < length; ++i) c[16 + i] = command[i];
-    const int r = exchange(u, !bytes ? 0 : to_drive ? 1 : 2, bytes, us);
+    const int r = exchange(u, !bytes ? 0 : to_drive ? 1 : 2, bytes, us, far ? u->far_address : u->address + UFS_DATA_AT);
     if (r) return r;
     if (c[0x200] != 0x21 || c[0x206]) return UFS_FAILED;
     return c[0x207] ? UFS_CHECK : UFS_OK;
@@ -109,7 +112,7 @@ int ufs_command(struct ufs *u, uint8_t unit, const uint8_t *command, uint8_t len
     unsigned ok = 0;
     for (unsigned i = 0; i < sizeof allowed; ++i) ok |= command[0] == allowed[i];
     if (!ok || length > 16) return UFS_FORBIDDEN;
-    return send(u, unit, command, length, bytes, 0, 2000000);
+    return send(u, unit, command, length, bytes, 0, 2000000, 0);
 }
 
 void ufs_allow(struct ufs *u, uint32_t first, uint32_t end)
@@ -127,7 +130,7 @@ int ufs_write(struct ufs *u, uint8_t unit, uint32_t block, uint16_t count, uint3
         return UFS_FORBIDDEN;
     }
     ++u->written;
-    return send(u, 0, command, 10, count * block_bytes, 1, 5000000);
+    return send(u, 0, command, 10, count * block_bytes, 1, 5000000, 0);
 }
 
 int ufs_flush(struct ufs *u)
@@ -137,7 +140,7 @@ int ufs_flush(struct ufs *u)
         ++u->refused;
         return UFS_FORBIDDEN;
     }
-    return send(u, 0, command, 10, 0, 0, 30000000);
+    return send(u, 0, command, 10, 0, 0, 30000000, 0);
 }
 
 int ufs_capacity(struct ufs *u, uint8_t unit, uint32_t *blocks, uint32_t *block_bytes)
@@ -156,4 +159,16 @@ int ufs_read(struct ufs *u, uint8_t unit, uint32_t block, uint16_t count, uint32
     const uint8_t command[10] = {0x28, 0, (uint8_t)(block >> 24), (uint8_t)(block >> 16), (uint8_t)(block >> 8), (uint8_t)block, 0, (uint8_t)(count >> 8), (uint8_t)count, 0};
     if (!count) return UFS_NO_ROOM;
     return ufs_command(u, unit, command, 10, count * block_bytes);
+}
+
+int ufs_read_far(struct ufs *u, uint8_t unit, uint32_t block, uint16_t count, uint32_t block_bytes)
+{
+    const uint8_t command[10] = {0x28, 0, (uint8_t)(block >> 24), (uint8_t)(block >> 16), (uint8_t)(block >> 8), (uint8_t)block, 0, (uint8_t)(count >> 8), (uint8_t)count, 0};
+    const uint32_t bytes = (uint32_t)count * block_bytes;
+    if (!count || !u->far || !u->arrived || bytes > u->far_bytes) return UFS_NO_ROOM;
+    const int r = send(u, unit, command, 10, bytes, 0, 2000000, 1);
+    /* Whatever came, and however much of it: the processor's own picture of that memory goes before anyone looks. */
+    u->arrived(u->ctx, u->far, bytes);
+    if (!r) ++u->far_reads;
+    return r;
 }

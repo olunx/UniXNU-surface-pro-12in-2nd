@@ -14,7 +14,18 @@ static uint8_t *memory;
 static uint8_t disk[DISK_BLOCKS * 4096];
 static uint32_t wrote_unit, flushes;
 static uint32_t size = UFS_DATA_AT + 0x40000;
-static uint8_t *at(uint64_t bus, uint32_t n) { assert(bus >= BUS && bus + n <= BUS + size); return memory + (bus - BUS); }
+#define FAR_BUS 0x9d0010000ull                              /* memory of the caller's for reads, somewhere else */
+#define FAR_BYTES 0x20000u
+static uint8_t *farMemory;
+static uint32_t arrivals, arrivedBytes;
+static const uint8_t *arrivedAt;
+static void arrived(void *x, const uint8_t *data, uint32_t n) { (void)x; ++arrivals; arrivedAt = data; arrivedBytes = n; }
+static uint8_t *at(uint64_t bus, uint32_t n)
+{
+    if (bus >= FAR_BUS) { assert(bus + n <= FAR_BUS + FAR_BYTES); return farMemory + (bus - FAR_BUS); }
+    assert(bus >= BUS && bus + n <= BUS + size);
+    return memory + (bus - BUS);
+}
 static uint32_t le(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static void serve(void)
 {
@@ -38,6 +49,7 @@ static void serve(void)
     if (cdb[0] == 0x35) ++flushes;
     if (cdb[0] == 0x2a) {                                   /* a write: to the drive, of whole blocks, and to the first unit */
         assert(want && direction == 1 && c[1] == 0x20 && d[28] == 1 && le(p + 12) + 1 == want && want == 4096u * blocks && !cdb[1]);
+        assert((le(p) | (uint64_t)le(p + 4) << 32) == BUS + UFS_DATA_AT);        /* what is written is the shared memory's, never the readers' */
         wrote_unit |= c[2];
         assert(kept);                                       /* the tests allow nothing else */
         memcpy(disk + (block - DISK_FIRST) * 4096, at(le(p) | (uint64_t)le(p + 4) << 32, want), want);
@@ -114,11 +126,41 @@ int main(void)
         if (op != 0 && op != 3 && op != 0x12 && op != 0x25 && op != 0x28 && op != 0xa0) assert(ufs_command(&u, 0, command, 10, op == 0x2a ? 4096 : 0) == UFS_FORBIDDEN);
     }
     assert(commands[0x2a] == 2 && flushes == 1);
+    (void)before;
+    /* Reads into memory of the caller's (2026-12-31). Without such memory nothing is sent. */
+    farMemory = aligned_alloc(4096, FAR_BYTES);
+    sent = doorbells;
+    assert(ufs_read_far(&u, 0, DISK_FIRST + 8, 1, 4096) == UFS_NO_ROOM && doorbells == sent && !arrivals);
+    u.far = farMemory; u.far_address = FAR_BUS; u.far_bytes = FAR_BYTES;
+    assert(ufs_read_far(&u, 0, DISK_FIRST + 8, 1, 4096) == UFS_NO_ROOM && doorbells == sent);        /* and not without someone to drop the cache lines */
+    u.arrived = arrived;
+    memset(farMemory, 0x33, FAR_BYTES);
+    memset(memory + UFS_DATA_AT, 0x11, 0x40000);
+    /* 128 KiB in one command: it is at the far memory, whole; the shared memory's data is as it was; the caller is told what to drop. */
+    assert(!ufs_read_far(&u, 0, DISK_FIRST + 8, 32, 4096) && doorbells == sent + 1 && farMemory[0] == 0x5a && farMemory[FAR_BYTES - 1] == 0x5a);
+    assert(arrivals == 1 && arrivedAt == farMemory && arrivedBytes == 32 * 4096 && u.far_reads == 1);
+    for (uint32_t i = 0; i < 0x40000; i += 997) assert(memory[UFS_DATA_AT + i] == 0x11);
+    assert(!ufs_read_far(&u, 0, DISK_FIRST + 7, 2, 4096) && farMemory[0] == 0 && farMemory[4096] == 0x5a && farMemory[8192] == 0x5a && arrivedBytes == 8192);
+    /* More than the memory holds, no block at all, memory not on a page's edge: not sent. */
+    sent = doorbells;
+    assert(ufs_read_far(&u, 0, DISK_FIRST + 8, 33, 4096) == UFS_NO_ROOM && ufs_read_far(&u, 0, DISK_FIRST + 8, 0, 4096) == UFS_NO_ROOM && doorbells == sent);
+    u.far_address = FAR_BUS + 512;
+    assert(ufs_read_far(&u, 0, DISK_FIRST + 8, 1, 4096) == UFS_NO_ROOM && doorbells == sent);
+    u.far_address = FAR_BUS;
+    /* A read that does not go through: the caller still drops what may have come. */
+    arrivals = 0; sense = 1;
+    assert(ufs_read_far(&u, 0, DISK_FIRST + 8, 4, 4096) == UFS_CHECK && arrivals == 1 && u.far_reads == 2);
+    /* The plain read and the write are where they were: the shared memory. */
+    assert(!ufs_read(&u, 0, DISK_FIRST + 8, 1, 4096) && memory[UFS_DATA_AT] == 0x5a && arrivals == 1);
+    memset(memory + UFS_DATA_AT, 0x77, 4096);
+    assert(!ufs_write(&u, 0, DISK_FIRST + 150, 1, 4096) && !ufs_read_far(&u, 0, DISK_FIRST + 150, 1, 4096) && farMemory[0] == 0x77 && farMemory[4095] == 0x77);
+    assert(commands[0x2a] == 3);
     ufs_allow(&u, 9, 9);                                    /* an empty run shuts it again; so does leaving, and taking the controller anew */
     assert(ufs_write(&u, 0, 9, 1, 4096) == UFS_FORBIDDEN);
     ufs_allow(&u, DISK_FIRST, DISK_FIRST + 8);
     ufs_leave(&u);
     assert(!regs[0x60 / 4] && ufs_read(&u, 0, 1, 1, 4096) == UFS_NOT_RUNNING && ufs_write(&u, 0, DISK_FIRST, 1, 4096) == UFS_FORBIDDEN);
+    assert(ufs_read_far(&u, 0, 1, 1, 4096) == UFS_NOT_RUNNING);
     u = start(); regs[0x34 / 4] = 0; assert(ufs_take(&u) == UFS_NOT_RUNNING && !regs[0x50 / 4]);
     u = start(); regs[0] |= 3u << 29; assert(ufs_take(&u) == UFS_NOT_RUNNING);
     u = start(); regs[0x30 / 4] = 0; assert(ufs_take(&u) == UFS_NOT_RUNNING);
@@ -130,6 +172,6 @@ int main(void)
     u = start(); assert(!ufs_take(&u)); ufs_allow(&u, DISK_FIRST, DISK_FIRST + 8); assert(!ufs_take(&u) && ufs_write(&u, 0, DISK_FIRST, 1, 4096) == UFS_FORBIDDEN);
     u = start(); assert(!ufs_take(&u)); ufs_allow(&u, DISK_FIRST, DISK_FIRST + 8); hang = 1; assert(ufs_write(&u, 0, DISK_FIRST, 1, 4096) == UFS_TIMEOUT);
     u = start(); assert(!ufs_take(&u)); ufs_allow(&u, DISK_FIRST, DISK_FIRST + 8); sense = 1; assert(ufs_write(&u, 0, DISK_FIRST, 1, 4096) == UFS_CHECK);
-    printf("PASS: internal storage read, every command of the caller's refused but the reading ones, writing shut until a run is allowed and held to it, controller off, busy, hanging and faulting\n");
+    printf("PASS: internal storage read, also into memory of the caller's with its cache lines dropped after, every command of the caller's refused but the reading ones, writing shut until a run is allowed and held to it, controller off, busy, hanging and faulting\n");
     return 0;
 }

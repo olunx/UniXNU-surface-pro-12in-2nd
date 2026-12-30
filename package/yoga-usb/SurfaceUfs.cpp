@@ -113,6 +113,90 @@ int open(uint32_t *blocks)
     return r;
 }
 
+// 2026-12-31: the reads a start from this disk will use (YogaUsbTransport.cpp innerReadsStart; surface_ufs.c ufs_read_far), tried here, where
+// nothing depends on them: the data into memory the processor caches, 128 KiB a command, its cache lines dropped after each. Eight places of
+// the first 64 MiB are read the old way and the new way and compared, and the same 64 MiB are read both ways with the copy out that the
+// system makes of every read, for the speed. Reads only; what was read is not logged, and the memory is given back.
+void lines(const uint8_t *data, uint32_t bytes, bool kept)
+{
+    uint64_t type;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(type));
+    const uintptr_t line = uintptr_t(4) << ((type >> 16) & 15), end = reinterpret_cast<uintptr_t>(data) + bytes;
+    for (uintptr_t at = reinterpret_cast<uintptr_t>(data) & ~(line - 1); at < end; at += line) {
+        if (kept) __asm__ volatile("dc civac, %0" :: "r"(at) : "memory");
+        else __asm__ volatile("dc ivac, %0" :: "r"(at) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+uint64_t microseconds()
+{
+    uint64_t now = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+    return now / 1000;
+}
+void cached(ufs *u)
+{
+    constexpr uint32_t kFar = 131072, kPlaces = 8;
+    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+        static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) | static_cast<IOOptionBits>(kIOMemoryMapperNone), kFar, 65536);
+    IOByteCount run = 0;
+    const uint64_t at = memory && memory->prepare() == kIOReturnSuccess ? memory->getPhysicalSegment(0, &run, kIOMemoryMapperNone) : 0;
+    uint8_t *old = static_cast<uint8_t *>(IOMalloc(kFar)), *out = static_cast<uint8_t *>(IOMalloc(kFar));
+    if (!at || (at & 4095) || run < kFar || !old || !out) {
+        IOLog("Surface storage: reads into cached memory: not tried, no memory for it (at %llx, %llu bytes in one piece)\n", at, uint64_t(run));
+    } else {
+        uint8_t *far = static_cast<uint8_t *>(memory->getBytesNoCopy());
+        bzero(far, kFar);
+        lines(far, kFar, true);                             // the zeroes to the memory itself and out of the cache: from here on the processor only reads it
+        u->far = far;
+        u->far_address = at;
+        u->far_bytes = kFar;
+        u->arrived = [](void *, const uint8_t *data, uint32_t bytes) { lines(data, bytes, false); };
+        unsigned differed = 0, telling = 0, compared = 0;
+        int r = 0;
+        bzero(out, kFar);
+        for (unsigned n = 0; n < kPlaces && !r; ++n) {
+            const uint32_t block = 3 + n * 2000;            // within the first 64 MiB, which the look has read already
+            if ((r = ufs_read(u, 0, block, 32, 4096))) break;
+            memcpy(old, u->memory + UFS_DATA_AT, kFar);
+            const bool news = memcmp(old, out, kFar) != 0;  // `out` holds the place before, which is what the cached memory holds as well
+            volatile uint8_t sum = 0;                       // what the memory held before, into the cache: a line left standing would be seen
+            for (uint32_t i = 0; i < kFar; i += 64) sum = static_cast<uint8_t>(sum + far[i]);
+            if ((r = ufs_read_far(u, 0, block, 32, 4096))) break;
+            memcpy(out, far, kFar);
+            ++compared;
+            if (memcmp(old, out, kFar)) ++differed;
+            else if (n && news) ++telling;
+        }
+        uint64_t began = microseconds();
+        uint32_t done = 0;
+        for (; done < 1024 && !r; ++done) {
+            r = ufs_read(u, 0, done * 16, 16, 4096);
+            memcpy(out, u->memory + UFS_DATA_AT, 65536);
+        }
+        const uint64_t before = microseconds() - began + 1, kibOld = uint64_t(done) * 64;
+        began = microseconds();
+        for (done = 0; done < 512 && !r; ++done) {
+            r = ufs_read_far(u, 0, done * 32, 32, 4096);
+            memcpy(out, far, kFar);
+        }
+        const uint64_t after = microseconds() - began + 1, kibNew = uint64_t(done) * 128;
+        IOLog("Surface storage: reads into cached memory: %u places of 128 KiB read both ways, %u differed, %u of them telling; with the copy out, as the system reads: "
+              "%llu KiB the way a start from this disk read until now in %llu us, %llu MB/s; %llu KiB the new way in %llu us, %llu MB/s: %d\n", compared, differed, telling,
+              kibOld, before, kibOld * 1024 / before, kibNew, after, kibNew * 1024 / after, r);
+        u->far = nullptr;
+        u->far_address = 0;
+        u->far_bytes = 0;
+        u->arrived = nullptr;
+    }
+    if (old) IOFree(old, kFar);
+    if (out) IOFree(out, kFar);
+    if (memory) {
+        if (at) memory->complete();
+        memory->release();
+    }
+}
+
 int storage(bool where)
 {
     uint32_t blocks = 0;
@@ -142,6 +226,7 @@ int storage(bool where)
         const uint64_t us = (end - begin) / 1000 + 1;
         IOLog("Surface storage: read %u KiB in %llu us, %llu MB/s: %d\n", done * 256, us, uint64_t(done) * 262144 / us, r);
     }
+    if (!r && where) cached(u);
     if (!r && where) places(u, blocks);
     surface_ufs_close(u);
     return r;
