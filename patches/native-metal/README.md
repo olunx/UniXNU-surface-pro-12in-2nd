@@ -12,7 +12,7 @@ patches here:
 | What | Where |
 | --- | --- |
 | Source | `olunx/NativeMetal`, branch `surface-x2-45` |
-| Revision | `4f4084c44ef29cde3b008f335b94b6db9b09dca5` |
+| Revision | `c84ae8ed43bf9716de87d56ebdbdb458e9c1b1ae` |
 | Base | `deanu/NativeMetal-A830` `9cf9cce` (the Gen8 work of `UniXNU/NativeMetal` pull request 97) |
 | Kernel side | the framework's `Adreno740` service with this repository's Gen8 backend (`patches/adreno740`); the userland is built **without** its `a830-direct` switch, so it speaks the same tunnel (open type 0x4147) AdrenoMetal uses today |
 

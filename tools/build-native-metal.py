@@ -36,7 +36,7 @@ import sys
 PIN = {
     'repository': 'https://github.com/olunx/NativeMetal.git',
     'branch': 'surface-x2-45',
-    'commit': '4f4084c44ef29cde3b008f335b94b6db9b09dca5',
+    'commit': 'c84ae8ed43bf9716de87d56ebdbdb458e9c1b1ae',
 }
 BUNDLE = 'NMAdrenoMetal.bundle'
 # What the kernel publishes for metal:1 (YogaAdrenoRuntime.cpp); the bundle must answer to both.

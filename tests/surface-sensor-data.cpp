@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 static std::string lines;
@@ -41,16 +42,18 @@ static void value(const std::string &n, std::vector<float> v)
     uint8_t b[64], p[32]; qshpb_writer w; qshpb_writer_init(&w, b, sizeof b); memcpy(p, v.data(), 4 * v.size()); qshpb_put_bytes(&w, 1, p, 4 * v.size()); qshpb_put_uint64(&w, 2, 3);
     replies.push_back(indication(has[n], 1025, Bytes(b, b + w.pos)));
 }
+static std::map<std::string, unsigned> refusals;
+static std::set<std::string> streams;                     // sensors that give values at a rate and refuse to report changes
 static int take(uint32_t node, uint32_t port, const uint8_t *q, uint32_t n)
 {
     assert(node == 5 && port == 77); if (full) { --full; return -1; } ++requests;
     replies.push_back({2, q[1], q[2], 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0});
-    qshpb_reader r, t; uint32_t f, w, id = 0; QshSuid to = {}; std::string name; bool rate = false; uint64_t who = 7, delivery = 7;
+    qshpb_reader r, t; uint32_t f, w, id = 0; QshSuid to = {}; std::string name; bool rate = false, slow = false; uint64_t who = 7, delivery = 7;
     qshpb_reader_init(&r, q + 12, n - 12);
     while (qshpb_next_field(&r, &f, &w) == QSHPB_OK) {
         if (f == 1) { qshpb_get_submsg(&r, w, &t); assert(!qsh_pb_parse_suid_msg(&t, &to)); }
         else if (f == 2) assert(!qshpb_get_fixed32(&r, w, &id));
-        else if (f == 4) { qshpb_get_submsg(&r, w, &t); while (qshpb_next_field(&t, &f, &w) == QSHPB_OK) { const uint8_t *p; size_t k; assert(f == 2 && !qshpb_get_bytes(&t, w, &p, &k)); if (id == 512) name.assign((const char *)p + 2, p[1]); if (id == 513) rate = k == 5 && qsh_rd32(p + 1) == 0x40a00000; } }
+        else if (f == 4) { qshpb_get_submsg(&r, w, &t); while (qshpb_next_field(&t, &f, &w) == QSHPB_OK) { const uint8_t *p; size_t k; assert(f == 2 && !qshpb_get_bytes(&t, w, &p, &k)); if (id == 512) name.assign((const char *)p + 2, p[1]); if (id == 513) { rate = k == 5 && (qsh_rd32(p + 1) == 0x40a00000 || qsh_rd32(p + 1) == 0x40000000); slow = qsh_rd32(p + 1) == 0x40000000; } } }
         else if (f == 3) { qshpb_get_submsg(&r, w, &t); while (qshpb_next_field(&t, &f, &w) == QSHPB_OK) assert(!qshpb_get_uint64(&t, w, f == 1 ? &who : &delivery)); }
         else assert(!qshpb_skip(&r, w));
     }
@@ -64,7 +67,9 @@ static int take(uint32_t node, uint32_t port, const uint8_t *q, uint32_t n)
         return 0;
     }
     for (auto &h : has) if (qsh_suid_eq(h.second, to)) {
-        assert(id == 10 || (h.first == "accel" ? id == 513 && rate : id == 514));
+        assert(id == 10 || (h.first == "accel" ? id == 513 && rate && !slow : id == 514 || (id == 513 && rate && slow)));      // motion five times a second, a light that streams twice
+        // A sensor that does not report changes (this machine's light, build 02de268) answers a request for them with an error and stays off.
+        if (id != 10 && h.first != "accel" && (id == 514) == (streams.count(h.first) != 0)) { ++refusals[h.first]; on[h.first] = false; replies.push_back(indication(to, 130, {0x08, 2})); replies.push_back(indication(to, 130, {0x08, 2})); return 0; }
         on[h.first] = id != 10; if (id != 10) ++enabled[h.first]; heard[h.first] = right;
         if (id != 10) replies.push_back(indication(to, 768, {0x0a, 1, 'x'}));       // its settings, not a value
         return 0;
@@ -75,7 +80,7 @@ static Streams::Wishes wish;
 template <typename F> static void run(uint64_t ms, F each) { for (const uint64_t end = now + ms; now < end; now += 20) { std::vector<Bytes> r; r.swap(replies); for (auto &x : r) { Bytes e(x); s.packet(now, e.data(), uint32_t(e.size())); } s.turn(now, wish, take); if (now % 200 == 0) each(); } }
 static void run(uint64_t ms) { run(ms, [] {}); }
 static bool said(const char *t) { return lines.find(t) != std::string::npos; }
-static void fresh() { lines.clear(); replies.clear(); has.clear(); on.clear(); enabled.clear(); heard.clear(); waysSeen.clear(); requests = full = 0; needWho = needDelivery = 9; s = {}; wish = {}; now += 20; }
+static void fresh() { lines.clear(); replies.clear(); has.clear(); on.clear(); enabled.clear(); heard.clear(); waysSeen.clear(); refusals.clear(); streams.clear(); requests = full = 0; needWho = needDelivery = 9; s = {}; wish = {}; now += 20; }
 
 int main()
 {
@@ -133,6 +138,19 @@ int main()
     // What comes from a sensor nobody asked is counted and named, four times.
     for (unsigned i = 0; i < 6; ++i) { const Bytes g = indication({90, 91}, 1025, {0x0a, 4, 0, 0, 0x80, 0x3f}); s.packet(now, g.data(), uint32_t(g.size())); }
     assert(s.strays == 6 && said("a packet from a sensor not asked: 1 messages, the first of kinds 1025 0 0"));
+
+    // This machine's way (build 02de268): the light refuses to report its changes, with an error each time it is asked. It is then asked
+    // for values at a rate, which it gives; the colour sensor, which refuses both, is asked the one way and the other in turn. Motion as ever.
+    fresh(); s.begin(now); s.service(400, 5, 77, true, now); has = {{"ambient_light", {1, 2}}, {"accel", {3, 4}}, {"color", {5, 6}}}; streams = {"ambient_light"};
+    run(8000); wish = {true, true}; run(1000); assert(refusals["ambient_light"] == 1 && !on["ambient_light"] && said("ambient_light refuses what was asked (its changes): error 2, said 1 times; next asked for values at a rate"));
+    run(4000); assert(on["ambient_light"] && refusals["ambient_light"] == 1 && on["accel"]);
+    run(1000, [] { value("ambient_light", {88.f}); value("accel", {0.1f, 9.5f, 2.f}); }); assert(s.lit && s.millilux == 88000 && s.standing.side == Upright && s.source[Light].plain && !s.source[Motion].plain);
+    { const unsigned was = enabled["ambient_light"]; run(9000, [] { value("ambient_light", {88.f}); }); assert(enabled["ambient_light"] == was && refusals["ambient_light"] == 1); }      // values keep coming: not asked again
+    // A sensor that refuses whatever is asked: both ways in turn, for ever, and no harm to the others.
+    fresh(); s.begin(now); s.service(400, 5, 77, true, now); has = {{"ambient_light", {1, 2}}, {"color", {5, 6}}}; wish = {true, false};
+    run(8000); streams = {"color"}; run(2000);
+    { const unsigned a = refusals["color"]; bool both = false; for (unsigned n = 0; n < 8; ++n) { streams = s.source[Colour].plain ? std::set<std::string>{} : std::set<std::string>{"color"}; run(3100); both = both || s.source[Colour].plain; } assert(refusals["color"] >= a + 6 && both && on["ambient_light"]); }
+    run(1000, [] { value("ambient_light", {7.f}); }); assert(s.millilux == 7000);
 
     // Packets that are not whole, or anything at all.
     { const Bytes g = indication({5, 6}, 1025, {0x0a, 4, 0, 0, 0x80, 0x3f}); for (size_t k = 0; k < g.size(); ++k) { Bytes c(g.begin(), g.begin() + k); s.packet(now, c.data(), uint32_t(k)); Bytes d(g); d[k] ^= 0x41; s.packet(now, d.data(), uint32_t(d.size())); } }

@@ -637,6 +637,9 @@ extern "C" int surface_usb_port_rest(int rest)
     PortNap &n = gPortNap;
     if (rest) {
         n.down = false;
+        // Build 02de268: the start under test sets its level before this port's controller runs, so "made ready" failed (-1) and the
+        // port was left on at every sleep of that start. It is made ready here if it was not.
+        if (!gPortClocks) (void)surface_usb_port_rest_ready();
         if (gState != 1 || !gUsbState || !gPortClocks || !gUsb.running) return n.why = -1;
         if (gAttached || gUsb.root_port || gUsb.lanes) return n.why = -2;
         struct xhci &x = gUsb.controller;

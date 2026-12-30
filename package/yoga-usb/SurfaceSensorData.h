@@ -19,6 +19,7 @@ enum Kind : unsigned { Light, Colour, Motion, Kinds };
 enum Side : uint8_t { Unknown, Upright, LeftUp, RightUp, Reversed };        // how the tablet stands: as a laptop does, or on its right side, its left side, its head
 constexpr uint32_t kDataPort = 0x4002, kPause = 200, kSilent = 3000, kSoon = 3000, kLater = 60000, kEager = 180000, kHold = 400;
 struct Source { const char *name; uint16_t start; };
+constexpr uint32_t kRefusal = 130;                          // SNS_STD_MSGID_SNS_STD_ERROR_EVENT
 constexpr Source kSources[Kinds] = {{"ambient_light", QSH_MSGID_STD_ON_CHANGE_CFG}, {"color", QSH_MSGID_STD_ON_CHANGE_CFG}, {"accel", QSH_MSGID_STD_SENSOR_CFG}};
 // What else the processor may have, asked for by name once each time its service appears and named in the log; nothing is done with
 // them. (Build 4ee52ed: the settings were read at last, 3046 calls, and none of the three above was there three minutes later. Omarchy's
@@ -69,7 +70,7 @@ struct Streams {
     uint16_t transaction;
     uint64_t since, sent;
     unsigned looked;                                        // the kind asked for by name last
-    struct { QshSuid id; bool found, on; uint64_t asked, heard; uint32_t events, samples; int32_t last[3]; } source[Kinds];
+    struct { QshSuid id; bool found, on, plain; uint64_t asked, heard, judged; uint32_t events, samples, errors; int32_t last[3]; } source[Kinds];     // plain: asked for values at a rate, not for changes
     Standing standing;
     uint32_t millilux;                                      // the light as last taken
     bool lit, above;                                        // there has been one; there has been one above zero
@@ -119,8 +120,12 @@ struct Streams {
             uint8_t rate[8];
             qshpb_writer w;
             qshpb_writer_init(&w, rate, sizeof(rate));
-            if (want && kSources[k].start == QSH_MSGID_STD_SENSOR_CFG) qshpb_put_fixed32(&w, 1, 0x40a00000);     // 5 a second
-            if (!ask(send, now, s.id, want ? kSources[k].start : QSH_MSGID_CLIENT_DISABLE_REQ, rate, w.pos)) return;
+            // The light is asked for its changes first. Build 02de268: this machine's "ambient_light" and "color" answered that with an
+            // error each time (message 130, 59 times in three minutes) while the motion sensor's values came. A sensor that answers so is
+            // asked for values at a rate instead, twice a second, and the other way round should that be refused too.
+            const uint32_t start = k != Motion && s.plain ? QSH_MSGID_STD_SENSOR_CFG : kSources[k].start;
+            if (want && start == QSH_MSGID_STD_SENSOR_CFG) qshpb_put_fixed32(&w, 1, k == Motion ? 0x40a00000 : 0x40000000);     // 5 a second; 2 a second
+            if (!ask(send, now, s.id, want ? start : QSH_MSGID_CLIENT_DISABLE_REQ, rate, w.pos)) return;
             if (!silent) IOLog("Surface sensors: %s switched %s\n", kSources[k].name, want ? "on" : "off");
             s.on = want;
             s.asked = now;
@@ -192,6 +197,14 @@ struct Streams {
             auto &s = source[k];
             if (!s.found || !qsh_suid_eq(s.id, event.src_suid)) continue;
             if (++s.events <= 4) IOLog("Surface sensors: %s: packet %u: %u messages, the first of kinds %u %u %u, %u bytes\n", kSources[k].name, s.events, count, kinds[0], kinds[1], kinds[2], static_cast<unsigned>(n));
+            if (kinds[0] == kRefusal && !event.has_sensor_data) {      // the sensor refuses what was asked: not heard, so that it is asked again
+                ++s.errors;
+                if (s.judged == s.asked) return;                       // it says so twice for one request
+                s.judged = s.asked;
+                if (s.errors <= 8 || !(s.errors & (s.errors - 1))) IOLog("Surface sensors: %s refuses what was asked (%s): error %u, said %u times; next asked for %s\n", kSources[k].name, k == Motion || s.plain ? "values at a rate" : "its changes", refusal(body, n), s.errors, k == Motion ? "the same" : s.plain ? "its changes" : "values at a rate");
+                if (k != Motion) s.plain = !s.plain;
+                return;
+            }
             s.heard = now;
             if (!event.has_sensor_data || !event.data_count) return;
             if (!settled) {
@@ -208,6 +221,33 @@ struct Streams {
     }
 
 private:
+    // The number in a sensor's refusal (sns_std_error_event.error, the first field of the first event's payload); 0xffff if it is not there.
+    static uint32_t refusal(const uint8_t *body, size_t n)
+    {
+        qshpb_reader r;
+        uint32_t f = 0, w = 0;
+        qshpb_reader_init(&r, body, n);
+        while (qshpb_next_field(&r, &f, &w) == QSHPB_OK) {
+            qshpb_reader event;
+            if (f != 2u || w != QSHPB_WT_LEN) { if (qshpb_skip(&r, w) != QSHPB_OK) break; continue; }
+            if (qshpb_get_submsg(&r, w, &event) != QSHPB_OK) break;
+            uint32_t ef = 0, ew = 0;
+            while (qshpb_next_field(&event, &ef, &ew) == QSHPB_OK) {
+                qshpb_reader payload;
+                if (ef != 3u || ew != QSHPB_WT_LEN) { if (qshpb_skip(&event, ew) != QSHPB_OK) return 0xffff; continue; }
+                if (qshpb_get_submsg(&event, ew, &payload) != QSHPB_OK) return 0xffff;
+                uint32_t pf = 0, pw = 0;
+                uint64_t value = 0;
+                while (qshpb_next_field(&payload, &pf, &pw) == QSHPB_OK) {
+                    if (pf == 1u && pw == QSHPB_WT_VARINT) return qshpb_get_uint64(&payload, pw, &value) == QSHPB_OK ? static_cast<uint32_t>(value) : 0xffff;
+                    if (qshpb_skip(&payload, pw) != QSHPB_OK) break;
+                }
+                return 0xffff;
+            }
+            break;
+        }
+        return 0xffff;
+    }
     // The kinds of the messages in one packet from a sensor (sns_client_event_msg: each event's msg_id); how many there are.
     static unsigned messages(const uint8_t *body, size_t n, uint32_t *kinds, unsigned most)
     {
