@@ -73,6 +73,22 @@ with tempfile.TemporaryDirectory() as temp:
     assert menu['boot'] == {'timeout': 8, 'quiet': 1000, 'default': 'xnu'}
     assert [e['id'] for e in menu['entry']] == ['xnu', 'plain', 'internalremove', 'reset'] and all(e['args'].endswith(' surface-inner=1') for e in menu['entry'][:2])
 
+    # A bundle with an everyday entry (the menu since 2026-12-27): that one starts from the internal disk without a key, not the entry under test.
+    daily = CONFIG.replace('id = "plain"', 'id = "day"').replace('surface-entry=plain', 'surface-entry=day')
+    menu = tomllib.loads(disk['internal_menu'](daily, [line.replace('surface-entry=plain', 'surface-entry=day') for line in LINE]))
+    assert menu['boot'] == {'timeout': 8, 'quiet': 1000, 'default': 'day'} and [e['id'] for e in menu['entry']] == ['xnu', 'day', 'internalremove', 'reset']
+    assert menu['entry'][1]['args'] == '-v smp=1 surface-entry=day surface-inner=1'
+    # The real menu of this repository, as the packing makes it, is not built here; its lines' lengths are tests/boot-args.py's matter, and an
+    # entry of 1023 characters less the USB disk's own arguments has room for the sixteen of " surface-inner=1".
+    try:
+        disk['internal_menu'](daily, ['args = "' + 'a' * 1008 + '"'])
+    except SystemExit:
+        pass
+    except Exception as refused:
+        assert 'too long' in str(refused), refused
+    else:
+        raise AssertionError('1008 characters and the switch are 1024')
+
     bundle = work / 'bundle'
     for name in ('esp/EFI/BOOT/BOOTAA64.EFI', 'esp/EFI/UniXNU/Payloads/kernel.macho', 'esp/EFI/UniXNU/unixnu.toml'):
         (bundle / name).parent.mkdir(parents=True, exist_ok=True)

@@ -981,6 +981,13 @@ def internal_menu(config, line, quiet=1000):
         menu = menu.replace(item + '\n', item[:-1] + ' surface-inner=1"\n')
     if not re.search(r'^quiet = ', menu, re.M):
         menu = re.sub(r'^(timeout = \d+\n)', rf'\g<1>quiet = {quiet}\n', menu, count=1, flags=re.M)
+    # What starts from the internal disk without a key is the everyday entry, not the one with what is under test (the owner, 2026-12-27:
+    # "what an installer puts on the internal disk is the entry day"). Until 2026-12-31 this menu kept the bundle's own default, which is
+    # the entry under test since that day. A bundle without an entry "day" keeps its own.
+    if re.search(r'^id = "day"$', menu, re.M):
+        menu, changed = re.subn(r'^default = "[^"]+"$', 'default = "day"', menu, count=1, flags=re.M)
+        if changed != 1:
+            raise Refused('The boot menu names no entry that starts by itself.')
     last = menu.rindex('[[entry]]\nid = "reset"')
     return menu[:last] + INTERNAL_REMOVE + menu[last:]
 
