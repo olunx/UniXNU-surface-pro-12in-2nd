@@ -48,6 +48,9 @@
  *                                                visits alone, as before; 2 beside the network's all the time AirDrop is on (slower network).
  *     sudo sysctl kern.surface_hz=90             the built-in screen at 90 Hz for 20 seconds, then back (SurfaceHz.cpp); 91 and 92 stay there, 60 goes
  *                                                back; 93 a try with the panel put to sleep first; 94 eleven timings of three seconds each, to tell apart what the panel does not take. macOS still draws 60 pictures a second: this is about the panel. Reads the rate now.
+ *     sudo sysctl kern.surface_wifi6=1           Wi-Fi's 6 GHz band (SurfaceWifi6.h): its channels are in the list the card is said to support and a
+ *                                                scan's 6 GHz channels go to the radio; 0 leaves the band out, as before. -1 until set: then it
+ *                                                goes by the start (switch x, in the start under test). Turn Wi-Fi off and on after changing it.
  *     sudo sysctl kern.surface_usb_apple=1       the USB-C port without the system disk under macOS's own USB driver (SurfaceUsbApple.cpp): what is
  *                                                plugged in there is given up and found again by macOS, and every kind of USB device macOS knows
  *                                                works there. 0 gives the port back to this port's small driver. Until the next start. Reads 1 or
@@ -71,6 +74,7 @@ int surface_camera_pattern = 0;
 int surface_camera_mirror = 0;
 int surface_camera_rear = 3;
 int surface_camera_wide = 1;
+int surface_wifi6 = -1;
 extern unsigned int surface_awdl_near_way;                     /* the Wi-Fi component's, 1 */
 extern int surface_inner_do(int);
 extern int surface_inner_percent(void);
@@ -267,5 +271,6 @@ surface_sleep_save SYSCTL_HANDLER_ARGS
 
 SYSCTL_PROC(_kern, OID_AUTO, surface_sleep_save, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_sleep_save, "I", "What is switched off while the system sleeps: 0 to 4");
 SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 and 92 stay, 93 tries with a sleep, 94 tries eleven timings, 60 goes back");
+SYSCTL_INT(_kern, OID_AUTO, surface_wifi6, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_wifi6, 0, "Wi-Fi's 6 GHz band: 1 offered and scanned, 0 left out, -1 as the start says");
 SYSCTL_PROC(_kern, OID_AUTO, surface_usb_apple, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_usb_apple, "I", "The USB-C port without the system disk: 1 macOS's own USB driver runs it, 0 this port's small one");
 SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded");

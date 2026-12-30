@@ -18,6 +18,10 @@ virtual machine as this one does, and its location works.
 2026-12-29 (after build 1621796 on the device, where the owner found the list of networks nearly empty): which held networks are handed
 out goes by the last scan on the air and no longer by the clock alone, and a request for the held networks sends a scan of every channel
 out beside its answer when the last one is a minute old (surface-rescan=0 leaves that out).
+2026-12-30 (written without a device run): the 6 GHz band, by package/yoga-usb/SurfaceWifi6.h, which tells why macOS never saw it. With
+switch x (the start under test) or kern.surface_wifi6=1 a scan's 6 GHz channels go to the radio and the card's list of channels has the
+band's; without, every answer is the original's. Two more log lines: what bands a scan's channels were of, and how many channels the
+card is said to have.
 Every replacement must be found exactly once, so a change of the pinned source stops the build here."""
 import sys
 from pathlib import Path
@@ -82,11 +86,59 @@ CHANGES = [
      '          if (wanted && gPower && settled && saving != 1u && saving != 2u && sheng_power_read_mode() != SHENG_PM_LOW_POWER && !__atomic_load_n(&gScanning, __ATOMIC_ACQUIRE) &&\n'
      '              (!gSurfaceAirDone || at - gSurfaceAirDone >= 60000ull) && (!last || at - last >= 60000ull)) {\n'
      '            last = at;\n'
-     '            if (!nw_wifi_scan_frequencies(nullptr, 0, nullptr, 0)) {\n'
+     '            if (!surface_scan_every_channel()) {\n'
      '              gScanning = 1; sheng_wifi_air_mark(&gAir, nullptr, 0, at); gLastPsScanMs = at; sheng_wifi_wake();\n'
      '              static unsigned told; if (told++ < 20) log(6, "wifi-net: the last scan on the air ended %llu s ago: one of every channel goes out beside the answer", gSurfaceAirDone ? static_cast<unsigned long long>(at - gSurfaceAirDone) / 1000 : 0ull);\n'
      '            } } }\n'
      '        gScanCursor = 0; gResultsShown = 24; return 0; }'),
+    # 2026-12-30, the 6 GHz band (SurfaceWifi6.h; switch x of the start under test, or kern.surface_wifi6): a scan's 6 GHz channels go to
+    # the radio, and the card's list of channels has those of the band the radio's own list has in use.
+    ('#include "WifiLink.h"\n',
+     '#include "WifiLink.h"\n'
+     '#include "SurfaceWifi6.h"\n'
+     'extern "C" int surface_wifi6;                              // surface_optim_ctl.c: kern.surface_wifi6, -1 until it is set\n'
+     'extern "C" unsigned surface_switch_get(const char *name, unsigned otherwise);\n'
+     'static inline int surface_wifi6_on() { static int start = -1; if (start < 0) start = surface_switch_get("x", 0) == 1u; return surface_wifi6 >= 0 ? surface_wifi6 != 0 : start; }\n'
+     'static surface_wifi_scan_bands gSurfaceScanBands;\n'),
+    ('void fill_channel(channel &c, uint32_t mhz, uint8_t bw_code = NW_BW_UNKNOWN) {',
+     '// The scan of every channel this port sends out itself (below): with the band, the card\'s 2.4 and 5 GHz channels by name and the band\'s\n'
+     '// preferred ones the radio has in use, since the driver\'s own "every channel" leaves the band out.\n'
+     'static int surface_scan_every_channel() {\n'
+     '  if (!surface_wifi6_on()) return nw_wifi_scan_frequencies(nullptr, 0, nullptr, 0);\n'
+     '  enum { kRadio = 128 };\n'
+     '  uint32_t mhz[SURFACE_WIFI_SCAN_MOST]; unsigned n = 0, six = 0;\n'
+     '  const uint16_t *known = nullptr; const size_t count = sheng_wifi_supported_frequencies(&known);\n'
+     '  for (size_t i = 0; i < count && n < SURFACE_WIFI_SCAN_MOST; ++i) mhz[n++] = known[i];\n'
+     '  nw_wifi_channel *radio = static_cast<nw_wifi_channel *>(IOMallocData(kRadio * sizeof(nw_wifi_channel)));\n'
+     '  const int have = radio ? nw_wifi_channels_get(radio, kRadio, nullptr) : 0;\n'
+     '  for (int i = 0; i < have && n < SURFACE_WIFI_SCAN_MOST; ++i)\n'
+     '    if (surface_wifi6_listed(radio[i].freq_mhz, radio[i].band, radio[i].flags) && surface_wifi6_preferred(radio[i].freq_mhz)) { mhz[n++] = radio[i].freq_mhz; six++; }\n'
+     '  if (radio) IOFreeData(radio, kRadio * sizeof(nw_wifi_channel));\n'
+     '  if (!six) return nw_wifi_scan_frequencies(nullptr, 0, nullptr, 0);\n'
+     '  static unsigned told; if (told++ < 6) log(6, "wifi-net: the scan of every channel names %u, %u of them at 6 GHz", n, six);\n'
+     '  return nw_wifi_scan_frequencies(nullptr, 0, mhz, n);\n'
+     '}\n'
+     'void fill_channel(channel &c, uint32_t mhz, uint8_t bw_code = NW_BW_UNKNOWN) {'),
+    ('        frequencies = sheng_wifi_scan_frequencies(out.raw, rq.req_len < copied ? rq.req_len : copied, SHENG_WIFI_SCAN_ONE_CHANNEL_COUNT,\n'
+     '                                                  SHENG_WIFI_SCAN_ONE_CHANNELS, mhz);',
+     '        frequencies = surface_wifi_scan_frequencies(out.raw, rq.req_len < copied ? rq.req_len : copied, SHENG_WIFI_SCAN_ONE_CHANNEL_COUNT,\n'
+     '                                                    SHENG_WIFI_SCAN_ONE_CHANNELS, mhz, surface_wifi6_on(), &gSurfaceScanBands);'),
+    ('        if (!bad) frequencies = sheng_wifi_scan_frequencies(out.raw, held, SHENG_WIFI_SCAN_MULTIPLE_CHANNEL_COUNT, SHENG_WIFI_SCAN_MULTIPLE_CHANNELS, mhz);',
+     '        if (!bad) frequencies = surface_wifi_scan_frequencies(out.raw, held, SHENG_WIFI_SCAN_MULTIPLE_CHANNEL_COUNT, SHENG_WIFI_SCAN_MULTIPLE_CHANNELS, mhz, surface_wifi6_on(), &gSurfaceScanBands);\n'
+     '        { static unsigned told; const surface_wifi_scan_bands &b = gSurfaceScanBands;\n'
+     '          if ((b.six || b.other) && told++ < 24) log(6, "wifi-net: scan channels: %u entries, %u at 2.4 GHz, %u at 5 GHz, %u at 6 GHz, %u of another kind (flags %x); %u go to the radio, %u of them at 6 GHz", b.entries, b.low, b.mid, b.six, b.other, b.other_flags, b.sent, b.six_sent); }'),
+    ('    for (size_t i = 0; i < count; ++i) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), known[i]); out.chans.list[n].flags |= SHENG_APPLE80211_C_FLAG_ACTIVE; n++; }\n',
+     '    for (size_t i = 0; i < count; ++i) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), known[i]); out.chans.list[n].flags |= SHENG_APPLE80211_C_FLAG_ACTIVE; n++; }\n'
+     '    if (surface_wifi6_on()) {\n'
+     '      // The band\'s channels the radio\'s own list has in use (none before the radio runs; fewer once the country is known).\n'
+     '      enum { kRadio = 128 };\n'
+     '      nw_wifi_channel *radio = static_cast<nw_wifi_channel *>(IOMallocData(kRadio * sizeof(nw_wifi_channel)));\n'
+     '      const int have = radio ? nw_wifi_channels_get(radio, kRadio, nullptr) : 0; unsigned six = 0;\n'
+     '      for (int i = 0; i < have && n < 400; ++i) if (surface_wifi6_listed(radio[i].freq_mhz, radio[i].band, radio[i].flags)) {\n'
+     '        fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), radio[i].freq_mhz); out.chans.list[n].flags |= SHENG_APPLE80211_C_FLAG_ACTIVE; n++; six++; }\n'
+     '      if (radio) IOFreeData(radio, kRadio * sizeof(nw_wifi_channel));\n'
+     '      static unsigned told, last = ~0u; if (six != last && told++ < 12) { last = six; log(6, "wifi-net: the card\'s channels as told: %u, %u of them at 6 GHz", n, six); }\n'
+     '    }\n'),
     ('    } while (sheng_wifi_held_stale(b.age_ms));',
      '    } while (surface_held_stale(b.age_ms));'),
     ('{ gScanCursor = 0; return EIO; }   // after the last record',

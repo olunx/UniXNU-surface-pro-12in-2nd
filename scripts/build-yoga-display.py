@@ -839,7 +839,7 @@ wifi_includes = ('-I', str(wifi_component / 'include'))
 wifi_net_src = eth_out / 'WifiNet.surface.cpp'
 print(subprocess.run([sys.executable, str(device / 'scripts/surface-wifi-net.py'), str(wifi_ref / 'WifiNet.cpp'), str(wifi_net_src)],
                      check=True, stdout=subprocess.PIPE, text=True).stdout, end='', flush=True)
-compile_cpp(wifi_net_src, eth_out / 'WifiNet.o', (*wifi_includes, '-I', str(wifi_ref), '-Wno-error'))
+compile_cpp(wifi_net_src, eth_out / 'WifiNet.o', (*wifi_includes, '-I', str(wifi_ref), '-I', str(device / 'package/yoga-usb'), '-Wno-error'))   # SurfaceWifi6.h
 # 2026-12-27: AirDrop's interface (awdl0), upstream's own file unchanged. It starts only with the boot argument awdl=1; without it the
 # interface is not made (ShengEthernet.cpp) and this code returns at its first line.
 compile_cpp(wifi_ref / 'WifiAwdl.cpp', eth_out / 'WifiAwdl.o', (*wifi_includes, '-I', str(wifi_ref), '-Wno-error'))
@@ -850,7 +850,7 @@ wifi_module = [Path(line.split(' ', 1)[1]) for line in subprocess.run([sys.execu
 require(len(wifi_module) > 100, 'the Wi-Fi component\'s objects')
 # Names of the family both classes use are bound once.
 extra_objects += [wifi_late, *emit_collection_bindings(eth_out, 'wifi-eth', wifi_used - eth_used, eth_bindings), eth_out / 'WifiNet.o', eth_out / 'WifiAwdl.o', eth_out / 'SurfaceWifiStack.o', *wifi_module]
-extra_sources += [wifi_eth_src, wifi_ref / 'WifiNet.cpp', wifi_ref / 'WifiAwdl.cpp', wifi_ref / 'WifiAwdl.h', wifi_ref / 'WifiAwdlCore.h', device / 'scripts/surface-wifi-net.py', device / 'package/yoga-usb/SurfaceWifiStack.cpp', device / 'package/yoga-usb/SurfaceWifiStack.h', wifi_component / 'include/nw_abi.h']
+extra_sources += [wifi_eth_src, wifi_ref / 'WifiNet.cpp', wifi_ref / 'WifiAwdl.cpp', wifi_ref / 'WifiAwdl.h', wifi_ref / 'WifiAwdlCore.h', device / 'scripts/surface-wifi-net.py', device / 'package/yoga-usb/SurfaceWifiStack.cpp', device / 'package/yoga-usb/SurfaceWifi6.h', device / 'package/yoga-usb/SurfaceWifiStack.h', wifi_component / 'include/nw_abi.h']
 print(f'Surface Wi-Fi: {len(wifi_module)} component objects, {len(wifi_used)} original bindings')
 extra_sources += [eth_abi_path, eth_src]
 print(f'Yoga Ethernet: {len(eth_used)} original bindings, {eth_vt} matches {len(eth_slots)} diversities')

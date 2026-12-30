@@ -11,14 +11,14 @@ source = Path(sys.argv[1]) / 'package/WifiNet.cpp'
 with tempfile.TemporaryDirectory() as work:
     out = Path(work) / 'WifiNet.surface.cpp'
     said = subprocess.run([sys.executable, str(root / 'scripts/surface-wifi-net.py'), str(source), str(out)], check=True, capture_output=True, text=True).stdout
-    assert '9 places changed' in said, said
+    assert '14 places changed' in said, said
     text, original = out.read_text(), source.read_text()
-    assert len(text.splitlines()) - len(original.splitlines()) == 53
+    assert len(text.splitlines()) - len(original.splitlines()) == 87
     held = re.search(r'if \(level > 6 \|\| (.*?)\) return;', (root / 'package/yoga-usb/SurfaceWifiStack.cpp').read_text()).group(1)
     words = re.findall(r'has\(line, "([^"]+)"\)', held)
     assert len(words) == 5, words
     new = [line for line in re.findall(r'log\(6, "(wifi-net: [^"]*)"', text) if line not in original]
-    assert len(new) == 8, new
+    assert len(new) == 11, new
     for line in new:
         assert not any(word in line for word in words), line
         assert '%s' not in line or line.startswith('wifi-net: request %u by %s'), line      # the one text is the asking process's name
@@ -37,6 +37,16 @@ assert 'sheng_wifi_held_stale(b.age_ms)' not in text and text.count('} while (su
 assert 'return age_ms > SHENG_WIFI_HELD_MS + (since < 600000ull ? since : 600000ull);' in text
 again = text[text.index('wifi-net: the held networks are asked for'):text.index('gScanCursor = 0; gResultsShown = 24; return 0; }', text.index('wifi-net: the held networks are asked for'))]
 for word in ('surface_switch_get("rescan", 1) == 1u', 'gPower && settled', 'saving != 1u && saving != 2u', 'SHENG_PM_LOW_POWER', '!__atomic_load_n(&gScanning, __ATOMIC_ACQUIRE)',
-             'at - gSurfaceAirDone >= 60000ull', 'at - last >= 60000ull', 'at - gLinkUpMs >= SHENG_WIFI_LINK_SETTLE_MS : st.state < NW_STA_AUTH', 'nw_wifi_scan_frequencies(nullptr, 0, nullptr, 0)'):
+             'at - gSurfaceAirDone >= 60000ull', 'at - last >= 60000ull', 'at - gLinkUpMs >= SHENG_WIFI_LINK_SETTLE_MS : st.state < NW_STA_AUTH', 'surface_scan_every_channel()'):
     assert again.count(word) == 1, word
-print('PASS: Wi-Fi log lines: nine places, eight new lines that pass the filter, the availability event, the held list by the last scan and renewed when asked for, a changed source refused')
+# 2026-12-30: the 6 GHz band, only with the switch of the start under test or kern.surface_wifi6; both of the original's calls for a scan's channels
+# go through this port's, and the card's list is the original's followed by the band's channels of the radio's own list.
+assert 'sheng_wifi_scan_frequencies(' not in text and text.count('surface_wifi_scan_frequencies(out.raw') == 2 and text.count('surface_wifi6_on(), &gSurfaceScanBands') == 2
+assert 'return surface_wifi6 >= 0 ? surface_wifi6 != 0 : start; }' in text and 'start = surface_switch_get("x", 0) == 1u' in text
+listed = text[text.index('case kSupportedChannels: case kHwSupportedChannels: {'):text.index('out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }')]
+assert listed.count('if (surface_wifi6_on()) {') == 1 and 'n < 400' in listed and listed.count('IOMallocData') == 1 and listed.count('IOFreeData') == 1
+# The scan of every channel this port sends itself: the driver's own without the band (or with none of its channels in use), by name with it.
+every = text[text.index('static int surface_scan_every_channel() {'):text.index('void fill_channel(channel &c')]
+assert every.count('return nw_wifi_scan_frequencies(nullptr, 0, nullptr, 0);') == 2 and 'if (!surface_wifi6_on()) return' in every and 'if (!six) return' in every
+assert 'surface_wifi6_preferred(radio[i].freq_mhz)' in every and every.count('n < SURFACE_WIFI_SCAN_MOST') == 2
+print('PASS: Wi-Fi log lines: fourteen places, eleven new lines that pass the filter, the availability event, the held list by the last scan and renewed when asked for, a changed source refused')

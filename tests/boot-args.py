@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert ask(day, *every_day) == ['1'] * 3 and ask(day, *under_test) == ['0'] * 4 and ask(day, 'camera') == ['0'] and 'awdl' not in day and 'awdl=1' in main.split()
     # The start without a key: the everyday ones, and every switch under test, each by its own name (surface-<name>=0 leaves one
     # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
-    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens,metal:1' and ' awdl=1 ' in f' {main} '
+    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens,metal:1,x' and ' awdl=1 ' in f' {main} '
     assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 7 + ['9'] and ask(main + ' surface-metal=0', 'metal', 'sens') == ['0', '1']
     assert ask(main + ' surface-perf=0', 'perf') == ['0'] and ask(main, 'peek') == ['0'] and ask(main + ' surface-peek=1', 'peek') == ['1'] and ask(day, 'peek') == ['0']
     assert ask(main + ' surface-nap=0', 'nap', 'vol') == ['0', '1'] and ask(main.replace(',nap,', ',nap:2,'), 'nap') == ['2']
