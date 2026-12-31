@@ -263,6 +263,20 @@ static void send(int i, int k, const uint8_t *r, int n) { memcpy(d[i].report[k],
 int main(void)
 {
     assert(usb_hid_input_length(mouse_hid, sizeof mouse_hid) == 4 && usb_hid_input_length(kbd_hid, sizeof kbd_hid) == 8 && usb_hid_input_length(media_hid, sizeof media_hid) == 16);
+    /* What is published: input devices. A display's brightness control (Monitor page), its sensors, a maker's own page alone: not. */
+    static const uint8_t monitor_hid[] = {5,0x80,9,1,0xa1,1,0x85,1,5,0x82,9,0x10,0x15,0,0x27,0xff,0xff,0,0,0x75,32,0x95,1,0xb1,2,0xc0};
+    static const uint8_t maker_hid[] = {6,0,0xff,9,1,0xa1,1,0x75,8,0x95,63,0x81,2,0xc0};
+    static const uint8_t light_hid[] = {5,0x20,9,0x41,0xa1,1,0x0a,0xd1,4,0x75,16,0x95,1,0x81,2,0xc0};
+    static const uint8_t long_hid[] = {0x0b,6,0,1,0,0xa1,1,0xc0};          /* the usage in four bytes: Generic Desktop, keyboard */
+    static const uint8_t key_hid[] = {6,0xd0,0xf1,9,1,0xa1,1,0x75,8,0x95,64,0x81,2,0xc0};
+    assert(usb_hid_for_input(mouse_hid, sizeof mouse_hid) && usb_hid_top_usage(mouse_hid, sizeof mouse_hid) == 0x10002);
+    assert(usb_hid_for_input(kbd_hid, sizeof kbd_hid) && usb_hid_top_usage(kbd_hid, sizeof kbd_hid) == 0x10006);
+    assert(usb_hid_for_input(media_hid, sizeof media_hid) && usb_hid_top_usage(media_hid, sizeof media_hid) == 0xc0001);
+    assert(!usb_hid_for_input(monitor_hid, sizeof monitor_hid) && usb_hid_top_usage(monitor_hid, sizeof monitor_hid) == 0x800001);
+    assert(!usb_hid_for_input(maker_hid, sizeof maker_hid) && usb_hid_top_usage(maker_hid, sizeof maker_hid) == 0xff000001);
+    assert(!usb_hid_for_input(light_hid, sizeof light_hid) && usb_hid_top_usage(light_hid, sizeof light_hid) == 0x200041);
+    assert(usb_hid_for_input(long_hid, sizeof long_hid) && usb_hid_for_input(key_hid, sizeof key_hid));
+    assert(!usb_hid_for_input(kbd_hid, 3) && !usb_hid_for_input(NULL, 0));  /* cut short: nothing named, nothing published */
     usb_hid_prepare(&h, 0, arena, BUS, sizeof arena);
     not_ready = 3;
     spin(20);

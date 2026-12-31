@@ -65,6 +65,10 @@ int usb_hid_set_report(struct usb_hid *h, void *client, uint32_t type, uint32_t 
 
 /* The longest input report a HID report descriptor describes, in bytes, its identifier included. 0 = none. */
 uint32_t usb_hid_input_length(const uint8_t *descriptor, uint32_t length);
+/* Whether a HID report descriptor has a collection of its own that a person gives input with (pointer, keys, buttons, touch, a
+ * security key), and the first usage it names for one, as page << 16 | usage. A display's controls and sensors are neither. */
+int usb_hid_for_input(const uint8_t *descriptor, uint32_t length);
+uint32_t usb_hid_top_usage(const uint8_t *descriptor, uint32_t length);
 
 /* Platform hooks. */
 void *usb_hid_attach(const struct usb_hid_node *node, const struct usb_hid_interface *interface,

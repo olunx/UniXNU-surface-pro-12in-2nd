@@ -30,6 +30,7 @@ extern "C" void _disable_preemption(void);
 extern "C" void _enable_preemption(void);
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);                 // WifiNet.cpp
 extern "C" void sheng_wifi_awdl_start(const uint8_t mac[6]);                // WifiAwdl.cpp: with awdl=1 only
+extern "C" int surface_wifi_up;                                           // surface_optim_ctl.c: kern.surface_wifi_up
 extern "C" void nw_wifi_try_setup(int kind);
 extern "C" void nw_wifi_tx_follow(uint32_t now, int allowed);                // surface_wifi_try.c: is what is sent acknowledged, and what to try if not
 extern "C" void nw_wifi_htt_stats(int type);                               // the component's nw_wifi.c: the firmware's statistics, logged as they come
@@ -118,7 +119,9 @@ void logLine(int level, const char *line)
         if (level <= 6 && (++neighbours <= 3 || neighbours % 50 == 0)) IOLog("Surface Wi-Fi stack: %d AirDrop: a neighbour came or went (%u times so far)\n", level, neighbours);
         return;
     }
-    if (has(line, "wifi-awdl: started awdl0")) line = "wifi-awdl: started awdl0 (AirDrop's interface is up)";
+    // From here on the Wi-Fi services find a card: kern.surface_wifi_up tells the job that starts the peer-to-peer service anew
+    // (tools/build-wifi-log.py), which until build fc58fa2 took the interface's name for it; the name is there 17 s before the card.
+    if (has(line, "wifi-awdl: started awdl0")) { surface_wifi_up = 1; line = "wifi-awdl: started awdl0 (AirDrop's interface is up)"; }
     // Names of networks and addresses stay out of it.
     if (level > 6 || has(line, "chan scan list") || has(line, "mac channel [") || has(line, "scan result") || has(line, "address") || has(line, "ssid ")) return;
     uint32_t h = 2166136261u;

@@ -79,7 +79,7 @@ STACK = ('  "lastExceptionBacktrace" : [{"imageOffset":1015220,"symbol":"__excep
          '  "threads" : [],\n  "usedImages" : [\n  {\n    "source" : "P",\n    "name" : "Photo Booth",\n    "path" : "\\/System\\/x"\n  },\n  {\n    "name" : "AVFCapture"\n  }\n]\n')
 
 
-def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False, old=False, films=False):
+def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False, old=False, films=False, p2p=False):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / 'log.txt').write_text(LOG)
@@ -112,11 +112,14 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
                  'sysctl': ('case "$*" in *waketime*) echo x >> "%s"; if [ %d = 1 ] && [ $(wc -l < "%s") -ge 3 ]; then echo "{ sec = 9 }"; else echo "{ sec = 1 }"; fi;; *) echo "%s";; esac'
                             % (work / 'asked', wake, work / 'asked', bootargs)),
                  'caffeinate': 'echo "$*" >> "%s"' % (work / 'awake'),
-                 'sleep': 'echo "$1" >> "%s"' % (work / 'slept'), 'pmset': 'cat "%s"' % (work / 'power.txt'), 'pkill': 'echo "$2" >> "%s"; [ "$2" = "Siri AI" ]' % (work / 'killed'),
+                 'sleep': 'echo "$1" >> "%s"' % (work / 'slept'), 'pmset': 'cat "%s"' % (work / 'power.txt'), 'pkill': 'for last; do :; done; echo "$last" >> "%s"; [ "$last" = "Siri AI" ]' % (work / 'killed'),
                  'defaults': 'echo "$*" >> "%s"' % (work / 'set'), 'pgrep': 'exit 1', 'ioreg': 'echo \'    "IOPlatformSerialNumber" = "ABC1234XYZ"\'; echo \'    "IOPlatformUUID" = "00000000-0000-0000-0000-000000000000"\'', 'nvram': 'exit 1'}
         # AirDrop's part (awdl=1): the interface is there or not, and the peer-to-peer service's own lines are a file of their own.
         (work / 'p2p.txt').write_text(P2PD)
-        tools['ifconfig'] = '[ %d = 1 ]' % awdl
+        # The card has answered or not (kern.surface_wifi_up); and the service: none, or process 280, which is 906 once it has been ended.
+        tools['sysctl'] = tools['sysctl'].replace('case "$*" in ', 'case "$*" in *surface_wifi_up*) echo %d;; ' % awdl, 1)
+        if p2p:
+            tools['pgrep'] = 'case "$2" in wifip2pd) if /usr/bin/grep -q wifip2pd "%s" 2>/dev/null; then echo 906; else echo 280; fi;; *) exit 1;; esac' % (work / 'killed')
         # A program that uses the camera ended by itself: its report in the user's reports, the exception's sentence in the log, and the way the cameras are described.
         (work / 'mine').mkdir()
         if booth:
@@ -253,20 +256,25 @@ out, slept, did = run(script, 'surface-on=wifi:4', portal='connection 1: an addr
 login = [l for l in out.splitlines() if l.startswith('Surface login')]
 assert login[:2] == ['Surface login page: connection 1: an address', 'Surface login page: connection 1, question 1: a login page answers (302)'] and len(login) == 4, login      # told once
 assert 'probing http://<page>' in login[2] and 'result captive' in login[3] and not any(w in out for w in ('CafeGuest', 'example.net', '12:34', '10.1.2.3')), login
-# 2026-12-28, AirDrop: with awdl=1 and the interface there, the peer-to-peer service's words about Wi-Fi so far, then the service is
-# ended by a signal, once (launchd refused to start it anew on the device, build aa133c7, and is not asked any more), and its state
-# and words after that; without awdl=1 none of it.
+# 2026-12-28, AirDrop, as of 2026-12-31: with awdl=1, once the card has answered, the peer-to-peer service that started before it is
+# ended at once by the signal that cannot be refused (launchd refused to start it anew on the device, build aa133c7, and is not
+# asked), the one that follows is looked for, and its state and words 25 s on; without awdl=1 none of it.
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True, p2p=True)
+air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
+assert did['anew'] == [] and did['killed'].count('wifip2pd') == 1 and slept.count('25') == 1 and slept.count('0.5') == 0, (did, slept)
+assert air.pop(0).startswith('Surface AirDrop: codes: ')
+assert air[0] == ('Surface AirDrop: the card answered after 0 waits of half a second; the peer-to-peer service started before it (process 280) was ended at once (pkill says 1); '
+                  'the one after it is 906, seen after 0 looks of half a second'), air
+assert 'state = ' in air[1] and air[-1].endswith('because there is no Wi-Fi, peer <mac>') and len(air) <= 6 and not any('routine' in l or '12:34' in l for l in air), air
+# No service runs as the card answers: nothing is ended, and none shows in the 30 s after.
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True)
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
-assert did['anew'] == [] and did['killed'].count('wifip2pd') == 1 and slept.count('22') == 1 and slept.count('3') == 1 and slept.count('2') == 0, (did, slept)
-assert air.pop(0).startswith('Surface AirDrop: codes: ')
-assert air[0] == 'Surface AirDrop before: wifip2pd[N] [com.apple.wifip2pd:xpc] Rejecting XPC connection from XPCSession[BID: com.apple.airport.airportd] because there is no Wi-Fi, peer <mac>', air
-assert air[1] == 'Surface AirDrop: awdl0 is there after 0 waits of 2 s; 20 s later the peer-to-peer service was ended (pkill says 1); it was process none and is not running 25 s on', air
-assert 'state = ' in air[2] and air[-1].endswith('because there is no Wi-Fi, peer <mac>') and len(air) <= 7 and not any('routine' in l or '12:34' in l for l in air), air
-out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9 awdl=1')
+assert 'wifip2pd' not in did['killed'] and slept.count('0.5') == 60 and air[1] == ('Surface AirDrop: the card answered after 0 waits of half a second; the peer-to-peer service started before it (process none) '
+                                                                                  'was ended at once (nothing to end); the one after it is not running 30 s on, seen after 60 looks of half a second'), (did, air)
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9 awdl=1', p2p=True)
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
-assert did['anew'] == [] and 'wifip2pd' not in did['killed'] and slept.count('2') == 60 and air[1:] == ['Surface AirDrop: no awdl0 after two minutes: the peer-to-peer service is left as it started'], (did, air)
-out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera -v')
+assert did['anew'] == [] and 'wifip2pd' not in did['killed'] and slept.count('0.5') == 240 and air[1:] == ['Surface AirDrop: the card has not answered after two minutes: the peer-to-peer service is left as it started'], (did, air)
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera -v', awdl=True, p2p=True)
 assert 'wifip2pd' not in did['killed'] and 'Surface AirDrop' not in out
 # 2026-12-29: the six-figure codes are switched off when nobody has set them, once and with sharingd started anew, and left alone otherwise; while an
 # incoming file is shown its programs' words are fetched, without addresses, twelve times at most.
@@ -290,7 +298,7 @@ with tempfile.TemporaryDirectory() as work:
     got = tried(seen, pgrep='exit 0', log=f"cat <<'EOF'\n{lines}EOF", sleep='exit 0')
     assert got == ['Surface AirDrop file: 20:31 sharingd[N] [com.apple.sharing:AirDrop] Receive failed for <mac> at <ip>'] * 12, got[:3]
     assert tried(seen, pgrep='exit 1') == []
-assert 'kickstart' not in script and script.count('pkill -x wifip2pd') == 1 and script.count('pkill -9 -x wifip2pd') == 1
+assert 'kickstart' not in script and 'pkill -x wifip2pd' not in script and script.count('pkill -9 -x wifip2pd') == 1 and 'ifconfig awdl0' not in script and script.count('kern.surface_wifi_up') == 2
 # 2026-12-28, Photo Booth ended by itself: how, the exception's own sentence, and how many cameras macOS lists. Nothing is switched
 # and nothing of this port's is ended (build aa133c7: the second way of describing the cameras did not help, and the report it went
 # by was the start before's). A report older than this start is left out.

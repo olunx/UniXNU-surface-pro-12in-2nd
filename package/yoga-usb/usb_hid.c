@@ -77,6 +77,58 @@ uint32_t usb_hid_input_length(const uint8_t *descriptor, uint32_t length)
     return longest > USB_HID_REPORT ? USB_HID_REPORT : longest;
 }
 
+/* The first usage a HID report descriptor names for a collection of its own, as page << 16 | usage, and whether any such
+ * collection is something a person gives input with. */
+static uint32_t top_usage(const volatile uint8_t *descriptor, uint32_t length, int *input)
+{
+    uint32_t page = 0, usage = 0, named = 0, depth = 0, first = 0, seen = 0;
+    for (uint32_t at = 0; at < length;) {
+        const uint8_t prefix = descriptor[at++];
+        if (prefix == 0xfe) {                       /* long item */
+            if (at + 2 > length) break;
+            at += 2u + descriptor[at];
+            continue;
+        }
+        const uint32_t bytes = (prefix & 3) == 3 ? 4 : (prefix & 3);
+        if (bytes > length - at) break;
+        uint32_t value = 0;
+        for (uint32_t n = 0; n < bytes; n++) value |= (uint32_t)descriptor[at + n] << (8 * n);
+        at += bytes;
+        switch (prefix & 0xfc) {
+        case 0x04: page = value & 0xffff; break;    /* Usage Page */
+        case 0x08:                                  /* Usage: the first one before a main item counts; four bytes carry the page */
+            if (!named) { usage = bytes == 4 ? value : (page << 16) | (value & 0xffff); named = 1; }
+            break;
+        case 0xa0:                                  /* Collection */
+            if (!depth++) {
+                const uint32_t p = usage >> 16;
+                if (!seen++) first = usage;
+                /* Generic Desktop, Keyboard, Button, Telephony, Consumer, Digitizer, and a security key (FIDO). */
+                if (p == 1 || p == 7 || p == 9 || p == 0x0b || p == 0x0c || p == 0x0d || p == 0xf1d0) *input = 1;
+            }
+            usage = 0; named = 0;
+            break;
+        case 0xc0: if (depth) depth--; usage = 0; named = 0; break;
+        case 0x80: case 0x90: case 0xb0: usage = 0; named = 0; break;   /* Input, Output, Feature */
+        default: break;
+        }
+    }
+    return first;
+}
+
+uint32_t usb_hid_top_usage(const uint8_t *descriptor, uint32_t length)
+{
+    int input = 0;
+    return top_usage(descriptor, length, &input);
+}
+
+int usb_hid_for_input(const uint8_t *descriptor, uint32_t length)
+{
+    int input = 0;
+    (void)top_usage(descriptor, length, &input);
+    return input;
+}
+
 void usb_hid_prepare(struct usb_hid *h, uintptr_t base, uint8_t *dma, uint64_t bus, uint64_t bytes)
 {
     memset(h, 0, sizeof(*h));
@@ -218,6 +270,13 @@ static int start_hid(struct usb_hid *h, struct usb_hid_node *node, const uint8_t
         const int got = control_in(h, node, 0x81, 6, 0x2200, i->number, want);
         if (got <= 0) {
             usb_hid_log("hid: no report descriptor (interface, length, result)", i->number, want, (uint32_t)-got, 0);
+            continue;
+        }
+        /* An interface that is no input device is left alone: a display's controls (Apple Studio Display, 05ac:1114, interfaces 5 to 8)
+         * were opened by WindowServer, which ended itself, and the session with it, when they went away with the cable (build fc58fa2). */
+        if (!usb_hid_for_input(h->scratch, (uint32_t)got)) {
+            const uint32_t top = usb_hid_top_usage(h->scratch, (uint32_t)got);
+            usb_hid_log("hid: no input device, left alone (interface, descriptor bytes, usage page, usage)", i->number, (uint32_t)got, top >> 16, top & 0xffff);
             continue;
         }
         i->length = usb_hid_input_length(h->scratch, (uint32_t)got);

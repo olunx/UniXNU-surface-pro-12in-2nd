@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as temp:
     # build 4ee52ed: they are what the drivers do by default now, named in no entry (the list of the start under test lost 9 characters).
     # 2026-12-31: the sensors, the other port's fast lanes, level 3 of the sleep, 6 GHz, both volume buttons and 5G's name ran and are the
     # drivers' defaults, named in no list (a name would be 0 here: the list has it not); native Metal is every day's by its name. What is
-    # under test is in the start without a key alone: dp:1.
+    # under test is in the start without a key alone: dp:2 (stage 2 ran by command on build fc58fa2, and is the start's own now).
     every_day, under_test, by_default = ('id', 'metal'), ('dp',), ('nap', 'ss', 'sens', 'vol', '5gx', 'wifi6', 'x')
     assert ask(day, *every_day) == ['1'] * 2 and ask(day, *under_test) == ['0'] and ask(day, 'camera') == ['0'] and 'awdl' not in day and 'awdl=1' in main.split()
     assert ask(day, *by_default) == ['0'] * 7 and ask(main, *by_default) == ['0'] * 7
@@ -80,8 +80,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert looks.count('in *surface-entry=*) ;; *metal:1*)') == 2 and looks.count('in *metal:1*)') == 0
     # The start without a key: the everyday ones, and every switch under test, each by its own name (surface-<name>=0 leaves one
     # out without a rebuild), and AirDrop's own argument. No switch for what is not written yet.
-    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,id,perf:6,metal:1,dp:1' and ' awdl=1 ' in f' {main} '
-    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['1'] * 3 + ['9'] and ask(main + ' surface-metal=0', 'metal', 'dp') == ['0', '1']
+    assert main.split('surface-on=')[1].split()[0] == 'wifi:4,5g:3,audio:9,id,perf:6,metal:1,dp:2' and ' awdl=1 ' in f' {main} '
+    assert ask(main, *names) == ['6', '4', '0', '0', '0', '3'] and ask(main, *under_test, *every_day, 'audio') == ['2', '1', '1', '9'] and ask(main + ' surface-metal=0 surface-dp=1', 'metal', 'dp') == ['0', '1']
     assert ask(main + ' surface-perf=0', 'perf') == ['0'] and ask(main, 'peek') == ['0'] and ask(main + ' surface-peek=1', 'peek') == ['1'] and ask(day, 'peek') == ['0']
     assert ask(main + ' surface-nap=0 surface-vol=3', 'nap', 'vol') == ['0', '3'] and ask(main + ' surface-nap=2 surface-sens=0', 'nap', 'sens') == ['2', '0']
     # What the drivers do by default since build 9acee5b ran (sound with all the memory, the place in Maps, the retention state, the

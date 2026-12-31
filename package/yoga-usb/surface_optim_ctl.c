@@ -71,6 +71,7 @@ int surface_camera_pattern = 0;
 int surface_camera_mirror = 0;
 int surface_camera_rear = 3;
 int surface_wifi6 = -1;
+int surface_wifi_up;              /* SurfaceWifiStack.cpp: 1 once the card has answered and AirDrop's interface is started */
 extern unsigned int surface_awdl_near_way;                     /* the Wi-Fi component's, 1 */
 extern int surface_inner_do(int);
 extern int surface_inner_percent(void);
@@ -267,5 +268,6 @@ surface_sleep_save SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, surface_sleep_save, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_sleep_save, "I", "What is switched off while the system sleeps: 0 to 4");
 SYSCTL_PROC(_kern, OID_AUTO, surface_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_hz, "I", "The built-in screen: 90 tries 90 Hz for 20 seconds, 91 and 92 stay, 93 tries with a sleep, 94 tries eleven timings, 60 goes back");
 SYSCTL_INT(_kern, OID_AUTO, surface_wifi6, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_wifi6, 0, "Wi-Fi's 6 GHz band: 1 offered and scanned, 0 left out, -1 as the start says");
+SYSCTL_INT(_kern, OID_AUTO, surface_wifi_up, CTLFLAG_RD | CTLFLAG_LOCKED, &surface_wifi_up, 0, "Wi-Fi: 1 once the card has answered and AirDrop's interface is started (read only)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_usb_apple, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_usb_apple, "I", "The USB-C port without the system disk: 1 macOS's own USB driver runs it, 0 this port's small one");
 SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded");
