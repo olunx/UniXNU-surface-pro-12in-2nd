@@ -103,11 +103,11 @@ for selector, inputs, outputs in ((0, 0, 3), (1, 1, 4), (2, 0, 0), (3, 2, 3), (4
     assert f'selector == {selector} && a->scalarInputCount == {inputs} && a->scalarOutputCount == {outputs}' in service
 assert 'IOConnectCallScalarMethod(connection_, 0, nullptr, 0, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 1, in, 1, out, &count)' in extension
 assert 'IOConnectCallScalarMethod(connection_, 2, nullptr, 0, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 3, in, 2, out, &count)' in extension and 'IOConnectCallScalarMethod(connection_, 4, said, 8, nullptr, nullptr)' in extension and 'IOConnectCallScalarMethod(connection_, 5, seen, 8, nullptr, nullptr)' in extension
-# 2026-12-29: the largest picture can be left out (kern.surface_camera_wide=0): the formats offered are numbered by themselves, each knows its
-# shape, and the program ends itself for the new setting only when no camera runs.
-assert 'int surface_camera_wide = 1;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text() and 'bool offered(size_t n) { return gWide || kShapes[n].width != 1920; }' in extension
+# 2026-12-31: every shape is offered. The setting that left the largest out (kern.surface_camera_wide) is gone, and with it the program's
+# ending itself: on build 2dcf9b2 macOS did not start it again and Photo Booth had no camera. The formats keep their own numbering.
+assert 'surface_camera_wide' not in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text() and 'bool offered(size_t) { return true; }' in extension
 assert '_shapeOf[_offered++] = static_cast<uint32_t>(n);' in extension and 'index.unsignedIntegerValue < _offered' in extension and extension.count('if (!offered(n)) continue;') == 1
-assert 'if (wideNow() != gWide && gRunning.load() == 0) exit(0);' in extension and extension.count('++gRunning;') == 1 and extension.count('--gRunning;') == 1
+assert 'exit(' not in extension and 'sysctlbyname("kern.surface_camera_wide"' not in extension
 # The shapes of 3:2 (Photo Booth's view) come out of the middle 1620 of the width: nothing wider than the sensor's cut, all even.
 shapes = [tuple(map(int, t)) for t in re.findall(r'\{(\d+), (\d+), ([01])\}', extension[extension.index('constexpr Shape kShapes[]'):extension.index('constexpr size_t kShapeCount')])]
 assert shapes[:2] == [(1280, 720, 1), (1920, 1080, 0)] and (1620, 1080, 0) in shapes and (1080, 720, 1) in shapes

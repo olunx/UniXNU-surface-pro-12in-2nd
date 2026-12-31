@@ -102,25 +102,13 @@ struct Shape { uint32_t width, height; int thirds; };
 // with 16:9 alone Photo Booth, whose view is 3:2, drew the picture at the top of its view with a white band under it and said in the log
 // that a transform of its own "contains NAN values" (build 4ee52ed, the owner's photo). The OnePlus Pad 2 Pro port, where Photo Booth is
 // reported right, offers 1280x720 with 1280x960 and 640x480 (userland/camera-extension/ErhaiCameraExtension.m, 4c19514f).
-// Build 1621796 on the machine: with the two of 4:3 offered Photo Booth still took 1920x1080 (the largest) and the band stayed. So that
-// it can be tried without the largest: kern.surface_camera_wide=0 leaves 1920x1080 out (the largest was 1440x1080 then). The
-// shapes are fixed when this program starts, so it ends itself, when no camera runs, once that setting differs from the one it started
-// with; macOS starts it again for the next program that wants a camera.
-// Build 9366261 on the machine: with 1920x1080 left out Photo Booth took 1440x1080 ("surface-pictures: the last of format 10,
-// 1440x1080"), its log still spoke of the transform, and the band stayed. Its view is 3:2, and so is this machine's screen: the two of
-// 3:2 (the middle 1620 of the width) are the last, so that with kern.surface_camera_wide=0 the largest one is 1620x1080 and Photo Booth
-// has nothing to cut or to fit.
+// Builds 1621796 to 02de268 on the machine: the band stayed with every shape tried, and a setting (kern.surface_camera_wide) left the
+// largest one out for those tries. Build 2dcf9b2, the owner on 2026-12-31: the band is Photo Booth's own strip of the pictures taken
+// before, nothing of the camera's. The setting is gone: this program ended itself when it changed, to be started anew with the other
+// shapes, and on that run macOS did not start it again once a camera had run (Photo Booth: no camera, until the next start).
 constexpr Shape kShapes[] = {{1280, 720, 1}, {1920, 1080, 0}, {960, 720, 1}, {1440, 1080, 0}, {1080, 720, 1}, {1620, 1080, 0}};
 constexpr size_t kShapeCount = sizeof(kShapes) / sizeof(kShapes[0]);
-std::atomic<int> gRunning{0};                               // streams that run
-int wideNow()
-{
-    int read = 1;
-    size_t size = sizeof(read);
-    return sysctlbyname("kern.surface_camera_wide", &read, &size, nullptr, 0) != 0 || read != 0;
-}
-const int gWide = wideNow();                                // as this program found it
-bool offered(size_t n) { return gWide || kShapes[n].width != 1920; }
+bool offered(size_t) { return true; }                       // every shape; the formats keep their own numbering
 constexpr int kBuffers = 24;                                // pictures' memory made at the start (as the OnePlus Pad 2 Pro port has it: 33 MB)
 constexpr int kMostBuffers = 48;                            // at most so many pictures under way to programs: 66 MB of 1280x720
 constexpr uint16_t kNoLight = 64;                           // of 1023: this machine's dark pictures (the kernel's colour line shows it)
@@ -494,7 +482,6 @@ surface_colour_pattern pattern()
 // With _control held. Ends the thread, has the kernel switch the sensor off, and gives the receiver back.
 - (void)haltLocked {
     if (!_running.exchange(false)) return;
-    --gRunning;
     if (_worker.joinable()) _worker.join();
     gKernel.tell(_said);                                    // before the stop: the kernel logs it with the stream's end
     gKernel.show(_seen);
@@ -527,7 +514,6 @@ surface_colour_pattern pattern()
     os_log(gLog, "camera %u: stream of %ux%u raw, shown as %ux%u", _which, shape.width, shape.height, kShapes[_shapeOf[_chosen.load() < kShapeCount ? _chosen.load() : 0]].width, kShapes[_shapeOf[_chosen.load() < kShapeCount ? _chosen.load() : 0]].height);
     _over = false;
     _running = true;
-    ++gRunning;
     memset(_said, 0, sizeof(_said));
     memset(_seen, 0, sizeof(_seen));
     SurfaceCameraStream *me = self;
@@ -645,14 +631,6 @@ int main(void) {
         gLog = os_log_create("org.surface.camera", "extension");
         SurfaceCameraProvider *source = [[SurfaceCameraProvider alloc] initWithClientQueue:dispatch_queue_create("org.surface.camera.clients", DISPATCH_QUEUE_SERIAL)];
         [CMIOExtensionProvider startServiceWithProvider:source.provider];
-        os_log(gLog, "shapes: 1920x1080 %{public}@", gWide ? @"offered" : @"left out (kern.surface_camera_wide=0)");
-        // Every two seconds: the setting the shapes were made by has changed and no camera runs: end, to be started with the new one.
-        dispatch_source_t watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-        dispatch_source_set_timer(watch, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), 2 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
-        dispatch_source_set_event_handler(watch, ^{
-            if (wideNow() != gWide && gRunning.load() == 0) exit(0);
-        });
-        dispatch_resume(watch);
         CFRunLoopRun();
     }
     return 0;

@@ -38,9 +38,6 @@
  *     sudo sysctl kern.surface_camera_mirror=1   the front camera's picture turned round left to right, for everything macOS does with it
  *                                                (what is recorded and what others see too: writing reads backwards); 0 as the sensor
  *                                                sees. Read with every picture.
- *     sudo sysctl kern.surface_camera_wide=0     the cameras without their 1920x1080 picture, so that the largest is 1620x1080 (3:2, as Photo Booth's view): a try for Photo
- *                                                Booth's white band, which stayed with 1920x1080 chosen. The camera's program takes it up within
- *                                                two seconds when no camera runs; 1 is as before.
  *     sudo sysctl kern.surface_camera_rear=N     the rear camera's picture: 3 turned by half a turn (the start's own: the owner saw it upside down,
  *                                                build 8d4626a), 2 top and bottom changed alone, 1 left and right alone, 0 as the sensor sees.
  *     sudo sysctl kern.surface_airdrop_near=N    AirDrop while the network is on a channel it does not use (scripts/build-surface-wifi.py):
@@ -73,7 +70,6 @@ int surface_camera_way = 0;
 int surface_camera_pattern = 0;
 int surface_camera_mirror = 0;
 int surface_camera_rear = 3;
-int surface_camera_wide = 1;
 int surface_wifi6 = -1;
 extern unsigned int surface_awdl_near_way;                     /* the Wi-Fi component's, 1 */
 extern int surface_inner_do(int);
@@ -250,7 +246,6 @@ SYSCTL_INT(_kern, OID_AUTO, surface_camera_way, CTLFLAG_RW | CTLFLAG_LOCKED, &su
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_pattern, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_pattern, 0, "The cameras' colour pattern for macOS: 0 the port's own, 1 to 4 by hand");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_mirror, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_mirror, 0, "The front camera's picture as the sensor sees it (0) or turned round left to right (1)");
 SYSCTL_INT(_kern, OID_AUTO, surface_camera_rear, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_rear, 0, "The rear camera's picture: 0 as the sensor sees it, 1 left and right changed, 2 top and bottom, 3 both");
-SYSCTL_INT(_kern, OID_AUTO, surface_camera_wide, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_camera_wide, 0, "The cameras' largest picture: 1 1920x1080 is offered, 0 it is left out and 1620x1080 (3:2) is the largest; the camera program starts anew by itself");
 SYSCTL_INT(_kern, OID_AUTO, surface_airdrop_near, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_awdl_near_way, 0, "AirDrop's channel beside the network's: 1 while a device is near, 0 never, 2 always");
 SYSCTL_INT(_kern, OID_AUTO, surface_volume_swap, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_volume_swap, 0, "The two volume buttons turned round (1) or not (0)");
 SYSCTL_INT(_kern, OID_AUTO, surface_cpu_governor, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_cpu_governor, 0, "Processor speed follows the load (1) or stays at its ceiling (0)");

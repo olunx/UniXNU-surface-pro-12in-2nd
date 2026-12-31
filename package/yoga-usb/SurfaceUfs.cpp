@@ -181,8 +181,9 @@ void cached(ufs *u)
             memcpy(out, far, kFar);
         }
         const uint64_t after = microseconds() - began + 1, kibNew = uint64_t(done) * 128;
-        IOLog("Surface storage: reads into cached memory: %u places of 128 KiB read both ways, %u differed, %u of them telling; with the copy out, as the system reads: "
-              "%llu KiB the way a start from this disk read until now in %llu us, %llu MB/s; %llu KiB the new way in %llu us, %llu MB/s: %d\n", compared, differed, telling,
+        // Two lines: as one, build 2dcf9b2's log on the machine ended it after "the new way in", and the new way's time was not there.
+        IOLog("Surface storage: reads into cached memory: %u places of 128 KiB read both ways, %u differed, %u of them telling\n", compared, differed, telling);
+        IOLog("Surface storage: with the copy out, as the system reads: the way until now %llu KiB in %llu us, %llu MB/s; the new way %llu KiB in %llu us, %llu MB/s: %d\n",
               kibOld, before, kibOld * 1024 / before, kibNew, after, kibNew * 1024 / after, r);
         u->far = nullptr;
         u->far_address = 0;

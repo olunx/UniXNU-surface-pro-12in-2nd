@@ -155,12 +155,16 @@ int install(Task task)
         if (there && task != kAnew) { r = INNER_THERE; break; }
         r = inner_rooms(place.store_blocks, need, room, &missing);
         if (r) { IOLog("Surface install: the store's partition is %u GB too small\n", gigabytes(missing)); break; }
+        // The store's side first, by itself: build 2dcf9b2's plan on the machine ended in "too small" for a store of 315 GB, where only the
+        // loader's volume was not on the USB disk yet.
+        IOLog("Surface install: the store fits: system %u GB, logs %u GB, Data %u GB\n", gigabytes(room[0]), gigabytes(room[1]), gigabytes(room[2]));
         if (!haveImage || place.loader_blocks < imageBlocks) {
-            IOLog("Surface install: the loader's volume (%u MB) has %s\n", imageBlocks / 256, !haveImage ? "not been laid down" : "no partition large enough");
+            IOLog("Surface install: what is missing is the loader's volume (%u MB): it has %s\n", imageBlocks / 256,
+                  !haveImage ? "not been laid down on the USB disk (update the disk with --for-internal)" : "no partition large enough");
             r = INNER_SMALL;
             break;
         }
-        IOLog("Surface install: it fits: system %u GB, logs %u GB, Data %u GB\n", gigabytes(room[0]), gigabytes(room[1]), gigabytes(room[2]));
+        IOLog("Surface install: it fits, the loader's volume too (%u MB)\n", imageBlocks / 256);
         if (task == kPlan) { IOLog("Surface install: a plan only: nothing was written\n"); break; }
 
         bits = data.maps ? static_cast<uint8_t *>(IOMallocZeroData(data.maps * INNER_BLOCK)) : nullptr;
