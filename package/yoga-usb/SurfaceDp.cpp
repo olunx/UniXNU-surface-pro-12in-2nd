@@ -132,6 +132,7 @@ struct Port {
     surface_dp_picture picture[kPictureRoom];       // [0] the preferred one
     unsigned pictures;
     bool lanes, linkClocks, pixelClock, lit;        // the PHY's lanes are up; the controller's clocks run; a picture is being sent
+    uint32_t watched;                   // how often the thread has looked at the display's state since the picture stayed
     uint32_t rate;                      // of the trained link
     unsigned width;                     // its lanes
     unsigned reversed;                  // the plug's way round when the display was asked
@@ -143,6 +144,7 @@ struct Dp {
     QcomGlink link;
     QcomGlinkChannel *channel;
     bool up;
+    bool looked;                        // the built-in panel's controller has been written down once
     uint32_t walked;                    // stage 3: the kinds of step that have run once; a kind's first run waits until its line is on the disk
     uint8_t store[kIntentBytes * kIntents];
     Port port[SURFACE_TYPEC_PORTS];
@@ -222,12 +224,39 @@ bool send(const uint8_t *bytes, uint32_t length)
     return false;
 }
 
+// Words of a block as a line of text, and a controller's picture block and link block as four such lines.
+void words(char *out, const Window &w, uint32_t from, unsigned count, uint32_t *faults)
+{
+    static const char digits[] = "0123456789abcdef";
+    for (unsigned k = 0; k < count; ++k) {
+        const uint32_t v = w.read(from + 4 * k, faults);
+        for (int shift = 28; shift >= 0; shift -= 4) *out++ = digits[v >> shift & 15];
+        *out++ = ' ';
+    }
+    *--out = 0;
+}
+void blocks(const char *whose, const Window &w, bool link, bool picture, uint32_t *faults)
+{
+    char text[16 * 9];
+    for (uint32_t from = 0; picture && from < 0x80; from += 0x40) {
+        words(text, w, kPicture + from, 16, faults);
+        IOLog("Surface DP: %s, picture block at %x: %s\n", whose, from, text);
+    }
+    for (uint32_t from = 0; link && from < 0x80; from += 0x40) {
+        words(text, w, kMainLink + from, 16, faults);
+        IOLog("Surface DP: %s, link block at %x: %s\n", whose, from, text);
+    }
+}
+
 // ---- stage 1: what is there, read only ------------------------------------------------------------------------------------------------
 // Build cad920f, entry "tune" (perf:3 and dp:2), two starts: no desktop, the machine restarted by itself 21 to 22 s after the kernel's start, with no
 // panic and no line of this file in the log. This thread's first step comes 20 s after the display driver's start, so the first thing it
 // touches is the likely cause, and which one that is cannot be told: a line written just before the restart is not yet on the disk (the
 // log is saved every 2 s). So each kind of access is announced first and then waited for 5 s: the last "next:" line in the log names it.
-#define SURFACE_DP_NEXT(words) do { IOLog("Surface DP: next: " words "\n"); IOSleep(5000); } while (0)
+// 2026-12-31: every one of these accesses has run on the device in a dozen starts since, so the line is still written and nothing
+// waits any more: the thread listens 22 s after the display driver's start, not 57 s, and a display plugged in early is not kept
+// waiting for half a minute with its USB half already found.
+#define SURFACE_DP_NEXT(words) do { IOLog("Surface DP: next: " words "\n"); } while (0)
 
 void census()
 {
@@ -262,6 +291,17 @@ void census()
             IOLog("Surface DP: port %u: controller version=%x reset=%x phy=%x status=%x,%x channel=%x (%u not read)\n", n, version, d.read(0x10, &f), d.read(0x14, &f),
                   d.read(0x20, &f), d.read(0x24, &f), d.read(0x230, &f), f);
             if (link) IOLog("Surface DP: port %u: main link=%x state=%x (%u not read)\n", n, d.read(kMainLink, &f), d.read(kMainLink + 4, &f), f);
+            // A port the firmware left with a display running (one that was plugged in before the start): all of it, as a pattern
+            // to hold ours against. Read only; such a port is not touched afterwards either (ask() leaves a controller that drives lanes).
+            if (link) {
+                char text[16 * 9];
+                const bool pixels = !(c.read(kPixelClock[n], &f) >> 31);
+                blocks(n ? "port 1 as the firmware left it" : "port 0 as the firmware left it", d, true, pixels, &f);
+                words(text, c, kLinkSource[n], 6, &f);
+                IOLog("Surface DP: port %u as the firmware left it: link clock source and after: %s\n", n, text);
+                words(text, c, kPixelSource[n], 6, &f);
+                IOLog("Surface DP: port %u as the firmware left it: pixel clock source and after: %s (%u not read)\n", n, text, f);
+            }
         }
         if (n == 0) SURFACE_DP_NEXT("port 0's PHY, its DisplayPort registers, read only");
         else SURFACE_DP_NEXT("port 1's PHY, its DisplayPort registers, read only");
@@ -307,7 +347,7 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
     p.known = false;
     p.reversed = plan.reversed;
     IOLog("Surface DP: port %u: asking the display (%u lanes, plug %s)\n", n, plan.lanes, plan.reversed ? "reversed" : "normal");
-    IOSleep(2200);                                          // the line above is on the disk before the first write
+    if (surface_dp_stage < 3) IOSleep(2200);                // stage 2 alone, as it ran: the line above is on the disk before the first write
 
     uint32_t faults = 0;
     const uint32_t bus = c.read(kBusClock, &faults);
@@ -451,7 +491,8 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
 // Each stays for four seconds. If the display reports none of them, the first is set up again and left: a display need not keep
 // that status bit. kern.surface_dp_try=N sets one of them up and leaves it.
 // A kind of step run for the first time since the start may be what restarts the machine (stage 1's census tells how that looked):
-// its line is given the time to reach the disk first.
+// its line is given the time to reach the disk first. All five kinds ran on the device (builds c1fcf88 and 67522b4, five pictures),
+// so they are counted as run from the start now and nothing waits: a display that is plugged in has its picture within a second.
 #define SURFACE_DP_STEP(n, kind, words) do { IOLog("Surface DP: port %u: next: " words "\n", n); if (!(g->walked >> (kind) & 1)) { g->walked |= 1u << (kind); IOSleep(2200); } } while (0)
 enum { kTrained, kNoClock, kNotEqual, kNoPattern, kNoChannel };
 
@@ -821,17 +862,9 @@ bool received(unsigned n, unsigned milliseconds)
 // the display stay in step without them? The generator's registers beside its two that Linux writes are placed by
 // the layout of the display processor's own generator (dpu_hw_intf.c: main control, video, limits, rectangle, first value, frames,
 // mapping, in that order), which the two Linux writes fit.
-void words(char *out, const Window &w, uint32_t from, unsigned count, uint32_t *faults)
-{
-    static const char digits[] = "0123456789abcdef";
-    for (unsigned k = 0; k < count; ++k) {
-        const uint32_t v = w.read(from + 4 * k, faults);
-        for (int shift = 28; shift >= 0; shift -= 4) *out++ = digits[v >> shift & 15];
-        *out++ = ' ';
-    }
-    *--out = 0;
-}
-void sums(unsigned n, const char *what, uint32_t value)
+// The display's sums of a frame, its count of frames and its status, in one line. 1 while the display still has the link: the clock
+// and the symbols on every lane.
+bool sums(unsigned n, const char *what, uint32_t value)
 {
     Port &p = g->port[n];
     const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
@@ -841,81 +874,96 @@ void sums(unsigned n, const char *what, uint32_t value)
     hex(text, status, 6);
     IOLog("Surface DP: port %u: %s %x: the display's sums red %02x%02x green %02x%02x blue %02x%02x, its count %x, its status %s%s; controller %x\n", n, what, value, sum[1], sum[0], sum[3],
           sum[2], sum[5], sum[4], count, text, read ? "" : " (NOT read)", g->controller[n].read(kReady, &p.faults));
+    return read && surface_dp_equalized(status, p.width);
 }
-void explore(unsigned n)
+// The same once a second for so many seconds, or until the display has lost the link.
+bool hold(unsigned n, const char *what, uint32_t value, unsigned seconds)
+{
+    bool has = true;
+    for (unsigned k = 0; k < seconds && has; ++k) {
+        IOSleep(1000);
+        has = sums(n, what, value);
+    }
+    if (!has) IOLog("Surface DP: port %u: the display has LOST the link (%s %x)\n", n, what, value);
+    return has;
+}
+// Sixteen of the display's registers, as a line.
+void registers(unsigned n, uint32_t from)
+{
+    Port &p = g->port[n];
+    const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+    uint8_t bytes[16] = {};
+    char text[2 * 16 + 1];
+    if (!get(io, p, from, bytes, 16)) {
+        IOLog("Surface DP: port %u: the display's registers at %x: not read\n", n, from);
+        return;
+    }
+    hex(text, bytes, 16);
+    IOLog("Surface DP: port %u: the display's registers at %x: %s\n", n, from, text);
+}
+// Build 67522b4 on the device (2026-12-31) answered the first question: the display's sums over a frame are not those of a black one
+// (pattern 100: red 079b, green 1a52, blue 8bbd; pattern 2: 66e1, 8f92, 8f92), it counts frames, and it is in step. So a picture
+// with colours in it arrives, and the screen is dark all the same. Five seconds on, with pattern 1 just set, the display had lost the
+// link on every lane, and nothing after that was tested. Whether pattern 1 did that or the display lets go by itself after some
+// seconds is not known. So now: the first pattern is held for twelve seconds with a look each second; pattern 1 is left out; a
+// pattern or a guess after which the link is lost ends its round, and the caller sets the picture up again for the next round.
+// 1 while the display has the link.
+bool explore(unsigned n)
 {
     Port &p = g->port[n];
     const Window &d = g->controller[n], &c = g->dispcc;
     const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
-    char text[16 * 9];
     uint32_t faults = 0;
-    for (uint32_t from = 0; from < 0x80; from += 0x40) {
-        words(text, d, kPicture + from, 16, &p.faults);
-        IOLog("Surface DP: port %u: picture block at %x: %s\n", n, from, text);
-    }
-    for (uint32_t from = 0; from < 0x80; from += 0x40) {
-        words(text, d, kMainLink + from, 16, &p.faults);
-        IOLog("Surface DP: port %u: link block at %x: %s\n", n, from, text);
-    }
-    bool runs = g->panel.at != nullptr;
+    blocks(n ? "port 1" : "port 0", d, true, true, &p.faults);
+    bool runs = g->panel.at != nullptr && !g->looked;
     for (const uint32_t clock : kPanelClocks) runs = runs && !(c.read(clock, &faults) >> 31);
     if (runs && !faults) {
-        for (uint32_t from = 0; from < 0x80; from += 0x40) {
-            words(text, g->panel, kPicture + from, 16, &faults);
-            IOLog("Surface DP: the built-in panel's controller, picture block at %x: %s\n", from, text);
-        }
-        for (uint32_t from = 0; from < 0x80; from += 0x40) {
-            words(text, g->panel, kMainLink + from, 16, &faults);
-            IOLog("Surface DP: the built-in panel's controller, link block at %x: %s\n", from, text);
-        }
-    } else IOLog("Surface DP: the built-in panel's controller is not read: one of its clocks is off or not readable (%u)\n", faults);
+        g->looked = true;
+        blocks("the built-in panel's controller", g->panel, true, true, &faults);
+    } else if (!g->looked) IOLog("Surface DP: the built-in panel's controller is not read: one of its clocks is off or not readable (%u)\n", faults);
+    // What else the display says of itself: compression and error correction, its state, its longer lists, who it is, power.
+    static const uint16_t places[9] = {0x060, 0x090, 0x200, 0x2000, 0x2210, 0x300, 0x400, 0x600, 0x700};
+    for (const uint16_t place : places) registers(n, place);
 
-    const uint8_t on = 1, off = 0;
+    const uint8_t on = 1;
     uint8_t can = 0;
     const bool asked = get(io, p, 0x246, &can, 1), counting = put(io, p, 0x270, &on, 1);
     IOLog("Surface DP: port %u: the display's own sums of a frame: %s (%x), switched on: %u\n", n, !asked ? "not read" : can & 0x20 ? "it has them" : "it says it has none", can, unsigned(counting));
-    const uint32_t first = d.read(kPicture + 0x70, &p.faults);
-    d.write(kPicture + 0x70, 0x00ffffff, &p.faults);        // the first value of a colour: white, whatever the order of the three
-    static const uint16_t kinds[9] = {0x100, 0x002, 0x001, 0x004, 0x008, 0x010, 0x020, 0x040, 0x080};
-    for (const uint16_t kind : kinds) {
-        d.write(kPicture + 0x60, kind, &p.faults);
-        IOSleep(2500);
-        sums(n, "pattern", kind);
+    bool has = hold(n, "pattern", 0x100, 12);
+    static const uint16_t kinds[7] = {0x002, 0x004, 0x008, 0x010, 0x020, 0x040, 0x080};
+    d.write(kPicture + 0x70, 0x00ffffff, &p.faults);        // the first value of a colour, for the pattern of one colour
+    for (unsigned k = 0; k < 7 && has; ++k) {
+        d.write(kPicture + 0x60, kinds[k], &p.faults);
+        has = hold(n, "pattern", kinds[k], 3);
     }
-    d.write(kPicture + 0x60, 0x002, &p.faults);             // one colour, for the three guesses and to stay
-    const uint32_t limits = d.read(kPicture + 0x68, &p.faults);
-    static const uint32_t tries[3] = {0x0000ff00, 0x00ff0000, 0x00ffffff};
-    if (!limits) {
-        for (const uint32_t value : tries) {
-            d.write(kPicture + 0x68, value, &p.faults);
-            IOSleep(1500);
-            sums(n, "limits", value);
-        }
-        d.write(kPicture + 0x68, limits, &p.faults);
-    }
-    const uint32_t link = d.read(kMainLink, &p.faults), setup = d.read(kConfiguration, &p.faults);
+    if (has) d.write(kPicture + 0x60, 0x100, &p.faults);
+    return has;
+}
+// Where the firmware's setting of the built-in panel's controller differs from ours, tried on ours one at a time and taken back: the
+// main link without the update mode, the word after the transfer unit at 1 (the firmware has it so; Linux does not name it), bit 19
+// of the link's setup (the same). Then the generator's switch off and on. 1 while the display has the link.
+bool guesses(unsigned n)
+{
+    Port &p = g->port[n];
+    const Window &d = g->controller[n];
+    const uint32_t link = d.read(kMainLink, &p.faults), setup = d.read(kConfiguration, &p.faults), after = d.read(kMainLink + 0x50, &p.faults);
     d.write(kMainLink, link & ~(3u << 23), &p.faults);
-    IOSleep(1500);
-    sums(n, "main link without the update mode", link & ~(3u << 23));
+    bool has = hold(n, "main link without the update mode", link & ~(3u << 23), 3);
     d.write(kMainLink, link, &p.faults);
+    if (!has) return false;
+    d.write(kMainLink + 0x50, 1, &p.faults);
+    has = hold(n, "the word after the transfer unit", 1, 3);
+    d.write(kMainLink + 0x50, after, &p.faults);
+    if (!has) return false;
     d.write(kConfiguration, setup | 1u << 19, &p.faults);
-    IOSleep(1500);
-    sums(n, "setup with bit 19", setup | 1u << 19);
+    has = hold(n, "setup with bit 19", setup | 1u << 19, 3);
     d.write(kConfiguration, setup, &p.faults);
-    // Where the stream's timing comes from: with the generator's switch off, and then with its timing engine off, a display that
-    // stays in step is not fed by the picture block at all.
+    if (!has) return false;
+    // Where the stream's timing comes from: a display that stays in step with the generator's switch off is not fed by it.
     d.write(kPicture + 0x00, 0, &p.faults);
-    IOSleep(1500);
-    sums(n, "generator switched off, its timing on", 0);
-    d.write(kPicture + 0x10, 0, &p.faults);
-    IOSleep(1500);
-    sums(n, "generator and its timing off", 0);
+    has = hold(n, "generator switched off, its timing on", 0, 2);
     d.write(kPicture + 0x00, 1, &p.faults);
-    d.write(kPicture + 0x10, 1, &p.faults);
-    IOSleep(1500);
-    sums(n, "as it stays, one colour", 0x002);
-    (void)put(io, p, 0x270, &off, 1);
-    IOLog("Surface DP: port %u: the generator's first value was %x, its limits %x; %u controller accesses failed\n", n, first, limits, p.faults);
+    return has && hold(n, "as it stays, pattern", 0x100, 2);
 }
 
 void show(unsigned n, const struct surface_typec_plan &plan)
@@ -925,25 +973,25 @@ void show(unsigned n, const struct surface_typec_plan &plan)
         IOLog("Surface DP: port %u: the display shares the lanes with USB 3 (%u lanes): a picture on shared lanes is not written yet\n", n, plan.lanes);
         return;
     }
-    // The small picture: the largest the display names up to 300 MHz that a row of Linux's numbers exists for.
     if (!p.pictures || p.picture[0].interlaced) {
         IOLog("Surface DP: port %u: no preferred picture this can send (%u named): nothing shown\n", n, p.pictures);
         return;
     }
+    // The small picture: the largest the display itself names up to 300 MHz (build c1fcf88: this display does not take 1920 x 1080
+    // in another timing than its own); 1920 x 1080 at 60 Hz as every display knows it for one that names none.
     surface_dp_picture small = kPlain;
     uint32_t best = 0;
     for (unsigned k = 1; k < p.pictures; ++k) {
         const surface_dp_picture &m = p.picture[k];
         if (m.interlaced || m.pixel_khz > 300000 || m.pixel_khz <= best || m.width < 1024) continue;
-        for (const SurfaceDpTuRow &r : kDpTu) {
-            if (r.pixel_khz != m.pixel_khz || r.width != m.width || r.total != m.width + m.h_blank) continue;
-            best = m.pixel_khz;
-            small = m;
-        }
+        best = m.pixel_khz;
+        small = m;
     }
     const struct { const surface_dp_picture *picture; bool wide; } settings[3] = {{&p.picture[0], false}, {&p.picture[0], true}, {&small, false}};
     const int only = surface_dp_try;
-    for (unsigned k = 0; k < 3; ++k) {
+    unsigned stays = 3;
+    p.watched = 0;
+    for (unsigned k = 0; k < 3 && stays == 3; ++k) {
         if (only >= 1 && only <= 3 && static_cast<unsigned>(only) != k + 1) continue;
         IOLog("Surface DP: port %u: setting %u of 3%s\n", n, k + 1, only >= 1 && only <= 3 ? ", the one asked for" : "");
         const bool sends = light(n, plan, *settings[k].picture, settings[k].wide);
@@ -951,19 +999,38 @@ void show(unsigned n, const struct surface_typec_plan &plan)
         if (in || (only >= 1 && only <= 3)) {
             p.lit = sends;
             IOLog("Surface DP: port %u: setting %u %s\n", n, k + 1, in ? "stays: the display receives a picture" : sends ? "stays as asked; the display does not report a picture" : "did not come up");
-            if (!sends) down(n, true);
-            else if (in || only == 1 || only == 2) explore(n);
-            return;
+            if (!sends) {
+                down(n, true);
+                return;
+            }
+            stays = k;
+            break;
         }
         if (sends) IOSleep(1000);                           // four seconds in all, for the eye
         down(n, true);
     }
-    IOLog("Surface DP: port %u: the display reported a picture for none of the three: the first is set up again and left\n", n);
-    p.lit = light(n, plan, p.picture[0], false);
-    if (p.lit) {
+    if (stays == 3) {
+        IOLog("Surface DP: port %u: the display reported a picture for none of the three: the first is set up again and left\n", n);
+        stays = 0;
+        p.lit = light(n, plan, p.picture[0], false);
+        if (p.lit) (void)received(n, 1000);
+        else {
+            down(n, true);
+            return;
+        }
+    }
+    // What is in the picture, in two rounds; after a round in which the display lost the link the picture is set up again.
+    for (unsigned round = 0; round < 2; ++round) {
+        if (round ? guesses(n) : explore(n)) continue;
+        down(n, true);
+        IOLog("Surface DP: port %u: the picture is set up again\n", n);
+        p.lit = light(n, plan, *settings[stays].picture, settings[stays].wide);
+        if (!p.lit) {
+            down(n, true);
+            return;
+        }
         (void)received(n, 1000);
-        explore(n);
-    } else down(n, true);
+    }
 }
 
 // fresh: a report that has just come (logged and acknowledged); otherwise the last one looked at again after the stage was changed.
@@ -1010,6 +1077,7 @@ void body(void *, wait_result_t)
         IOLog("Surface DP: registers or shared memory cannot be mapped: not started\n");
         thread_terminate(current_thread());
     }
+    g->walked = 0x1f;
     census();
     SURFACE_DP_NEXT("the shared memory with the control processor: its table is read and two items are made for the link");
 
@@ -1027,7 +1095,6 @@ void body(void *, wait_result_t)
         thread_terminate(current_thread());
     }
     IOLog("Surface DP: next: opening the link to the control processor, with its doorbell (its side of the link %s)\n", item(kLinkIn) ? "is there" : "is not made yet");
-    IOSleep(5000);
     const QcomGlinkFifo tx = {&words[1], &words[0], out, bytes}, rx = {&words[3], &words[2], nullptr, 0};
     qcom_glink_init(&g->link, tx, rx, ring, nullptr);
     static const QcomGlinkClient client = {channelState, channelIn};
@@ -1073,6 +1140,13 @@ void body(void *, wait_result_t)
             }
         }
         ++turns;
+        // While a picture stays: the display's state every ten seconds, for three minutes. Does it keep the link?
+        for (unsigned n = 0; n < SURFACE_TYPEC_PORTS && turns % 100 == 0; ++n) {
+            Port &p = g->port[n];
+            if (!p.lit || p.watched >= 18) continue;
+            ++p.watched;
+            (void)sums(n, "staying, look", p.watched);
+        }
         if (turns == 600 || turns == 1800)                  // a minute and three minutes on: whether anything came at all
             IOLog("Surface DP: after %u minutes: reports %u and %u, other messages %u, malformed %u, sent %u, not sent %u, link messages %u/%u\n", turns / 600, g->port[0].reports,
                   g->port[1].reports, g->others, g->malformed, g->sent, g->unsent, g->link.rx_messages, g->link.tx_messages);

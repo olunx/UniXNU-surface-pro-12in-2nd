@@ -79,6 +79,7 @@ static struct {
     bool trained;                                                  // the display holds the link
     unsigned restarts, pictures, tookDown, panelReads;
     bool panelOff;                                                 // the built-in panel's clocks stand still
+    uint32_t killer;                                               // a pattern of the generator at which the display lets the link go
     uint64_t firstLink, firstPicture;                              // when the link block and the picture block were first touched
 } model;
 
@@ -111,6 +112,7 @@ static void status(uint8_t out[6])
     const uint32_t state = linkBlock() ? regs[kPort1 + 0x1004] : 0;
     const unsigned pattern = dpcd[0x102] & 0x0f, lanes = dpcd[0x101] & 0x1f;
     const bool level = !model.deaf && phy.swing >= model.swing && (dpcd[0x103] & 3) == phy.swing;
+    if (model.killer && state == 0x80 && regs[kPort1 + 0x2060] == model.killer) model.trained = false;
     memset(out, 0, 6);
     bool clock = false, symbols = false;
     if (linkFits() && level) {
@@ -135,6 +137,7 @@ static void transfer(uint32_t flags)
     aux.in_n = 0;
     if (!phy.channel || !(aux.control & 1)) { aux.status |= SURFACE_DP_AUX_TIMEOUT; return; }       // nothing reaches the display
     if (!(flags >> 8 & 1)) {
+        if (reading && place + n > sizeof(dpcd)) { memset(aux.in, 0, n); aux.in_n = n; aux.status |= SURFACE_DP_AUX_DONE; return; }      // its longer lists: nothing in them here
         assert(place + n <= sizeof(dpcd));
         if (reading) {
             if (place == 0x202) { assert(n == 6); status(aux.in); }
@@ -167,11 +170,11 @@ static void touch(uint64_t at)                                     // port 1's c
     need(ticks(0x80b0) && ticks(0x8080), "the controller touched with its side channel's clock off: the machine restarts", at);
     if (r >= 0x1000 && r < 0x2000) {
         need(linkBlock(), "the controller's link block touched with the link's clocks off: the machine restarts", at);
-        if (!model.firstLink) { model.firstLink = now_ms; assert(now_ms >= announcedAt + 2200); }
+        if (!model.firstLink) model.firstLink = now_ms;
     }
     if (r >= 0x2000) {
         need(linkBlock() && ticks(0x8068), "the controller's picture block touched with the pixel clock off: the machine restarts", at);
-        if (!model.firstPicture) { model.firstPicture = now_ms; assert(now_ms >= announcedAt + 2200); }
+        if (!model.firstPicture) model.firstPicture = now_ms;
     }
 }
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *p, uint32_t *out, uint64_t *)
@@ -330,6 +333,7 @@ static void begin(unsigned lanesUse = SURFACE_TYPEC_DP4)
     g->controller[0].at = reinterpret_cast<volatile uint8_t *>(kPort0);
     g->controller[1].at = reinterpret_cast<volatile uint8_t *>(kPort1);
     g->panel.at = reinterpret_cast<volatile uint8_t *>(kBuiltIn);
+    g->walked = 0x1f;                                              // as the thread sets it: every kind of step has run on the device
     surface_dp_probe();
     Port &p = g->port[1];
     p.report = {1, SURFACE_TYPEC_REVERSED, uint8_t(lanesUse), 1, 'C', 1, 0, 0xff01};
@@ -381,10 +385,12 @@ int main()
         assert((double)regs[kPort1 + 0x1010] / regs[kPort1 + 0x1018] > 0.97998 && (double)regs[kPort1 + 0x1010] / regs[kPort1 + 0x1018] < 0.97999);
         // What is in the picture: the nine patterns with the display's sums of each, the three guesses taken back, the display's sums
         // switched off again, one colour left; the built-in panel's controller read (64 words) and not written.
-        assert(said("pattern 100: the display's sums red 0100") && said("pattern 80: the display's sums red 0080") && said("limits ff0000: the display's sums red 0002 green ff00"));
-        assert(said("main link without the update mode") && said("setup with bit 19") && said("the built-in panel's controller, link block at 40:") && model.panelReads == 64);
-        assert(said("generator and its timing off 0:") && regs[kPort1 + 0x2000] == 1 && regs[kPort1 + 0x2010] == 1);
-        assert(!(dpcd[0x270] & 1) && regs[kPort1 + 0x2060] == 2 && regs[kPort1 + 0x2068] == 0 && regs[kPort1 + 0x2070] == 0x00ffffff && said("the display's own sums of a frame: it has them"));
+        assert(said("pattern 100: the display's sums red 0100") && said("pattern 80: the display's sums red 0080") && !said("pattern 1:") && !said("LOST the link"));
+        assert(said("main link without the update mode") && said("the word after the transfer unit 1:") && said("setup with bit 19") && said("the built-in panel's controller, link block at 40:") && model.panelReads == 64);
+        assert(said("generator switched off, its timing on 0:") && regs[kPort1 + 0x2000] == 1 && regs[kPort1 + 0x2010] == 1 && regs[kPort1 + 0x1050] == 0);
+        assert((dpcd[0x270] & 1) && regs[kPort1 + 0x2060] == 0x100 && regs[kPort1 + 0x2070] == 0x00ffffff && said("the display's own sums of a frame: it has them") && said("the display's registers at 2210:"));
+        // The picture came at once: no step waits any more, and the first pattern was held twelve seconds with a look each second.
+        assert(model.firstPicture - 60000 < 1500 && g->port[1].watched == 0);
         // The first run through waited at every new kind of step until its line was on the disk.
         assert(model.firstLink && model.firstPicture && g->walked == 31);
         // A report that changes nothing leaves the picture alone; the plug pulled takes everything down and gives the lanes back.
@@ -418,6 +424,16 @@ int main()
     model.panelOff = true;
     handle(1, true);
     assert(g->port[1].lit && !model.panelReads && said("the built-in panel's controller is not read") && said("pattern 100:"));
+    unplug();
+    allOff(true);
+
+    //    A pattern at which the display lets the link go: said, the round ends there, the picture is set up again and the second
+    //    round is run on it.
+    begin();
+    model.killer = 0x008;
+    handle(1, true);
+    assert(g->port[1].lit && said("the display has LOST the link (pattern 8)") && !said("pattern 10:") && said("the picture is set up again") && said("setup with bit 19") && model.pictures == 2);
+    assert(regs[kPort1 + 0x2060] == 0x100 && regs[kPort1 + 0x1004] == 0x80);
     unplug();
     allOff(true);
 
