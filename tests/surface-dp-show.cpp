@@ -63,7 +63,7 @@ int qcom_smem_alloc(const QcomSmem *, const QcomSmemPartition *, uint16_t, uint3
 }
 
 // ---- the model ------------------------------------------------------------------------------------------------------------------------
-static const uint64_t kClocks = 0x0af00000, kPort0 = 0x0af54000, kPort1 = 0x0af5c000;
+static const uint64_t kClocks = 0x0af00000, kPort0 = 0x0af54000, kPort1 = 0x0af5c000, kBuiltIn = 0x0af6c000;
 static std::map<uint64_t, uint32_t> regs;                          // the clock block and the controller, what is not computed
 static struct {
     bool taken, powered, channel, pll;                             // DisplayPort has all lanes; the PHY's common part; its side-channel circuit; its PLL and lanes
@@ -77,7 +77,8 @@ static struct {
     unsigned swing = 1;                                            // the drive level the display wants before it finds the clock
     int reports = 1;                                               // which setting the display reports a picture for: 1 one pixel a tick, 2 two, 3 the small one, 0 none, -1 every
     bool trained;                                                  // the display holds the link
-    unsigned restarts, pictures, tookDown;
+    unsigned restarts, pictures, tookDown, panelReads;
+    bool panelOff;                                                 // the built-in panel's clocks stand still
     uint64_t firstLink, firstPicture;                              // when the link block and the picture block were first touched
 } model;
 
@@ -137,10 +138,17 @@ static void transfer(uint32_t flags)
         assert(place + n <= sizeof(dpcd));
         if (reading) {
             if (place == 0x202) { assert(n == 6); status(aux.in); }
-            else memcpy(aux.in, dpcd + place, n);
+            else {
+                if (dpcd[0x270] & 1) {                             // its sums of a frame: here simply the pattern's number and the generator's limits
+                    const uint32_t pattern = regs[kPort1 + 0x2060], limits = regs[kPort1 + 0x2068];
+                    dpcd[0x246] = uint8_t(0x20 | (++dpcd[0x24f] & 15));
+                    dpcd[0x240] = uint8_t(pattern); dpcd[0x241] = uint8_t(pattern >> 8); dpcd[0x242] = uint8_t(limits >> 8); dpcd[0x243] = uint8_t(limits >> 16);
+                } else dpcd[0x246] = 0x20;
+                memcpy(aux.in, dpcd + place, n);
+            }
             aux.in_n = n;
         } else {
-            assert(place == 0x600 || (place >= 0x100 && place + n <= 0x10b));                       // what a source writes for a link, nothing else
+            assert(place == 0x600 || (place >= 0x100 && place + n <= 0x10b) || (place == 0x270 && n == 1));   // what a source writes for a link, and the switch of the display's sums
             memcpy(dpcd + place, aux.out + 4, n);
         }
     } else if (reading) { for (uint32_t k = 0; k < n; ++k) aux.in[k] = edid[(aux.edid_at + k) % 256]; aux.edid_at += n; aux.in_n = n; }
@@ -174,6 +182,13 @@ extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *p, uint32_t *out, u
         *out = regs[at];
         if (r == 0x80b0 || r == 0x8080 || r == 0x8070 || r == 0x8078 || r == 0x8068) *out = (*out & 1) | (ticks(r) ? 0 : 0x80000000u);
         else if (r == 0x8064 || r == 0x804c || r == 0x8054 || r == 0x805c) *out = 0x80000000u;      // port 0's: off
+        else if (r == 0x80a8 || r == 0x80a0 || r == 0x80a4 || r == 0x809c) *out = model.panelOff ? 0x80000000u : 1;   // the built-in panel's: they run
+        return true;
+    }
+    if (at >= kBuiltIn && at < kBuiltIn + 0x3000) {                // the built-in panel's controller: read while its clocks run, and no other way
+        need(!model.panelOff, "the built-in panel's controller read with its clocks off: the machine restarts", at);
+        ++model.panelReads;
+        *out = 0x5a000000u | uint32_t(at - kBuiltIn);
         return true;
     }
     if (at >= kPort1 && at < kPort1 + 0x3000) {
@@ -205,6 +220,7 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
         }
         return true;
     }
+    if (at >= kBuiltIn && at < kBuiltIn + 0x3000) fail("a write to the built-in panel's controller", at);
     if (at < kPort1 || at >= kPort1 + 0x3000) fail("a write to something the external display has no business with", at);
     const uint32_t r = uint32_t(at - kPort1);
     touch(at);
@@ -313,6 +329,7 @@ static void begin(unsigned lanesUse = SURFACE_TYPEC_DP4)
     g->dispcc.at = reinterpret_cast<volatile uint8_t *>(kClocks);
     g->controller[0].at = reinterpret_cast<volatile uint8_t *>(kPort0);
     g->controller[1].at = reinterpret_cast<volatile uint8_t *>(kPort1);
+    g->panel.at = reinterpret_cast<volatile uint8_t *>(kBuiltIn);
     surface_dp_probe();
     Port &p = g->port[1];
     p.report = {1, SURFACE_TYPEC_REVERSED, uint8_t(lanesUse), 1, 'C', 1, 0, 0xff01};
@@ -362,6 +379,12 @@ int main()
         assert(regs[kPort1 + 0x104c] == 0x21 && regs[kPort1 + 0x1030] == 0x00110019 && regs[kPort1 + 0x1034] == 0 && !(regs[kPort1 + 0x2014] & 0x10) && said("(Linux's numbers)"));
         assert((regs[kPort1 + 0x1000] & (3u << 23 | 1u << 25 | 1)) == (3u << 23 | 1u << 25 | 1) && (regs[kPort1 + 0x102c] & 0xe1) == 0x21);
         assert((double)regs[kPort1 + 0x1010] / regs[kPort1 + 0x1018] > 0.97998 && (double)regs[kPort1 + 0x1010] / regs[kPort1 + 0x1018] < 0.97999);
+        // What is in the picture: the nine patterns with the display's sums of each, the three guesses taken back, the display's sums
+        // switched off again, one colour left; the built-in panel's controller read (64 words) and not written.
+        assert(said("pattern 100: the display's sums red 0100") && said("pattern 80: the display's sums red 0080") && said("limits ff0000: the display's sums red 0002 green ff00"));
+        assert(said("main link without the update mode") && said("setup with bit 19") && said("the built-in panel's controller, link block at 40:") && model.panelReads == 64);
+        assert(said("generator and its timing off 0:") && regs[kPort1 + 0x2000] == 1 && regs[kPort1 + 0x2010] == 1);
+        assert(!(dpcd[0x270] & 1) && regs[kPort1 + 0x2060] == 2 && regs[kPort1 + 0x2068] == 0 && regs[kPort1 + 0x2070] == 0x00ffffff && said("the display's own sums of a frame: it has them"));
         // The first run through waited at every new kind of step until its line was on the disk.
         assert(model.firstLink && model.firstPicture && g->walked == 31);
         // A report that changes nothing leaves the picture alone; the plug pulled takes everything down and gives the lanes back.
@@ -389,6 +412,14 @@ int main()
         unplug();
         allOff(true);
     }
+
+    //    With the built-in panel's clocks off its controller is not read.
+    begin();
+    model.panelOff = true;
+    handle(1, true);
+    assert(g->port[1].lit && !model.panelReads && said("the built-in panel's controller is not read") && said("pattern 100:"));
+    unplug();
+    allOff(true);
 
     // 3. Only the small picture: the largest the display names that Linux's numbers exist for, 2560 x 1440.
     begin();

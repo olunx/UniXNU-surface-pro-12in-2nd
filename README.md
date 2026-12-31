@@ -12,13 +12,13 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2026-12-31: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness and automatic rotation all work. What passed is in the everyday entry now (run on `ff69f2d`). Next: the system on the internal disk beside Windows, whose read-only checks have passed and which waits for the owner's word; the external display's first two steps have passed (`fc58fa2`), the third (lighting it with a chequered test picture) is written and waits for a run 🧪, and the fourth (a second screen for macOS) is not written. Pulling a display's cable no longer logs the desktop out (`166b8a6`). Wi‑Fi joins by itself after a start (`e594385`). Bluetooth works again (`9a64e02`; builds `9366261` to `e594385` had none in macOS, and so no AirDrop). After that: USB 3, hardware video decoding and battery life; 90 Hz did not come in six rounds and is set aside.
+**2026-12-31: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness and automatic rotation all work. What passed is in the everyday entry now (run on `ff69f2d`). Next: the system on the internal disk beside Windows, whose read-only checks have passed and which waits for the owner's word; the external display's first two steps have passed (`fc58fa2`), the third (lighting it) has the link up to the display on `c1fcf88` with the screen still dark, and a round to find out why is written 🧪, and the fourth (a second screen for macOS) is not written. Pulling a display's cable no longer logs the desktop out (`166b8a6`). Wi‑Fi joins by itself after a start (`e594385`). Bluetooth works again (`9a64e02`; builds `9366261` to `e594385` had none in macOS, and so no AirDrop). After that: USB 3, hardware video decoding and battery life; 90 Hz did not come in six rounds and is set aside.
 
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
-| Last build run on the machine | `9a64e02` (2026-12-31). What is marked 🧪 is written and has not run on the machine |
-| Branches | The code of `main` is `9a64e02`, the last build run on the machine; what `dev` has after it is marked 🧪 and has not been built |
+| Last build run on the machine | `c1fcf88` (2026-12-31). What is marked 🧪 is written and has not run on the machine |
+| Branches | The code of `main` is `c1fcf88`, the last build run on the machine; what `dev` has after it is marked 🧪 and has not been built |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -49,7 +49,7 @@ Read these three parts first; the rest is reference:
 | Cameras | ✅ | Preview and recording work in QuickTime and Photo Booth, both the right way up; in the start that draws with native Metal Photo Booth opens too (run on `2dcf9b2`); the white strip at its bottom is Photo Booth's own row of the pictures taken before, not a fault |
 | Volume buttons | ✅ | Volume up and volume down work |
 | Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. In every entry since `ff69f2d` (turning and automatic brightness were right in that build's everyday entry) |
-| External display | 🟡 | Two of four steps pass (run on `fc58fa2` and `166b8a6`): the display is seen as it is plugged in, and its abilities and identity are read (Studio Display, 4 lanes, 3840 x 2160 at 60 Hz). The third (light it: a chequered test picture) is written 🧪 and has not run on the machine; the fourth (a second screen for macOS) is not written |
+| External display | 🟡 | Two of four steps pass (run on `fc58fa2` and `166b8a6`): the display is seen as it is plugged in, and its abilities and identity are read (Studio Display, 4 lanes, 3840 x 2160 at 60 Hz). The third (light it) ran to its end on `c1fcf88`: the PLL locks, the link trains at the first try, the display itself reports that it receives a picture, and its screen stays dark; a round that looks at the picture's content is written 🧪. The fourth (a second screen for macOS) is not written |
 | Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right; playback is still decoded by the processor |
 | 90 Hz | 🟡 | The panel can do it, but six runs and more than twenty timings did not bring a picture at 90 Hz; set aside, the trial switch stays |
 
@@ -102,7 +102,7 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2026-12-31 (`9a64e02`, which ran); what is not in the everyday entry yet is in the start without a key only |
+| `main` | The main line: what is done is merged here. Last merged on 2026-12-31 (`c1fcf88`, which ran); what is not in the everyday entry yet is in the start without a key only |
 
 There are these two branches and no others.
 
