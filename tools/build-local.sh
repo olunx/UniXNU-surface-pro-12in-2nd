@@ -365,11 +365,16 @@ python3 UniXNU-surface-pro-12in-2nd/tools/build-absent-service.py "$UNIXNU_OUT_D
 say "Build the sound device's plug-in for macOS (the reference project's, unchanged)"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-sound-device.py "$SURFACE_WIFI_REFERENCE" "$RUNNER_TEMP/sound-device"
 
-# The other Metal plugin (NativeMetal for the X2-45), in the same addon beside the everyday one; no start uses it unless its menu entry is
-# chosen (metal:1: the start without a key since 2026-12-29). It is built inside the next step, once the everyday plugin's tools are there, and kept between builds per
-# revision. When it cannot be built the rest goes on without it and says so. SURFACE_NATIVE_METAL=0 leaves it out.
+# The other Metal plugin (NativeMetal for the X2-45), in the same addon beside the Turnip one; a start draws with it when its list has
+# metal:1 (the start without a key since 2026-12-29, the everyday entry since 2026-12-31). It is built inside the next step, once the Turnip
+# plugin's tools are there, and kept between builds per revision. When it cannot be built the build ends (both entries need it).
+# SURFACE_NATIVE_METAL=0 leaves it out, and is refused while a list asks for it.
 NATIVE_METAL=()
 if [ "${SURFACE_NATIVE_METAL:-1}" != 0 ]; then NATIVE_METAL=(--native-metal "$WORK/cache/native-metal"); fi
+# Since 2026-12-31 both menu entries draw with it (metal:1): a bundle without the plugin would have no desktop in either.
+if [ "${SURFACE_NATIVE_METAL:-1}" = 0 ] && grep -q '^[^#]*metal:1' UniXNU-surface-pro-12in-2nd/board.toml UniXNU-surface-pro-12in-2nd/boot-menu.toml; then
+    fail "SURFACE_NATIVE_METAL=0 leaves the native Metal plugin out, and the menu entries ask for it (metal:1 in board.toml or boot-menu.toml): take metal:1 out of both lists first"
+fi
 
 say "Build the Metal plugin (metal2vulkan + Turnip), the GPU addon and the extended trust cache"
 python3 UniXNU-surface-pro-12in-2nd/tools/build-surface-gpu-addon-ci.py \

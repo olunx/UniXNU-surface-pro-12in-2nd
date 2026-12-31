@@ -42,7 +42,7 @@ for word in ('surface_switch_get("rescan", 1) == 1u', 'gPower && settled', 'savi
 # 2026-12-30: the 6 GHz band, only with the switch of the start under test or kern.surface_wifi6; both of the original's calls for a scan's channels
 # go through this port's, and the card's list is the original's followed by the band's channels of the radio's own list.
 assert 'sheng_wifi_scan_frequencies(' not in text and text.count('surface_wifi_scan_frequencies(out.raw') == 2 and text.count('surface_wifi6_on(), &gSurfaceScanBands') == 2
-assert 'return surface_wifi6 >= 0 ? surface_wifi6 != 0 : start; }' in text and 'start = surface_switch_get("x", 0) == 1u' in text
+assert 'return surface_wifi6 >= 0 ? surface_wifi6 != 0 : start; }' in text and 'start = surface_switch_get("wifi6", 1) != 0u' in text
 listed = text[text.index('case kSupportedChannels: case kHwSupportedChannels: {'):text.index('out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }')]
 assert listed.count('if (surface_wifi6_on()) {') == 1 and 'n < 400' in listed and listed.count('IOMallocData') == 1 and listed.count('IOFreeData') == 1
 # The scan of every channel this port sends itself: the driver's own without the band (or with none of its channels in use), by name with it.

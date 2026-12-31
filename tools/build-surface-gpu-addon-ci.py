@@ -220,8 +220,10 @@ def main():
     for path in sorted(p for p in bundle.rglob('*') if p.is_file()):
         print(f'  {path.relative_to(plugin)}  {path.stat().st_size}', flush=True)
 
-    # The native Metal plugin needs meson and Mesa's build tools, which the steps above have put into the tree's .cache. Only its own menu
-    # entry uses it, so a failure here takes nothing else with it.
+    # The native Metal plugin needs meson and Mesa's build tools, which the steps above have put into the tree's .cache. Until 2026-12-31 one
+    # start alone drew with it and a failure here took nothing else with it. Both entries draw with it now (metal:1 in board.toml and in
+    # boot-menu.toml's entry "day", which is also what goes onto the internal disk), so a bundle without it would have no desktop in
+    # either: the build ends here instead.
     if args.native_metal:
         native = args.gpu_addon.parent / 'native-metal'
         shutil.rmtree(native, ignore_errors=True)
@@ -230,7 +232,8 @@ def main():
         if subprocess.run(command).returncode == 0 and (native / 'GPUBundles/NMAdrenoMetal.bundle').is_dir():
             args.extra.append(native)
         else:
-            print('WARNING: the native Metal plugin was NOT built: this bundle is without it, and the menu entry for it (key 3) will not reach a desktop', flush=True)
+            sys.exit('the native Metal plugin was NOT built, and both menu entries draw with it (metal:1): no bundle is made. '
+                     'Send the log; cache/native-metal/build-bundle.log has the plugin\'s own build')
 
     # 4. Addon and trust cache, as the inherited build packs them (no shader-cache application, no launch daemon).
     args.gpu_addon.parent.mkdir(parents=True, exist_ok=True)

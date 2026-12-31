@@ -334,7 +334,9 @@ int prepare()
     // 2026-12-28, switch ss (written without a device run): a SuperSpeed disk or stick plugged into this port while the machine runs
     // gets the port's fast lanes (usb_hid.c tells how; usb_hid_lanes below is this machine's side of it). Without the switch
     // everything on this port is on the USB 2 pins, as before.
-    gUsb.fast_wanted = surfaceSwitch("ss") == 1u;
+    // 2026-12-31: without a switch, in every start (surface-ss=0 is as before). Under this port's own driver the link never came up on
+    // these lanes; under macOS's own driver (kern.surface_usb_apple=1) a stick ran at 5 Gbit/s in starts that had the switch (builds 2dcf9b2, a042203).
+    gUsb.fast_wanted = surfaceSwitch("ss", 1) == 1u;
     return 0;
 }
 

@@ -295,10 +295,11 @@ FILMS = ("round=0; said=0; while [ $round -lt 60 ] && [ $said -lt 6 ]; do round=
          "(messageType == 16 OR messageType == 17 OR eventMessage CONTAINS \"compiler-extra-args\" OR eventMessage CONTAINS \"function reflection\" OR eventMessage CONTAINS \"surface-pictures\") AND NOT subsystem == \"com.apple.iconservices\"' 2>/dev/null | "
          "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -rn | /usr/bin/head -n 22 | " + MASK +
          " | /usr/bin/sed 's/^/Surface films: /' > /dev/console; fi; done")
-# The start with the other Metal plugin (surface-on=metal:1: menu entry 3 until 2026-12-29, the start without a key since). Boot 49 (build c67f21a) reached the desktop with a garbled picture, and nothing
+# The start with the other Metal plugin (surface-on=metal:1: menu entry 3 until 2026-12-29, the start without a key since; since 2026-12-31 the
+# everyday entry draws with it too, and these looks and the checks below stay with the start without a key: an entry of the menu has surface-entry=). Boot 49 (build c67f21a) reached the desktop with a garbled picture, and nothing
 # the plugin itself says was in the log: its lines are in the system's store alone (subsystem org.unixnu.nativemetal). Three looks, 40 s apart:
 # the window server's lines and everybody's errors, numbers and addresses taken out, equal lines counted.
-NATIVE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) round=0; while [ $round -lt 6 ]; do round=$((round + 1)); /bin/sleep 40; '
+NATIVE = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *surface-entry=*) ;; *metal:1*) round=0; while [ $round -lt 6 ]; do round=$((round + 1)); /bin/sleep 40; '
           "/usr/bin/log show --last 45s --info --style compact --predicate "
           "'subsystem == \"org.unixnu.nativemetal\" AND (process == \"WindowServer\" OR messageType == 16 OR messageType == 17)' 2>/dev/null | "
           "/usr/bin/grep -E '^[0-9]{4}-' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' -e 's/0x[0-9a-f]{6,}/0xN/g' | "
@@ -332,7 +333,7 @@ CHECK_ROUNDS = (
      '/private/var/ngpu/bin/surface-gpu-check', '-q'),
     ('copies', 'NATIVE_METAL_DISABLE_CP_MEMCPY=1 NATIVE_METAL_DISABLE_A2D_COPY_BUF=1 NATIVE_METAL_SYNC_SUBMIT=1', '/private/var/ngpu/bin/surface-gpu-check', '-q'),
 )
-CHECKS = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *metal:1*) if [ -x /private/var/ngpu/bin/surface-gpu-check ]; then /bin/sleep 45; '
+CHECKS = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *surface-entry=*) ;; *metal:1*) if [ -x /private/var/ngpu/bin/surface-gpu-check ]; then /bin/sleep 45; '
           + ''.join("{ /usr/bin/env %s /usr/bin/perl -e 'alarm 40; exec @ARGV' %s %s 2>&1; said=$?; [ $said -gt 128 ] && echo \"ended by signal $((said - 128))\"; } | "
                     "/usr/bin/cut -c1-420 | /usr/bin/sed 's/^/Surface GPU check %s: /' > /dev/console; /bin/sleep 1; " % (words, program, how, name)
                     for name, words, program, how in CHECK_ROUNDS)

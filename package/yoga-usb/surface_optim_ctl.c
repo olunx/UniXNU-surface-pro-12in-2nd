@@ -47,7 +47,7 @@
  *                                                back; 93 a try with the panel put to sleep first; 94 eleven timings of three seconds each, to tell apart what the panel does not take. macOS still draws 60 pictures a second: this is about the panel. Reads the rate now.
  *     sudo sysctl kern.surface_wifi6=1           Wi-Fi's 6 GHz band (SurfaceWifi6.h): its channels are in the list the card is said to support and a
  *                                                scan's 6 GHz channels go to the radio; 0 leaves the band out, as before. -1 until set: then it
- *                                                goes by the start (switch x, in the start under test). Turn Wi-Fi off and on after changing it.
+ *                                                goes by the start (on, since 2026-12-31; surface-wifi6=0 is off). Turn Wi-Fi off and on after changing it.
  *     sudo sysctl kern.surface_usb_apple=1       the USB-C port without the system disk under macOS's own USB driver (SurfaceUsbApple.cpp): what is
  *                                                plugged in there is given up and found again by macOS, and every kind of USB device macOS knows
  *                                                works there. 0 gives the port back to this port's small driver. Until the next start. Reads 1 or

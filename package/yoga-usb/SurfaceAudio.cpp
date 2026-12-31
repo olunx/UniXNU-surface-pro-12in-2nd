@@ -977,7 +977,8 @@ int start(unsigned level)
     IOLog("Surface audio: firmware: %d, %lu and %lu bytes, %u and %u parts\n", r, g->tree.size, g->code.size, g->tree.layout.count, g->code.layout.count);
     if (r) return -45;
 
-    if (surfaceSwitch("sens") == 1u) sensorsPrepare();
+    // The sensors without a switch since 2026-12-31 (builds 2dcf9b2 and a042203: the light, automatic brightness, the picture turning); surface-sens=0 is without them.
+    if (surfaceSwitch("sens", 1) == 1u) sensorsPrepare();
 
     // This side's half of the state words, before the processor looks for it.
     if (!make(kStateOut, QCOM_SMP2P_ITEM_BYTES)) return -46;
@@ -2301,10 +2302,10 @@ extern "C" int surface_autoturn_mode(int mode)
     if (mode >= 0 && mode <= 2) gAutoTurn = mode;
     return gAutoTurn;
 }
-// 0 or 1: off, on; anything else only asks. -1 in a start without the sensors' switch: the menu bar app then shows no such switch.
+// 0 or 1: off, on; anything else only asks. -1 in a start without the sensors (surface-sens=0): the menu bar app then shows no such switch.
 extern "C" int surface_turn_lock(int lock)
 {
-    if (!surfaceSwitch("sens", 0)) return -1;
+    if (!surfaceSwitch("sens", 1)) return -1;
     if (lock == 0 || lock == 1) gTurnLock = lock;
     return gTurnLock;
 }

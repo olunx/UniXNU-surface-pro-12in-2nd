@@ -4,7 +4,7 @@
 // A sleep with the cover closed took about 4 W (three nights' worth of readings, 2026-12-26 and 27): the cores were off and nearly everything
 // else was not. This file takes the parts down one after the other and brings them back in the opposite order:
 //
-//     sudo sysctl kern.surface_sleep_save=N      from now on, until the next start (the start's own value: 1 without nap, 3 with nap in the list, and nap:2 is 1, nap:3 is 2 and so on)
+//     sudo sysctl kern.surface_sleep_save=N      from now on, until the next start (the start's own value: 3 since 2026-12-31; surface-nap=0 or 2 is 1, surface-nap=3 is 2 and so on)
 //     0   nothing, as before
 //     1   the picture is no longer fetched and sent (SurfaceHz.cpp), and the last core waits in the firmware's rest state, woken by the pins
 //         and the power key (SurfaceSleep.cpp)

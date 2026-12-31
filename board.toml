@@ -185,7 +185,16 @@ kernel_args = [
   # with Turnip and is the way back; surface-metal=0 is this start without it.
   # 2026-12-30: x stands for what is new in the start under test and has no name of its own in this list, because the boot arguments
   # are at their 1023 characters with it. Now: Wi-Fi's 6 GHz band (SurfaceWifi6.h; kern.surface_wifi6=0 leaves it out while running).
-  "surface-on=wifi:4,5g:3,audio:9,5gx,id,nap,vol,perf:6,ss,sens,metal:1,x",
+  # 2026-12-31, after builds 2dcf9b2 and a042203 on the device (the owner: everything tested goes into the everyday entry): the sensors
+  # (sens), the fast lanes of the other USB-C port (ss), level 3 of the sleep with its records (nap) and Wi-Fi's 6 GHz (x) ran and are the
+  # drivers' defaults now, named in no list; so are both volume buttons (vol) and 5G called 5G (5gx), in every start since builds e40043d
+  # and aa133c7, to make room: with them named the everyday entry, which also carries surface-entry=day, would not fit the 1023
+  # characters. surface-sens=0, surface-ss=0, surface-nap=0, surface-wifi6=0, surface-vol=0 or 3 and surface-5gx=0 are the ways back.
+  # metal:1 stays a name, here and in the entry "day": a build without the plugin (SURFACE_NATIVE_METAL=0) must not ask for it.
+  #   dp:1    the external display, listening only: the USB-C ports' reports are logged and acknowledged (SurfaceDp.cpp, stage 1; it ran
+  #           on the device without a display). The owner has a display now: with it in the port without the system disk,
+  #           sudo sysctl kern.surface_dp=2 asks the display what it is (stage 2, changed after build dba8f56's restart and not run since).
+  "surface-on=wifi:4,5g:3,audio:9,id,perf:6,metal:1,dp:1",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

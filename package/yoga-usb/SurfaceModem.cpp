@@ -315,8 +315,9 @@ void body(void *argument, wait_result_t)
         m.network.to_host = toHost;
         m.network.to_modem = toModem;
         m.rest = surfaceSwitch("5gsleep", 1);
-        // Under test (5gx:1): tell the modem this host knows the 5G data classes, so that a 5G connection is called 5G and not LTE.
-        m.control.extension_wanted = surfaceSwitch("5gx") == 1u;
+        // Tell the modem this host knows the 5G data classes, so that a 5G connection is called 5G and not LTE. In every start since build
+        // aa133c7 and without a switch since 2026-12-31 (the lists have no room); surface-5gx=0 is without it.
+        m.control.extension_wanted = surfaceSwitch("5gx", 1) == 1u;
         char name[48] = {};
         if (PE_parse_boot_arg_str("surface-apn", name, sizeof(name))) mbim_name_from(&m.control.wanted, name);
         pcie_card card = {};

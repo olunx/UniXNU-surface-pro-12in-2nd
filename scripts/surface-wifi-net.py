@@ -19,7 +19,8 @@ virtual machine as this one does, and its location works.
 out goes by the last scan on the air and no longer by the clock alone, and a request for the held networks sends a scan of every channel
 out beside its answer when the last one is a minute old (surface-rescan=0 leaves that out).
 2026-12-30 (written without a device run): the 6 GHz band, by package/yoga-usb/SurfaceWifi6.h, which tells why macOS never saw it. With
-switch x (the start under test) or kern.surface_wifi6=1 a scan's 6 GHz channels go to the radio and the card's list of channels has the
+switch x of the start under test (in every start since 2026-12-31, after builds 2dcf9b2 and a042203 joined a WPA3 network on the band;
+surface-wifi6=0 is without) or kern.surface_wifi6=1 a scan's 6 GHz channels go to the radio and the card's list of channels has the
 band's; without, every answer is the original's. Two more log lines: what bands a scan's channels were of, and how many channels the
 card is said to have.
 Every replacement must be found exactly once, so a change of the pinned source stops the build here."""
@@ -91,14 +92,14 @@ CHANGES = [
      '              static unsigned told; if (told++ < 20) log(6, "wifi-net: the last scan on the air ended %llu s ago: one of every channel goes out beside the answer", gSurfaceAirDone ? static_cast<unsigned long long>(at - gSurfaceAirDone) / 1000 : 0ull);\n'
      '            } } }\n'
      '        gScanCursor = 0; gResultsShown = 24; return 0; }'),
-    # 2026-12-30, the 6 GHz band (SurfaceWifi6.h; switch x of the start under test, or kern.surface_wifi6): a scan's 6 GHz channels go to
+    # 2026-12-30, the 6 GHz band (SurfaceWifi6.h; in every start, surface-wifi6=0 or kern.surface_wifi6=0 without): a scan's 6 GHz channels go to
     # the radio, and the card's list of channels has those of the band the radio's own list has in use.
     ('#include "WifiLink.h"\n',
      '#include "WifiLink.h"\n'
      '#include "SurfaceWifi6.h"\n'
      'extern "C" int surface_wifi6;                              // surface_optim_ctl.c: kern.surface_wifi6, -1 until it is set\n'
      'extern "C" unsigned surface_switch_get(const char *name, unsigned otherwise);\n'
-     'static inline int surface_wifi6_on() { static int start = -1; if (start < 0) start = surface_switch_get("x", 0) == 1u; return surface_wifi6 >= 0 ? surface_wifi6 != 0 : start; }\n'
+     'static inline int surface_wifi6_on() { static int start = -1; if (start < 0) start = surface_switch_get("wifi6", 1) != 0u; return surface_wifi6 >= 0 ? surface_wifi6 != 0 : start; }\n'
      'static surface_wifi_scan_bands gSurfaceScanBands;\n'),
     ('void fill_channel(channel &c, uint32_t mhz, uint8_t bw_code = NW_BW_UNKNOWN) {',
      '// The scan of every channel this port sends out itself (below): with the band, the card\'s 2.4 and 5 GHz channels by name and the band\'s\n'

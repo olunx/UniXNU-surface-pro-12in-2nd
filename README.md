@@ -12,13 +12,13 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2026-12-31: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness and automatic rotation all work. Next is the system on the internal disk beside Windows: its read-only checks have passed, and it waits for the owner's word. After that: native Metal into the everyday entry, USB 3, hardware video decoding and battery life; 90 Hz did not come in six rounds and is set aside.
+**2026-12-31: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness and automatic rotation all work. Next: what passed goes into the everyday entry and the external display's first two steps are tried (both written, not run yet); then the system on the internal disk beside Windows, whose read-only checks have passed and which waits for the owner's word. After that: USB 3, hardware video decoding and battery life; 90 Hz did not come in six rounds and is set aside.
 
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
 | Last build run on the machine | `a042203` (2026-12-31). What is marked 🧪 is written and has not run on the machine |
-| Branches | The code of `main` and of `dev` is `a042203`, the last build run on the machine; after it only the documents and the record changed |
+| Branches | The code of `main` is `a042203`, the last build run on the machine; `dev` has a batch after it, marked 🧪, that has not been built |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -42,14 +42,14 @@ Read these three parts first; the rest is reference:
 | Touch screen | ✅ | Up to 8 fingers: scroll, zoom, switch desktops |
 | Battery | ✅ | Charge and charging state in the menu bar |
 | Shut down, restart, sleep | ✅ | Sleep by the cover, the power key or the Apple menu; wake by a key or the cover |
-| Wi‑Fi | 🟡 | Joins networks and carries traffic, open networks with a sign-in page included; the list of networks is right; 6 GHz is listed and joined (WPA3, run on `2dcf9b2`, in the start without a key); a phone's hotspot shows in the menu bar's list only |
+| Wi‑Fi | 🟡 | Joins networks and carries traffic, open networks with a sign-in page included; the list of networks is right; 6 GHz is listed and joined (WPA3, run on `2dcf9b2`); a phone's hotspot shows in the menu bar's list only |
 | Bluetooth | 🟡 | A Bluetooth mouse works; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
 | Cameras | ✅ | Preview and recording work in QuickTime and Photo Booth, both the right way up; in the start that draws with native Metal Photo Booth opens too (run on `2dcf9b2`); the white strip at its bottom is Photo Booth's own row of the pictures taken before, not a fault |
 | Volume buttons | ✅ | Volume up and volume down work |
-| Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. In the start without a key only |
-| External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
+| Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. Through `a042203` in the start without a key only, in every entry after it 🧪 |
+| External display | 🧪 | Two of four steps are written (plug reports, reading the display's data); the owner has a display now, and the two are in the start without a key to be run; no picture yet |
 | Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right; playback is still decoded by the processor |
 | 90 Hz | 🟡 | The panel can do it, but six runs and more than twenty timings did not bring a picture at 90 Hz; set aside, the trial switch stays |
 
@@ -77,15 +77,14 @@ Read these three parts first; the rest is reference:
 | Processor speed following the load | ✅ | Down to its lowest step at rest, up to the firmware's 3.9 GHz under load; smooth and not hot |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
-| Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep is the default; level 3, which also switches off the GPU, USB and the system disk's link, is the default of the start under test: five sleeps on `2dcf9b2` all woke as they should, and 4.3 hours of sleep in a row measured about 2.9 W; the chip's own deep sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | 🟡 | Not garbled, as smooth as the everyday entry or smoother; the start without a key draws with it now, the everyday entry (key 2) still with Turnip |
+| Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep is the default; level 3, which also switches off the GPU, USB and the system disk's link, was the default of the start under test through `a042203`: six sleeps all woke as they should, and 4.3 hours of sleep in a row measured about 2.9 W; after it, it is the default of every entry 🧪; the chip's own deep sleep needs the system on the internal disk |
+| Native Metal (no Vulkan in between) | 🟡 | Not garbled, as smooth as the everyday entry or smoother; through `a042203` the start without a key draws with it, after it the everyday entry (key 2) too 🧪; `surface-metal=0` is Turnip again |
 | On the internal disk beside Windows | 🧪 | Written; its read-only checks (partitions, room, reading, reading after a sleep) passed on the machine; the write switch is locked until the owner's word |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
 ### Known problems
 
 - Short battery life: 3 to 4 W asleep with the cover closed; the chip does not reach its deep sleep yet.
-- Now and then a stripe of noise at the top edge of the screen.
 - 5G: macOS downloads in the background. Switch mobile data off when you do not need it, or shut down.
 - With Secure Boot off, every start of Windows asks for the BitLocker recovery key.
 - The smaller faults (the hotspot in the Wi‑Fi list, AirDrop's channels) are in the detailed status.
@@ -150,7 +149,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Running it and getting logs.** Steps 3 to 6 of the next part. The log of every start stays on the disk (the last 64), and `--dump-log` exports them all.
 
-**What is next.** The internal disk (at the owner's word); native Metal into the everyday entry; the USB ports with macOS's own driver by default; the second half of hardware video decoding; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
+**What is next.** The batch marked 🧪 on the machine (what passed into the everyday entry, the external display's first two steps); the internal disk (at the owner's word); the USB ports with macOS's own driver by default; the external display's last two steps; the second half of hardware video decoding; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
 
 ## If you want to run it on your own machine
 
@@ -199,8 +198,8 @@ A number key starts its entry at once; without a key the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Everything under test, in one start: native Metal (drawing in place of Turnip), automatic brightness and rotation, Wi‑Fi's 6 GHz, level 3 of the sleep and the record of a sleep, the command that hands the other USB-C port to macOS's own driver. Otherwise as the everyday entry (**uses the SIM's data plan**). If no desktop comes, restart and press 2 |
-| 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**) |
+| none | All of the everyday entry, and what is being tried: the external display's first step; the GPU's self-check and the look at the native Metal plugin's log are in this start only (**uses the SIM's data plan**). If no desktop comes, restart and press 2 |
+| 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**). Native Metal, automatic brightness and rotation, 6 GHz and level 3 of the sleep came into it after `a042203` 🧪 |
 | 3 | Windows, for this one start |
 
 The menu holds only the entries in use. Every other switch is still in the code and can be tried without a new build: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds an argument to every entry.
@@ -268,7 +267,7 @@ Every one is noted here, so that each can be taken out when there is a way witho
 | 13 | `wifip2pd` (the peer-to-peer service) ended once, so that it starts again | Unchanged. With `awdl=1` (the start without a key and the everyday entry) the log job ends it by a signal 20 seconds after the AirDrop interface is there (`pkill`, `tools/build-wifi-log.py`), and launchd starts it again when a program asks for it | It tries to take the interface before the radio lets it answer, is refused and does not try again, so AirDrop finds nobody (measured, build `aa133c7`) | Not without `awdl=1`. Goes when the interface answers before the service starts |
 | 14 | AirDrop's six-figure codes (`com.apple.Sharing` `PINPairingAirDrop`) off | Unchanged; a setting of macOS's own. With `awdl=1` the log job writes it once, only if nobody has set it, and starts `sharingd` again | The codes lean on a registration with Apple that this machine cannot have; the OnePlus Pad 2 Pro port found that and sends and receives without them | `sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true`, then restart |
 | 15 | The Accessibility Keyboard switched on and off (the on-screen keyboard) | Unchanged. `surface-osk` opens and closes macOS's own Accessibility Keyboard: by itself at the login window and on the lock screen while no keyboard is there; on the desktop only while "On-Screen Keyboard" is on in the menu bar app (`kern.surface_osk`). Its signature carries the entitlement for that, private to Apple (`tools/build-touch-keyboard.py`) | There has to be a way to type without the cover | `SURFACE_OSK=0` at the build; at once: `sudo rm /Library/LaunchAgents/org.surface.osk.plist` and a restart |
-| 16 | The display size changed by this port's own tool when the tablet is turned | Unchanged; the same call System Settings makes, for the session only. In the start under test, `package/cell-menu/turn.swift` picks the upright size when the tablet stands on its side and puts back the size that was there before | macOS turns no built-in display by itself | "Lock Rotation" in the menu bar app; it is kept for later starts |
+| 16 | The display size changed by this port's own tool when the tablet is turned | Unchanged; the same call System Settings makes, for the session only. In a start with the sensors (every entry after `a042203`; the start under test alone before), `package/cell-menu/turn.swift` picks the upright size when the tablet stands on its side and puts back the size that was there before | macOS turns no built-in display by itself | "Lock Rotation" in the menu bar app; it is kept for later starts |
 
 Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGENTS.md)). Every further change to an Apple program or service gets a row here.
 

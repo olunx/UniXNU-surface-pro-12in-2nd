@@ -8,7 +8,7 @@ the likeliest cause ("Finding the garbled picture's cause" below) and ran in bui
 owner found it as smooth as the everyday entry or smoother. Since `02de268` it is in the start without a key, in one start with AirDrop,
 the cameras and the sensors: the desktop was right, and Photo Booth ended at once, because the plugin compiles shaders inside the process
 and Core Image's need a header only the system's compiler service has (`CIKernelMetalLib.h`); a missing header now goes to that service,
-and on `2dcf9b2` and `a042203` (2026-12-31) Photo Booth is right and the owner saw nothing garbled. Next: into the everyday entry.
+and on `2dcf9b2` and `a042203` (2026-12-31) Photo Booth is right and the owner saw nothing garbled. After `a042203` (written, not run): the everyday entry (key 2) draws with it too; the self-check and the look at the plugin's log stay with the start without a key.
 
 The userland lives in the owner's fork of the component, and no longer as
 patches here:
@@ -40,7 +40,7 @@ patches here:
 | Plugin build | `tools/build-native-metal.py`, called by `tools/build-surface-gpu-addon-ci.py` once the everyday plugin is built | runs on the owner's Mac since `c67f21a`. Runs the fork's `tools/build-bundle` with `NM_FFI_FEATURES=""`, keeps the result per revision in `cache/native-metal/` |
 | In the payload | `GPUBundles/NMAdrenoMetal.bundle`, beside the everyday `NativeAdrenoMetal.bundle`; its code hashes go into the same trust-cache module | follows from the addon script's `--extra` |
 | Choice at a start | `metal:1` in `surface-on`: the kernel publishes `NMAdrenoMetal` / `NMAdrenoMetalDevice` (`YogaAdrenoRuntime.cpp`) | on the device since `c67f21a` |
-| Menu | no entry of its own since 2026-12-29: `metal:1` is in the list of the start without a key (`board.toml`); key 2 draws with Turnip, key 3 is Windows. Before that: entry `metal`, key 3 | `tests/boot-args.py`, `tests/native-metal.py` |
+| Menu | no entry of its own since 2026-12-29: `metal:1` is in the list of the start without a key (`board.toml`) and, after `a042203`, in the everyday entry's (`boot-menu.toml`); key 3 is Windows. Before that: entry `metal`, key 3 | `tests/boot-args.py`, `tests/native-metal.py` |
 | Scanout rule | accepts 2196 x 1464 (the rule is not on the plugin's live path) | `cargo test -p metal-plan` |
 | Display driver at the framework's revision (GopFramebuffer `c24022f`, reference `70a7880`) | `scripts/build-yoga-display.py` serves both revisions; `SURFACE_GOP=old` builds `2bb3503` as every device run so far | `tests/display-fit.py` on both; the changed source of both passes a syntax check against the kernel headers |
 
@@ -95,4 +95,4 @@ this chip in this build, so no tiling or compression layout is involved.
 | `display-fit.py` reports a change that does not fit | the framework moved the display driver again; `SURFACE_GOP=old` builds as before |
 | the display step, compiler error | send the log; `SURFACE_GOP=old` builds as before |
 | the kernel link names an undefined function of the display driver | the driver's optional hooks need placeholders in this build; send the log |
-| `build-native-metal.py` | send `cache/native-metal/build-bundle.log`; `SURFACE_NATIVE_METAL=0` builds without the plugin (the start without a key then has no desktop; key 2 is not touched); a failure there leaves the plugin out and the build goes on |
+| `build-native-metal.py` | send `cache/native-metal/build-bundle.log`; `SURFACE_NATIVE_METAL=0` builds without the plugin (no entry has a desktop then, since both name `metal:1`; add `surface-metal=0` with `--update-loader --args` for Turnip); a failure there leaves the plugin out and the build goes on |

@@ -401,7 +401,9 @@ bool findKey()
     // The third look: room for every channel of the table (not in the kernel's own data: its room is small).
     const bool wide = surface_switch_get("keys", 0u) != 0u && count && count <= 0x2000;
     if (wide && !gBlocks) gBlocks = static_cast<Block *>(IOMallocData(sizeof(Block) * count));
-    const uint32_t volume = surface_switch_get("vol", 0u);  // both buttons (1, and 2 as the lists had it while volume down was under test: it ran on build 4ee52ed); 3 volume up alone
+    // Both buttons (1, and 2 as the lists had it while volume down was under test: it ran on build 4ee52ed); 3 volume up alone; 0 neither.
+    // Without a switch since 2026-12-31: both buttons are in every start since build e40043d, and the lists have no room.
+    const uint32_t volume = surface_switch_get("vol", 1u);
     gButtonsOn = volume != 0u;
     for (uint32_t n = 0; n < count && n < 0x2000; ++n) {
         const uint32_t entry = map.read(4 * n);
@@ -558,7 +560,7 @@ void tell(int sleeping)
 // memory, the GPU's power, and the two radios at rest (the file's head).
 void stays(bool before)
 {
-    if (surface_switch_get("nap", 0u) == 0u) return;
+    if (surface_switch_get("nap", 1u) == 0u) return;
     uint32_t usb[3] = {};
     const unsigned disk = surface_usb_disk_ports(usb);
     IOLog("Surface sleep: record %s: system disk on USB %u (speed code %u, ports %x %x, link states %u %u); chip %d, GPU %d tenths of a degree\n",
@@ -717,7 +719,9 @@ void body(void *, wait_result_t)
     // The start under test (nap in its list, with the records of each sleep) sleeps at level 3 since 2026-12-29: on build 9366261 levels 2,
     // 3 and 4 all came back (the screen, the GPU with its controller woken, the other USB port, the system disk's link), in sleeps of ten
     // seconds to a minute, too short to say what they save; a night at level 3 says it. kern.surface_sleep_save=0 is that start as before.
-    const unsigned nap = surface_switch_get("nap", 0u);
+    // 2026-12-31: level 3 and the records in every start, without a switch: six sleeps of 36 s to 3 hours on builds 2dcf9b2 and a042203 all came
+    // back, 4.3 hours of them at about 2.9 W. surface-nap=0 is level 1 without the records, surface-nap=2 level 1 with them.
+    const unsigned nap = surface_switch_get("nap", 1u);
     (void)surface_save_set(nap == 1 ? 3 : nap > 1 ? static_cast<int>(nap) - 1 : 1);
     IOSleep(60000);                                         // not while the desktop is still coming up
     bool wasDown = true, wasClosed = true, armed = false;
