@@ -63,11 +63,12 @@ is changed, taken apart or run by hand.
 2026-12-28, on build e534c46's start (boot 43, AirDrop under test with awdl=1): the peer-to-peer service ran, and neither side of an
 AirDrop found the other. The service was started 19.3 s into the start, the Wi-Fi card answered at 23.2 s and this port's AirDrop
 interface was up at 24.4 s; 102 s in, the service still turned airportd away 'because there is no Wi-Fi'. It looks once, at its own
-start. So, with awdl=1 only: once the card has answered (kern.surface_wifi_up) the service is ended by a signal, so that launchd
-starts it again for the next program that asks (the program is not read or changed; asking launchd to start it anew was refused
-on the device, build aa133c7), and 25 s after that its state and what it says about Wi-Fi now ('Surface AirDrop:'). Until build
-fc58fa2 this came 51 to 57 s into the start, and when nothing asked for the service afterwards macOS joined no network by itself
-(see AIRDROP below). The service also kept the machine from sleeping for the 30 s the
+start. Since 2026-12-31 the kernel keeps the service waiting for the card instead (SurfaceWifiStack.cpp), and this job, with
+awdl=1 only, ends the service by a signal only when it was refused all the same (kern.surface_wifi_p2p is -1; the program is not
+read or changed; asking launchd to start it anew was refused on the device, build aa133c7). 25 s after the card: whether Wi-Fi has
+a network, the service's state and words, and airportd's lines about joining by itself ('Surface AirDrop:'). Ending it at a fixed
+time made macOS join a network by itself in 9 starts of 14 (51 to 57 s in) and in 0 of 2 (27 s in); see AIRDROP below.
+The service also kept the machine from sleeping for the 30 s the
 system allows it (both sleeps of that start); whether that goes with the same refusal shows in the power service's lines.
 
 Output: <out>/Library/LaunchDaemons/org.surface.wifi-log.plist, the layout of tools/build-surface-gpu-addon-ci.py --extra.
@@ -354,10 +355,15 @@ CHECKS = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *surface-entry=*) ;; *
 # network until the owner opened the Wi-Fi menu. airportd asks for the service while it tries to join at the start (it was turned
 # away 16 times in boot 44), and had given up by the time the service was ended, 51 to 57 s in. And the job did not wait for the
 # card at all: the interface's name is there from 7.9 s, the card answers at 24.4 s; the 20 s and the log's own time made it 51 s.
-# Now: the job waits for the card itself (kern.surface_wifi_up, set as AirDrop's interface is started), ends the service at once
-# with the signal that cannot be refused (it never went by the other: 6 transactions held it for the 3 s given), so that it is
-# gone before airportd is told the card is there (1.2 s later) and airportd's own first tries start the new one. The pid before,
-# the pid after and how long that took go to the log, and the new service's state and words 25 s on.
+# Build 166b8a6 waited for the card itself (kern.surface_wifi_up) and ended the service at once, 27 s in: nothing asked for it
+# afterwards in either start, and macOS joined no network at all (2 starts of 2; the owner). What the logs of 21 starts say together:
+# airportd's first join after a start (trigger "login", or the interface's own bring-up) asks the service a question and waits for
+# the answer (a sample of airportd in boots 2 and 6 shows it there: copyActiveServiceUniqueIdentifiers), and the service, refused
+# once, keeps every asker waiting 'for Wi-Fi to come up'. Ending the service helped only when airportd was waiting at that moment.
+# So the refusal itself is taken away: the kernel keeps that one program waiting until the card has answered (SurfaceWifiStack.cpp,
+# surface_wifi_wait_for_card; kern.surface_wifi_p2p tells), and the service is not ended any more. Only if it was refused all the
+# same (the wait switched off, or no card in 45 s) is it ended as before. 25 s on: whether Wi-Fi has a network, the service's state
+# and words, and what airportd said about joining by itself ('AUTO-JOIN:' lines, without names).
 P2P_WORDS = 'Wi-Fi|WiFi |AWDL|awdl|[Dd]river|[Ii]nterface|[Bb]ind|[Bb]ound|[Rr]eject|[Uu]nable|[Ff]ail|[Ee]rror| not | no '       # the program's own name has wifi in it
 P2P_SAID = ("/usr/bin/log show --last %s --info --debug --style compact --predicate 'process == \"wifip2pd\"' 2>&1 | "
             "/usr/bin/grep -E '" + P2P_WORDS + "' | /usr/bin/sed -E -e 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//' -e 's/\\[[0-9a-fx:]+\\]/[N]/g' | /usr/bin/head -n %d")
@@ -390,16 +396,24 @@ KEYS = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *surface-entry=*) ;; *) 
         'for file in /Users/*/Library/Preferences/com.apple.AssistiveControl*.plist /Users/*/Library/Preferences/ByHost/com.apple.AssistiveControl*.plist /Users/*/Library/Preferences/com.apple.universalaccess.plist; do [ -f "$file" ] && '
         "/usr/bin/defaults read \"$file\" 2>/dev/null | /usr/bin/grep -i -E '(zoom|scale|size|frame|width|height)[^=]*=' | /usr/bin/grep -v -i -E 'cursor|closeview|mouse|font|hover' | /usr/bin/cut -c1-160 | /usr/bin/head -n 12 | "
         "/usr/bin/sed 's/^ */Surface keyboard on screen: kept: /' > /dev/console; done; done ;; esac")
+AUTOJOIN = ("/usr/bin/log show --last 1m --info --style compact --predicate 'process == \"airportd\"' 2>&1 | /usr/bin/grep 'AUTO-JOIN: ' | "
+            "/usr/bin/grep -E 'triggered|aborted|STARTED|Scheduling|not allowed|Will run|deferr|[Ff]ail' | "
+            "/usr/bin/sed -E -e 's/^[0-9-]+ [0-9]+:([0-9:.]+) +[A-Za-z]+ +airportd\\[[0-9a-fx:]+\\] \\[[^]]*\\] \\[corewifi\\] /\\1 /' "
+            "-e 's/uuid=[0-9A-F]+, addedAt=[^,]*, params=//' -e 's/, preferredChannels=.*//' | /usr/bin/head -n 24")
 AIRDROP = ('case "$(/usr/sbin/sysctl -n kern.bootargs)" in *awdl=1*) ' + CODES +
            'waits=0; while [ $waits -lt 240 ] && [ "$(/usr/sbin/sysctl -n kern.surface_wifi_up 2>/dev/null)" != 1 ]; do waits=$((waits + 1)); /bin/sleep 0.5; done; '
            'if [ "$(/usr/sbin/sysctl -n kern.surface_wifi_up 2>/dev/null)" = 1 ]; then '
-           'was="$(/usr/bin/pgrep -x wifip2pd | /usr/bin/head -n 1)"; said="nothing to end"; if [ -n "$was" ]; then /usr/bin/pkill -9 -x wifip2pd; said="pkill says $?"; fi; '
+           'was="$(/usr/bin/pgrep -x wifip2pd | /usr/bin/head -n 1)"; asked="$(/usr/sbin/sysctl -n kern.surface_wifi_p2p 2>/dev/null)"; '
+           'if [ "$asked" = -1 ] && [ -n "$was" ]; then /usr/bin/pkill -9 -x wifip2pd; said="pkill says $?"; '
            'looks=0; now=""; while [ $looks -lt 60 ]; do now="$(/usr/bin/pgrep -x wifip2pd | /usr/bin/head -n 1)"; if [ -n "$now" ] && [ "$now" != "$was" ]; then break; fi; now=""; looks=$((looks + 1)); /bin/sleep 0.5; done; '
-           'echo "Surface AirDrop: the card answered after $waits waits of half a second; the peer-to-peer service started before it (process ${was:-none}) was ended at once ($said); '
+           'echo "Surface AirDrop: the card answered after $waits waits of half a second; the peer-to-peer service (process $was) had been refused before it and was ended ($said); '
            'the one after it is ${now:-not running 30 s on}, seen after $looks looks of half a second" > /dev/console; '
+           'else echo "Surface AirDrop: the card answered after $waits waits of half a second; the peer-to-peer service (process ${was:-none}) is left as it is: '
+           'it was not refused (kern.surface_wifi_p2p ${asked:-unknown}: 1 kept waiting for the card, 0 did not ask before it)" > /dev/console; fi; '
            '/bin/sleep 25; '
-           "{ /bin/launchctl print system/com.apple.wifip2pd 2>&1 | /usr/bin/grep -E 'state =|pid =|runs =' | /usr/bin/head -n 4; "
-           + P2P_SAID % ('1m', 30) + '; } | ' + MASK + " | /usr/bin/sed 's/^/Surface AirDrop: /' > /dev/console; "
+           "{ /sbin/ifconfig en0 2>/dev/null | /usr/bin/grep 'status:' | /usr/bin/sed 's/^[[:space:]]*/Wi-Fi 25 s after the card: /'; "
+           "/bin/launchctl print system/com.apple.wifip2pd 2>&1 | /usr/bin/grep -E 'state =|pid =|runs =' | /usr/bin/head -n 4; "
+           + P2P_SAID % ('1m', 20) + '; ' + AUTOJOIN + '; } | ' + MASK + " | /usr/bin/cut -c1-260 | /usr/bin/sed 's/^/Surface AirDrop: /' > /dev/console; "
            'else echo "Surface AirDrop: the card has not answered after two minutes: the peer-to-peer service is left as it started" > /dev/console; fi ;; esac')
 SCRIPT = (
     '/bin/rm -f /Library/LaunchAgents/org.surface.session.plist /Library/LaunchDaemons/org.surface.cell.apply.plist; '

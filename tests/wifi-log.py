@@ -79,7 +79,14 @@ STACK = ('  "lastExceptionBacktrace" : [{"imageOffset":1015220,"symbol":"__excep
          '  "threads" : [],\n  "usedImages" : [\n  {\n    "source" : "P",\n    "name" : "Photo Booth",\n    "path" : "\\/System\\/x"\n  },\n  {\n    "name" : "AVFCapture"\n  }\n]\n')
 
 
-def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False, old=False, films=False, p2p=False):
+JOIN = """2026-12-31 01:28:08.846 Df airportd[222:1e14] [com.apple.WiFiManager:] [corewifi] AUTO-JOIN: Auto-join triggered (uuid=44F45, addedAt=(null), params=trigger=known_network_added, mode=best, preferredChannels=((null)), target=((null)), autoHotspot=0, throttled=0)
+2026-12-31 01:28:08.846 Df airportd[222:1e13] [com.apple.WiFiManager:] [corewifi] AUTO-JOIN: Updated associated network (<redacted> - ssid HomeNet), bssid 12:34:56:78:9a:bc
+2026-12-31 01:28:08.847 Df airportd[222:1e13] [com.apple.WiFiManager:] [corewifi] AUTO-JOIN: Auto-join aborted (requeued=0, cancelled=0, error=(82 'WiFi interface is OFF'), reason=WiFiOff)
+2026-12-31 01:28:08.848 Df airportd[222:1e13] [com.apple.WiFiManager:] SC: something else about scan and join
+"""
+
+
+def run(script, bootargs, sample=True, wake=False, pictures=None, location='well', portal=None, awdl=False, booth=False, old=False, films=False, p2p=False, asked=1):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / 'log.txt').write_text(LOG)
@@ -117,7 +124,10 @@ def run(script, bootargs, sample=True, wake=False, pictures=None, location='well
         # AirDrop's part (awdl=1): the interface is there or not, and the peer-to-peer service's own lines are a file of their own.
         (work / 'p2p.txt').write_text(P2PD)
         # The card has answered or not (kern.surface_wifi_up); and the service: none, or process 280, which is 906 once it has been ended.
-        tools['sysctl'] = tools['sysctl'].replace('case "$*" in ', 'case "$*" in *surface_wifi_up*) echo %d;; ' % awdl, 1)
+        tools['sysctl'] = tools['sysctl'].replace('case "$*" in ', 'case "$*" in *surface_wifi_up*) echo %d;; *surface_wifi_p2p*) echo %d;; ' % (awdl, asked), 1)
+        tools['ifconfig'] = 'echo "	ether 12:34:56:78:9a:bc"; echo "	status: inactive"'
+        (work / 'join.txt').write_text(JOIN)
+        tools['log'] = tools['log'].replace('config*) ;;', 'config*) ;; *\'--predicate process == "airportd"\'*) cat "%s";;' % (work / 'join.txt'), 1)
         if p2p:
             tools['pgrep'] = 'case "$2" in wifip2pd) if /usr/bin/grep -q wifip2pd "%s" 2>/dev/null; then echo 906; else echo 280; fi;; *) exit 1;; esac' % (work / 'killed')
         # A program that uses the camera ended by itself: its report in the user's reports, the exception's sentence in the log, and the way the cameras are described.
@@ -256,21 +266,30 @@ out, slept, did = run(script, 'surface-on=wifi:4', portal='connection 1: an addr
 login = [l for l in out.splitlines() if l.startswith('Surface login')]
 assert login[:2] == ['Surface login page: connection 1: an address', 'Surface login page: connection 1, question 1: a login page answers (302)'] and len(login) == 4, login      # told once
 assert 'probing http://<page>' in login[2] and 'result captive' in login[3] and not any(w in out for w in ('CafeGuest', 'example.net', '12:34', '10.1.2.3')), login
-# 2026-12-28, AirDrop, as of 2026-12-31: with awdl=1, once the card has answered, the peer-to-peer service that started before it is
-# ended at once by the signal that cannot be refused (launchd refused to start it anew on the device, build aa133c7, and is not
-# asked), the one that follows is looked for, and its state and words 25 s on; without awdl=1 none of it.
-out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True, p2p=True)
+# 2026-12-28, AirDrop, as of 2026-12-31 (after build 166b8a6): with awdl=1, once the card has answered, the peer-to-peer service is left
+# alone when the kernel kept it waiting for the card (kern.surface_wifi_p2p 1) or it never asked before (0); only when it was refused
+# (-1) is it ended, by the signal that cannot be refused (launchd refused to start it anew on the device, build aa133c7, and is not
+# asked). 25 s on: Wi-Fi's state, the service's state and words, airportd's lines about joining by itself. Without awdl=1 none of it.
+for asked in (1, 0):
+    out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True, p2p=True, asked=asked)
+    air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
+    assert did['anew'] == [] and 'wifip2pd' not in did['killed'] and slept.count('25') == 1 and slept.count('0.5') == 0, (did, slept)
+    assert air.pop(0).startswith('Surface AirDrop: codes: ')
+    assert air[0] == ('Surface AirDrop: the card answered after 0 waits of half a second; the peer-to-peer service (process 280) is left as it is: '
+                      'it was not refused (kern.surface_wifi_p2p %d: 1 kept waiting for the card, 0 did not ask before it)' % asked), air
+    assert air[1] == 'Surface AirDrop: Wi-Fi 25 s after the card: status: inactive' and 'state = ' in air[2] and 'because there is no Wi-Fi, peer <mac>' in air[-3], air
+    assert air[-2:] == ['Surface AirDrop: 28:08.846 AUTO-JOIN: Auto-join triggered (trigger=known_network_added, mode=best',
+                        "Surface AirDrop: 28:08.847 AUTO-JOIN: Auto-join aborted (requeued=0, cancelled=0, error=(82 'WiFi interface is OFF'), reason=WiFiOff)"], air[-2:]
+    assert not any(w in l for l in air for w in ('routine', '12:34', 'HomeNet', 'something else'))
+# Refused all the same: ended at once, and the one that follows is looked for.
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True, p2p=True, asked=-1)
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
-assert did['anew'] == [] and did['killed'].count('wifip2pd') == 1 and slept.count('25') == 1 and slept.count('0.5') == 0, (did, slept)
-assert air.pop(0).startswith('Surface AirDrop: codes: ')
-assert air[0] == ('Surface AirDrop: the card answered after 0 waits of half a second; the peer-to-peer service started before it (process 280) was ended at once (pkill says 1); '
-                  'the one after it is 906, seen after 0 looks of half a second'), air
-assert 'state = ' in air[1] and air[-1].endswith('because there is no Wi-Fi, peer <mac>') and len(air) <= 6 and not any('routine' in l or '12:34' in l for l in air), air
-# No service runs as the card answers: nothing is ended, and none shows in the 30 s after.
-out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True)
+assert did['killed'].count('wifip2pd') == 1 and slept.count('0.5') == 0 and air[1] == ('Surface AirDrop: the card answered after 0 waits of half a second; the peer-to-peer service (process 280) had been refused before it '
+                                                                                         'and was ended (pkill says 1); the one after it is 906, seen after 0 looks of half a second'), (did, air)
+# Refused, and no service runs as the card answers: nothing to end.
+out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9,camera awdl=1 -v', awdl=True, asked=-1)
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
-assert 'wifip2pd' not in did['killed'] and slept.count('0.5') == 60 and air[1] == ('Surface AirDrop: the card answered after 0 waits of half a second; the peer-to-peer service started before it (process none) '
-                                                                                  'was ended at once (nothing to end); the one after it is not running 30 s on, seen after 60 looks of half a second'), (did, air)
+assert 'wifip2pd' not in did['killed'] and slept.count('0.5') == 0 and 'process none) is left as it is' in air[1], (did, air)
 out, slept, did = run(script, 'surface-on=wifi:4,5g:3,audio:9 awdl=1', p2p=True)
 air = [l for l in out.splitlines() if l.startswith('Surface AirDrop')]
 assert did['anew'] == [] and 'wifip2pd' not in did['killed'] and slept.count('0.5') == 240 and air[1:] == ['Surface AirDrop: the card has not answered after two minutes: the peer-to-peer service is left as it started'], (did, air)
@@ -298,7 +317,7 @@ with tempfile.TemporaryDirectory() as work:
     got = tried(seen, pgrep='exit 0', log=f"cat <<'EOF'\n{lines}EOF", sleep='exit 0')
     assert got == ['Surface AirDrop file: 20:31 sharingd[N] [com.apple.sharing:AirDrop] Receive failed for <mac> at <ip>'] * 12, got[:3]
     assert tried(seen, pgrep='exit 1') == []
-assert 'kickstart' not in script and 'pkill -x wifip2pd' not in script and script.count('pkill -9 -x wifip2pd') == 1 and 'ifconfig awdl0' not in script and script.count('kern.surface_wifi_up') == 2
+assert 'kickstart' not in script and 'pkill -x wifip2pd' not in script and script.count('pkill -9 -x wifip2pd') == 1 and 'ifconfig awdl0' not in script and script.count('kern.surface_wifi_up') == 2 and script.count('kern.surface_wifi_p2p') == 2
 # 2026-12-28, Photo Booth ended by itself: how, the exception's own sentence, and how many cameras macOS lists. Nothing is switched
 # and nothing of this port's is ended (build aa133c7: the second way of describing the cameras did not help, and the report it went
 # by was the start before's). A report older than this start is left out.

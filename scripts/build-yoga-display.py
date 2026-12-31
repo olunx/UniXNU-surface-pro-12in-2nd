@@ -792,7 +792,16 @@ require(wifi_eth_text.count(awdl_role) == 1, 'ShengEthernet.cpp: the place where
 # In a folder of its own and under the original's name: the compiler names the function that registers the classes after the file.
 wifi_eth_made = eth_out / 'made/ShengEthernet.cpp'
 wifi_eth_made.parent.mkdir(parents=True, exist_ok=True)
-wifi_eth_made.write_text(wifi_eth_text.replace(awdl_role, awdl_role + '        interface->setProperty("HiddenInterface", true);\n'))
+# The peer-to-peer service (wifip2pd) asks for AirDrop's interface once, as it starts, 5 s before the card has answered; the refusal
+# here is what it never gets over (boot 44: 'IOServiceOpen failed with 0xe00002c7', 'Failed to bind to awdl0'), and while it is in that
+# state it holds airportd's own first join back. Ending the service afterwards made macOS join a network by itself in 9 starts of 14 and,
+# done earlier, in 0 of 2 (builds fc58fa2, 166b8a6). So the service is kept waiting until the card has answered, in this port's own
+# code (SurfaceWifiStack.cpp, surface_wifi_wait_for_card: that one program only, 45 s at the most), and is refused after that as before.
+wifi_eth_refusal = '        if (!(isAwdl ? gAwdlKernelRequest : gWifiKernelRequest)) return kIOReturnNotReady;\n'
+require(wifi_eth_text.count(wifi_eth_refusal) == 1, 'ShengEthernet.cpp: the place where a connection is refused before the card is there')
+wifi_eth_made.write_text('extern "C" void surface_wifi_wait_for_card(void);\n' +
+                         wifi_eth_text.replace(awdl_role, awdl_role + '        interface->setProperty("HiddenInterface", true);\n')
+                         .replace(wifi_eth_refusal, '        if (!(isAwdl ? gAwdlKernelRequest : gWifiKernelRequest)) surface_wifi_wait_for_card();\n' + wifi_eth_refusal))
 compile_cpp(wifi_eth_made, eth_out / 'ShengEthernet.o',
             ('-I', str(wifi_ref), '-I', str(eth_out / 'include'),
              '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',

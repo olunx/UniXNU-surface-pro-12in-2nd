@@ -252,6 +252,24 @@ namespace { volatile uint32_t surface_wifi_rest, surface_wifi_rested; }         
 // The switch list for the adapted copy of UniXNU-sheng's WifiNet.cpp (scripts/surface-wifi-net.py), which has no header of this board.
 extern "C" unsigned surface_switch_get(const char *name, unsigned otherwise);
 extern "C" unsigned surface_switch_get(const char *name, unsigned otherwise) { return surfaceSwitch(name, otherwise); }
+// The peer-to-peer service (wifip2pd) takes AirDrop's interface once, as it starts, and it starts about 5 s before the card has
+// answered: refused then, it says "no Wi-Fi" for good, and airportd's first join waits on it. ShengEthernet.cpp (the copy the build
+// makes, scripts/build-yoga-display.py) calls this before it refuses a connection: that one program is kept here until the card
+// has answered, 45 s at the most, and then finds the interface ready. Every other program is refused at once, as before (airportd
+// is told when the card is there). surface-p2pwait=0 is without. kern.surface_wifi_p2p: 1 kept waiting and served, -1 refused.
+extern "C" int surface_wifi_p2p;                                          // surface_optim_ctl.c
+extern "C" void surface_wifi_wait_for_card(void)
+{
+    char who[24] = "";
+    proc_selfname(who, sizeof who);
+    if (strcmp(who, "wifip2pd")) return;
+    unsigned waited = 0;
+    if (surfaceSwitch("p2pwait", 1)) while (!surface_wifi_up && waited < 45000u) { IOSleep(50); waited += 50u; }
+    surface_wifi_p2p = surface_wifi_up ? 1 : -1;
+    IOLog("Surface Wi-Fi stack: the peer-to-peer service asked for the interface before the card had answered: kept waiting %u ms, %s\n", waited,
+          surface_wifi_up ? "and the card is there" : "and refused, as before");
+}
+
 extern "C" void surface_wifi_rest_set(unsigned on) { __atomic_store_n(&surface_wifi_rest, on ? 1u : 0u, __ATOMIC_RELEASE); }
 extern "C" unsigned surface_wifi_rest_count(void) { return __atomic_load_n(&surface_wifi_rested, __ATOMIC_RELAXED); }
 namespace {

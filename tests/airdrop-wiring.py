@@ -52,6 +52,16 @@ args = tomllib.loads((root / 'board.toml').read_text())['payload']['kernel_args'
 menu = tomllib.loads((root / 'boot-menu.toml').read_text())
 # Since 2026-12-29 the everyday entry has AirDrop too (it leaves awdl=1 in). The entry for native Metal, which took it out for want of room, is gone.
 assert 'awdl=1' in args and [('awdl' in v['remove']) for v in menu['variant']] == [False] and not any(a.startswith('awdl') for v in menu['variant'] for a in v.get('add', []))
+# 2026-12-31: the peer-to-peer service is kept waiting for the card where the reference refuses a connection before the card is there
+# (the copy the build makes; the reference's own file is not changed): the place is there once, the copy calls this port's function
+# before it, and that function waits for that one program alone, 45 s at the most, and says how it went.
+refusal = '        if (!(isAwdl ? gAwdlKernelRequest : gWifiKernelRequest)) return kIOReturnNotReady;\n'
+assert (sheng / 'ShengEthernet.cpp').read_text().count(refusal) == 1 and ("wifi_eth_refusal = '" + refusal.replace('\n', '\\n') + "'") in build
+assert "surface_wifi_wait_for_card();\\n' + wifi_eth_refusal" in build and 'extern "C" void surface_wifi_wait_for_card(void);' in build
+wait = stack[stack.index('extern "C" void surface_wifi_wait_for_card(void)\n{'):]
+wait = wait[:wait.index('\n}\n')]
+assert 'if (strcmp(who, "wifip2pd")) return;' in wait and 'waited < 45000u' in wait and 'surfaceSwitch("p2pwait", 1)' in wait and 'surface_wifi_p2p = surface_wifi_up ? 1 : -1;' in wait
+assert 'surface_wifi_up = 1;' in stack and 'int surface_wifi_p2p;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text()
 patch = (root / 'patches/xnu/surface-own-identity.patch').read_text()
 assert '"sharingd,rapportd,wifip2pd"' in patch and 'PE_parse_boot_argn("awdl"' in patch
 print(f'PASS: AirDrop wiring: {len(package_names)} package functions and {len(component)} component functions found, no class, built and started, awdl=1 under test and every day')
