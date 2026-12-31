@@ -12,13 +12,13 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2026-12-29: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi, Bluetooth, 5G, sound, microphones, sleep, the Apple account and location work, AirDrop, the cameras, both volume buttons and the on-screen keyboard too. Still being worked on: the sensors, native Metal and hardware video decoding; 90 Hz is reached but the picture flickers, and the cause is not found; battery life can still get better.
+**2026-12-31: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness and automatic rotation all work. Next is the system on the internal disk beside Windows: its read-only checks have passed, and it waits for the owner's word. After that: native Metal into the everyday entry, USB 3, hardware video decoding and battery life; 90 Hz did not come in six rounds and is set aside.
 
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
-| Last build run on the machine | `2dcf9b2` (2026-12-31). The changes marked 🧪 below were written after it and have not been built or run |
-| Branches | `main` is at `2dcf9b2`, the last build run on the machine; `dev` is what came after it |
+| Last build run on the machine | `a042203` (2026-12-31). What is marked 🧪 is written and has not run on the machine |
+| Branches | The code of `main` and of `dev` is `a042203`, the last build run on the machine; after it only the documents and the record changed |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -36,8 +36,8 @@ Read these three parts first; the rest is reference:
 | Brightness | ✅ | Control Centre and the keyboard's brightness keys |
 | GPU | ✅ | Metal acceleration on the desktop (translated to Vulkan); a hung GPU is restarted within 3 seconds |
 | System disk | ✅ | An external USB disk or stick, at USB 3 speed |
-| Internal disk | 🟡 | Read-only test passed; not the system disk, never written |
-| USB | 🟡 | USB 2 disks, mice and docks work; a USB 3 device plugged in while running gets USB 2 speed only. Handed to macOS's own USB driver by a command, the port without the system disk brought a stick up at USB 3 (5 Gbit/s), read and written (run on `2dcf9b2`); not the default yet |
+| Internal disk | 🟡 | Read only so far: it reads, and the two partitions the owner made for this port are found; never written, not the system disk |
+| USB | 🟡 | USB 2 disks, mice and docks work; a USB 3 device plugged in while running gets USB 2 speed only. Handed to macOS's own USB driver by a command, the port without the system disk brought a stick up at USB 3 (5 Gbit/s), read and written (run on `2dcf9b2`), and a sleep while it is handed over is fine (`a042203`); not the default yet |
 | Keyboard cover, touchpad | ✅ | Typing, tap, drag, two-finger scroll |
 | Touch screen | ✅ | Up to 8 fingers: scroll, zoom, switch desktops |
 | Battery | ✅ | Charge and charging state in the menu bar |
@@ -48,7 +48,7 @@ Read these three parts first; the rest is reference:
 | Sound, microphones | ✅ | Speakers and both microphones |
 | Cameras | ✅ | Preview and recording work in QuickTime and Photo Booth, both the right way up; in the start that draws with native Metal Photo Booth opens too (run on `2dcf9b2`); the white strip at its bottom is Photo Booth's own row of the pictures taken before, not a fault |
 | Volume buttons | ✅ | Volume up and volume down work |
-| Auto brightness, auto rotation | 🟡 | The motion sensor's values arrive (about 26 a second) and the machine knows which side is up; asked at a fixed rate the light sensor gives values (about 360 lux), and macOS's automatic brightness has its service and sets the backlight (run on `2dcf9b2`); whether the picture turns with the machine is not confirmed |
+| Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. In the start without a key only |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data), with no display at hand to test; no picture yet |
 | Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right; playback is still decoded by the processor |
 | 90 Hz | 🟡 | The panel can do it, but six runs and more than twenty timings did not bring a picture at 90 Hz; set aside, the trial switch stays |
@@ -79,15 +79,16 @@ Read these three parts first; the rest is reference:
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
 | Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep is the default; level 3, which also switches off the GPU, USB and the system disk's link, is the default of the start under test: five sleeps on `2dcf9b2` all woke as they should, and 4.3 hours of sleep in a row measured about 2.9 W; the chip's own deep sleep needs the system on the internal disk |
 | Native Metal (no Vulkan in between) | 🟡 | Not garbled, as smooth as the everyday entry or smoother; the start without a key draws with it now, the everyday entry (key 2) still with Turnip |
-| On the internal disk beside Windows | 🧪 | Written, with its write switch locked |
+| On the internal disk beside Windows | 🧪 | Written; its read-only checks (partitions, room, reading, reading after a sleep) passed on the machine; the write switch is locked until the owner's word |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
 ### Known problems
 
-- Short battery life: about 4 W asleep with the cover closed; the chip does not reach its deep sleep yet.
+- Short battery life: 3 to 4 W asleep with the cover closed; the chip does not reach its deep sleep yet.
 - Now and then a stripe of noise at the top edge of the screen.
 - 5G: macOS downloads in the background. Switch mobile data off when you do not need it, or shut down.
-- The smaller faults (the hotspot in the Wi‑Fi list, AirDrop's channels, Photo Booth's white strip) are in the detailed status.
+- With Secure Boot off, every start of Windows asks for the BitLocker recovery key.
+- The smaller faults (the hotspot in the Wi‑Fi list, AirDrop's channels) are in the detailed status.
 
 The detail and the switch of every item are in the [detailed status](docs/status.md); which build, which start and what the log showed are in [porting.toml](porting.toml).
 
@@ -102,8 +103,9 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2026-12-31 (`2dcf9b2`, which ran); what is not confirmed yet is in the start without a key only |
-| `native-metal`, `macos-27.3.1`, `sleep-power` | Merged into `dev`, no longer updated on their own |
+| `main` | The main line: what is done is merged here. Last merged on 2026-12-31 (`a042203`, which ran); what is not in the everyday entry yet is in the start without a key only |
+
+There are these two branches and no others.
 
 **Get the code and build.** The repository has no prebuilt output; the build takes the system from Apple's restore image on your Mac.
 
@@ -148,7 +150,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Running it and getting logs.** Steps 3 to 6 of the next part. The log of every start stays on the disk (the last 64), and `--dump-log` exports them all.
 
-**What is next.** First the batch marked 🧪 on the machine (values from the sensors, native Metal in one start with everything else, a night of sleep at level 3, 3:2 pictures for Photo Booth, the eleven timings for 90 Hz); then the second half of hardware video decoding, the fast lanes of USB 3, the red lock, and the internal disk. The order: [detailed status](docs/status.md#what-is-next).
+**What is next.** The internal disk (at the owner's word); native Metal into the everyday entry; the USB ports with macOS's own driver by default; the second half of hardware video decoding; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
 
 ## If you want to run it on your own machine
 
@@ -185,7 +187,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
    sudo python3 UniXNU-surface-pro-12in-2nd/tools/make-surface-usb-disk.py --dump-log surface-logs.zip
    ```
 
-7. **Back to Windows.** Start without the disk, or press 3 in the boot menu.
+7. **Back to Windows.** Start without the disk, or press 3 in the boot menu. With Secure Boot off Windows asks for the BitLocker recovery key.
 
 The bundle you build holds the account you made and firmware that may not be passed on: keep it to yourself and do not upload it.
 
@@ -197,7 +199,7 @@ A number key starts its entry at once; without a key the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | Everything under test, in one start: native Metal (drawing in place of Turnip), the sensors, a USB 3 device plugged in while running, level 3 of the sleep and the record of a sleep. Otherwise as the everyday entry (**uses the SIM's data plan**). If no desktop comes, restart and press 2 |
+| none | Everything under test, in one start: native Metal (drawing in place of Turnip), automatic brightness and rotation, Wi‑Fi's 6 GHz, level 3 of the sleep and the record of a sleep, the command that hands the other USB-C port to macOS's own driver. Otherwise as the everyday entry (**uses the SIM's data plan**). If no desktop comes, restart and press 2 |
 | 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**) |
 | 3 | Windows, for this one start |
 
@@ -222,7 +224,7 @@ The values come from the ACPI tables and a Windows inventory of the owner's mach
 ### How it boots
 
 ```
-Surface UEFI (Secure Boot off)  →  UniXNU.efi (menu)  →  DarwinBoot.efi  →  XNU kernel  →  macOS 27.3
+Surface UEFI (Secure Boot off)  →  UniXNU.efi (menu)  →  DarwinBoot.efi  →  XNU kernel  →  macOS 27.3.1
 ```
 
 Everything is on one external USB disk, which `tools/make-surface-usb-disk.py` lays out:
@@ -257,7 +259,7 @@ Every one is noted here, so that each can be taken out when there is a way witho
 | 4 | System log settings | Private data switched on for the subsystems `com.apple.iconservices` and `com.apple.renderbox` (two files under `/Library/Preferences/Logging/Subsystems`) | To find why apps show no icons | Delete the two files. To be removed when that is found |
 | 5 | The Spotlight, Apps and Siri AI processes | Unchanged. Ended once when the icon check is done; the system starts them again | As above | With item 4 |
 | 6 | The Wi‑Fi handshake | Unchanged. Done by the bundle's own `wpa_supplicant` 2.12 (a launchd job of its own), not by the system's. The system's Wi‑Fi menu scans and joins as usual; the kernel hands the password on | The Wi‑Fi driver comes from Linux, and the handshake is left to `wpa_supplicant` as the upstream project does | Only by having the system's own handshake take over; not planned |
-| 7 | The camera extension | Unchanged. An extension of this port's, whose ad hoc signature carries entitlements private to Apple, registered by a launchd job and not through the system extensions' installation (`tools/build-camera.py`) | There is no Apple developer signature | In the start under test only; `SURFACE_CAMERA=0` at build time leaves it out |
+| 7 | The camera extension | Unchanged. An extension of this port's, whose ad hoc signature carries entitlements private to Apple, registered by a launchd job and not through the system extensions' installation (`tools/build-camera.py`) | There is no Apple developer signature | In every entry; the boot argument `surface-camera=0` or `SURFACE_CAMERA=0` at build time leaves it out |
 | 8 | The sound device | Unchanged. The audio plug-in `ShengAudio.driver` in `/Library/Audio/Plug-Ins/HAL`, the place the system has for third parties | The system lists a sound device only for a plug-in | Leave it out of the bundle |
 | 9 | Display sizes | Unchanged. An override file for this panel under `/Library/Displays`, the place the system has for third parties | More sharp sizes | Delete the file |
 | 10 | The account and Setup Assistant | Unchanged. A Data volume made beforehand: one local administrator, automatic login, no Setup Assistant (`tools/add-macos-account.py`) | To start at the desktop | Delete `private/account-data.dbr` and build again |

@@ -1,10 +1,14 @@
 # Native Metal for the Adreno X2-45: work in progress
 
-**Where it stands (2026-12-29).** An entry of its own in the boot menu (key 3, switch `metal:1`); the everyday graphics path stays
-AdrenoMetal with Turnip. Built on the owner's Mac and run four times. In builds `c67f21a`, `9086de5` and `8d4626a` the desktop came up garbled in many places,
-while the contents of web pages and video were right. Revision `4f4084c` corrected the likeliest cause ("Finding the garbled picture's
-cause" below) and ran in build `4ee52ed` (2026-12-29): nothing garbled, the self-check 38 of 38 right. The owner found it not smooth enough
-in that start of 198 s, in which every shader was compiled for the first time; a second start of the same build is to show whether that was it.
+**Where it stands (2026-12-31).** It draws the start without a key (switch `metal:1` in that start's list, `board.toml`); the everyday
+entry (key 2) stays AdrenoMetal with Turnip until this one is moved there. Built on the owner's Mac. In builds `c67f21a`, `9086de5` and
+`8d4626a` the desktop came up garbled in many places, while the contents of web pages and video were right. Revision `4f4084c` corrected
+the likeliest cause ("Finding the garbled picture's cause" below) and ran in build `4ee52ed` (2026-12-29): nothing garbled, the self-check
+38 of 38 right; that start compiled every shader for the first time and was not smooth. On `1621796` and `9366261` (stored shaders) the
+owner found it as smooth as the everyday entry or smoother. Since `02de268` it is in the start without a key, in one start with AirDrop,
+the cameras and the sensors: the desktop was right, and Photo Booth ended at once, because the plugin compiles shaders inside the process
+and Core Image's need a header only the system's compiler service has (`CIKernelMetalLib.h`); a missing header now goes to that service,
+and on `2dcf9b2` and `a042203` (2026-12-31) Photo Booth is right and the owner saw nothing garbled. Next: into the everyday entry.
 
 The userland lives in the owner's fork of the component, and no longer as
 patches here:
@@ -44,7 +48,7 @@ patches here:
 
 ## Open
 
-- The garbled picture: see the next part.
+- The garbled picture: gone since `4ee52ed`; how its cause was found is the next part.
 - Tile memory. Every pass is drawn in system memory until the two-slice tile geometry is confirmed on the machine
   (`NATIVE_METAL_X2_45_GMEM=1` gives the planner its choice back).
 - LRZ and UBWC for owned targets are off.
@@ -56,7 +60,7 @@ patches here:
 
 `package/gpu-check/main.m` (2026-12-28) draws 38 things whose every pixel is known, reads them back and
 says which come out wrong, where, and in what pattern. `tools/build-gpu-check.py` runs it on the building Mac first, where all have to
-pass. With menu entry 3 it runs by itself 45 s into the start, ten times: as any program, under the window server's name (the plug-in
+pass. In the start that draws with native Metal (entry 3 then, the start without a key since 2026-12-29) it runs by itself 45 s into the start, ten times: as any program, under the window server's name (the plug-in
 goes by the name for some choices), and with one part of the plug-in switched off at a time (`CHECK_ROUNDS` in
 `tools/build-wifi-log.py`). The log lines begin with `Surface GPU check`.
 
@@ -91,4 +95,4 @@ this chip in this build, so no tiling or compression layout is involved.
 | `display-fit.py` reports a change that does not fit | the framework moved the display driver again; `SURFACE_GOP=old` builds as before |
 | the display step, compiler error | send the log; `SURFACE_GOP=old` builds as before |
 | the kernel link names an undefined function of the display driver | the driver's optional hooks need placeholders in this build; send the log |
-| `build-native-metal.py` | send `cache/native-metal/build-bundle.log`; `SURFACE_NATIVE_METAL=0` builds without the plugin (entry 3 then has no desktop); a failure there leaves the plugin out and the build goes on |
+| `build-native-metal.py` | send `cache/native-metal/build-bundle.log`; `SURFACE_NATIVE_METAL=0` builds without the plugin (the start without a key then has no desktop; key 2 is not touched); a failure there leaves the plugin out and the build goes on |
