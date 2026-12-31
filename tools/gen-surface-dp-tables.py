@@ -69,6 +69,18 @@ def main():
     for key, label in (('QPHY_DP_PHY_STATUS', 'PhyStatus'), ('QPHY_DP_PHY_VCO_DIV', 'PhyVcoDiv'), ('QPHY_COM_CMN_STATUS', 'SerdesCmnStatus'),
                        ('QPHY_COM_C_READY_STATUS', 'SerdesCReady'), ('QPHY_COM_RESETSM_CNTRL', 'SerdesResetSm')):
         text.append(f'static constexpr uint32_t kDp{label} = {names[layout[key]]:#05x};   // {layout[key]}')
+    # The PLL's two status registers a second time. The driver's layout for this SoC names them in the plain v8 register set, while every
+    # value it writes to the same PLL is named in the USB43 set, in which those two offsets are settings (one of them written by the
+    # PLL's own table) and the status registers lie further up. Which set the PLL really has cannot be told from the driver; the
+    # caller looks at both places.
+    for name, label in (('CMN_STATUS', 'SerdesCmnStatus'), ('C_READY_STATUS', 'SerdesCReady')):
+        first, other = 'QSERDES_V8_COM_' + name, 'QSERDES_V8_USB43_COM_' + name
+        if layout['QPHY_COM_' + name] != first or other not in names or names[other] == names[first]:
+            sys.exit(f'{name}: the driver no longer names it the way this script expects; look again at which register set the PLL has')
+        text.append(f'static constexpr uint32_t kDp{label}Other = {names[other]:#05x};   // {other}: the same status if the PLL has the USB43 register set')
+    written = [n for n in re.findall(r'QMP_PHY_INIT_CFG\((\w+),', re.search(rf'static const struct qmp_phy_init_tbl {fields["dp_serdes_tbl"]}\[\] = \{{(.*?)\n\}};', driver, re.S).group(1))
+               if names[n] in (names['QSERDES_V8_COM_CMN_STATUS'], names['QSERDES_V8_COM_C_READY_STATUS'])]
+    text.append('// Settings the PLL\'s own table writes at one of the driver\'s two status offsets: ' + (', '.join(written) if written else 'none'))
     text.append(f'static constexpr uint32_t kDpPhyPdCtl = {names["QSERDES_DP_PHY_PD_CTL"]:#05x};')
     text.append(f'static constexpr uint32_t kDpPhyAuxClear = {names["QSERDES_V4_DP_PHY_AUX_INTERRUPT_CLEAR"]:#05x};')
 
@@ -119,6 +131,119 @@ def main():
     for key, label in (('QPHY_TX_TX_DRV_LVL', 'TxDrvLvl'), ('QPHY_TX_TX_EMP_POST1_LVL', 'TxEmpPost1'), ('QPHY_TX_HIGHZ_DRVR_EN', 'TxHighZ'),
                        ('QPHY_TX_TRANSCEIVER_BIAS_EN', 'TxBiasEn')):
         text.append(f'static constexpr uint32_t kDp{label} = {names[layout[key]]:#05x};   // {layout[key]}')
+
+    # ---- The lanes (stage 3 of SurfaceDp.cpp): what qmp_combo_dp_power_on does for this SoC, as lists of steps in the driver's order.
+    # A step is a register write, a wait for a status bit, a pause, or one of four things the caller works out (named below).
+    if fields.get('configure_dp_tx') != 'qmp_v4_configure_dp_tx' or fields.get('configure_dp_phy') != 'qmp_v8_configure_dp_phy' or \
+            fields.get('configure_dp_clocks') != 'qmp_v8_configure_dp_clocks' or fields.get('calibrate_dp_phy'):
+        sys.exit('the way this SoC brings its DisplayPort lanes up is not the expected one')
+    blocks = {'dp_dp_phy': 0, 'dp_serdes': 1, 'dp_tx': 2, 'dp_tx2': 3}
+
+    def function(name, kind='int'):
+        m = re.search(rf'\nstatic {kind} {name}\(struct qmp_combo \*qmp\)\n\{{(.*?)\n\}}\n', driver, re.S)
+        if not m:
+            sys.exit(f'{name} is not there')
+        return re.sub(r'/\*.*?\*/', '', m.group(1), flags=re.S)
+
+    def register(where):
+        where = where.strip()
+        indirect = re.fullmatch(r'(?:qmp->)?cfg->regs\[(\w+)\]', where)
+        name = layout[indirect.group(1)] if indirect else where
+        if name not in names:
+            sys.exit(f'{name} is not defined')
+        return names[name], name
+
+    def steps_of(name, body, special):
+        steps = []
+        for statement in (s.strip() for s in body.split(';')):
+            if not statement or re.fullmatch(r'(const )?(struct \w+ \*|u32 |int |bool |unsigned long )[^=]*(=[^;]*)?', statement, re.S) or statement == 'return 0':
+                continue
+            if re.fullmatch(r'if \(ret( < 0)?\)\s*return ret', statement):
+                continue
+            if statement in special:
+                steps.append((special[statement], 0, 0, 0, statement))
+                continue
+            m = re.fullmatch(r'writel\((0x[0-9a-fA-F]+),\s*qmp->(\w+) \+ (.*)\)', statement, re.S)
+            if m and m.group(2) in blocks:
+                offset, label = register(m.group(3))
+                steps.append(('kDpStepWrite', blocks[m.group(2)], offset, int(m.group(1), 16), label))
+                continue
+            m = re.fullmatch(r'if \(readl_poll_timeout\(qmp->(\w+) \+ (.*?),\s*status,\s*\(\(status & BIT\((\d)\)\) > 0\),\s*500,\s*10000\)\)\s*return -ETIMEDOUT', statement, re.S)
+            if m and m.group(1) in blocks:
+                offset, label = register(m.group(2))
+                steps.append(('kDpStepWait', blocks[m.group(1)], offset, 1 << int(m.group(3)), label + ', 10 ms at the most'))
+                continue
+            m = re.fullmatch(r'udelay\((\d+)\)', statement)
+            if m:
+                steps.append(('kDpStepPause', 0, 0, int(m.group(1)), 'microseconds'))
+                continue
+            sys.exit(f'{name}: a step of another kind: {statement!r}')
+        return steps
+
+    text += ['', '// ---- The lanes ----',
+             'enum : uint8_t { kDpStepWrite, kDpStepWait, kDpStepPause, kDpStepMode, kDpStepClocks, kDpStepEnables, kDpStepLevels, kDpStepVcoDiv };',
+             '// block: 0 the DisplayPort PHY, 1 its PLL, 2 and 3 the two lane pairs. Wait: value is the status bit. Pause: value in microseconds.',
+             '// Mode: power and the plug\'s way round (kDpPdCtl*, kDpMode*). Clocks: kDpClocks. Enables: kDpLaneEnable. Levels: drive level',
+             '// and emphasis from the tables above, for swing 0 and emphasis 0 at first. VcoDiv: kDpRates for the link rate.',
+             'struct SurfaceDpLaneStep { uint8_t kind, block; uint16_t offset; uint32_t value; };']
+
+    def emit(label, source, steps):
+        text.extend(['', f'static constexpr SurfaceDpLaneStep {label}[{len(steps)}] = {{   // {source}'])
+        text.extend(f'    {{{kind}, {block}, {offset:#05x}, {value:#06x}}},   // {note}' for kind, block, offset, value, note in steps)
+        text.append('};')
+
+    emit('kDpTxFirst', 'qmp_v4_configure_dp_tx', steps_of('qmp_v4_configure_dp_tx', function('qmp_v4_configure_dp_tx', 'void'), {'qmp_combo_configure_dp_swing(qmp)': 'kDpStepLevels'}))
+    emit('kDpPhyUp', 'qmp_v456_configure_dp_phy', steps_of('qmp_v456_configure_dp_phy', function('qmp_v456_configure_dp_phy'),
+                                                            {'qmp_combo_configure_dp_mode(qmp)': 'kDpStepMode', 'ret = qmp->cfg->configure_dp_clocks(qmp)': 'kDpStepClocks'}))
+    # qmp_v8_configure_dp_phy: the common part first, then which lanes are driven, then the rest.
+    body = function('qmp_v8_configure_dp_phy')
+    chain = re.search(r'\tif \(dp_opts->lanes == 1\) \{.*?\n\t\}\n', body, re.S)
+    enables = [re.findall(r'(bias0_en|bias1_en|drvr0_en|drvr1_en) = (?:reverse \? (0x[0-9a-f]+) : (0x[0-9a-f]+)|(0x[0-9a-f]+));', part)
+               for part in re.split(r'\} else (?:if \(dp_opts->lanes == 2\) )?\{', chain.group(0) if chain else '')]
+    if not chain or len(enables) != 3 or any(len(part) != 4 for part in enables):
+        sys.exit('qmp_v8_configure_dp_phy: the choice of lanes has another shape')
+    body = body.replace(chain.group(0), '\tLANES;\n')
+    writes = {f'writel({v}_en, qmp->{block} + cfg->regs[{reg}])' for v, block, reg in (('drvr0', 'dp_tx', 'QPHY_TX_HIGHZ_DRVR_EN'), ('bias0', 'dp_tx', 'QPHY_TX_TRANSCEIVER_BIAS_EN'),
+                                                                                         ('drvr1', 'dp_tx2', 'QPHY_TX_HIGHZ_DRVR_EN'), ('bias1', 'dp_tx2', 'QPHY_TX_TRANSCEIVER_BIAS_EN'))}
+    special = {'ret = qmp_v456_configure_dp_phy(qmp)': None, 'LANES': 'kDpStepEnables', **{w: None for w in writes}}
+    steps = [step for step in steps_of('qmp_v8_configure_dp_phy', body, special) if step[0]]
+    if sum(w in body for w in writes) != 4:
+        sys.exit('qmp_v8_configure_dp_phy: the four enables are not written as expected')
+    emit('kDpPhyUpLast', 'qmp_v8_configure_dp_phy, after qmp_v456_configure_dp_phy', steps)
+    text += ['', '// [1, 2 or 4 lanes][plug normal, reversed] = drive enable and bias of the first lane pair, then of the second (kDpTxHighZ, kDpTxBiasEn)',
+             'static constexpr uint8_t kDpLaneEnable[3][2][4] = {']
+    for part in enables:
+        value = {name: (int(normal or both, 16), int(reverse or both, 16)) for name, reverse, normal, both in part}
+        text.append('    {' + ', '.join('{' + ', '.join(f'{value[n][way]:#04x}' for n in ('drvr0_en', 'bias0_en', 'drvr1_en', 'bias1_en')) + '}' for way in (0, 1)) + '},')
+    text.append('};')
+    # qmp_v8_configure_dp_clocks: the divider by link rate, then plain writes.
+    body = function('qmp_v8_configure_dp_clocks')
+    switch = re.search(r'\tswitch \(dp_opts->link_rate\) \{.*?\n\t\}\n', body, re.S)
+    rates = re.findall(r'case (\d+):\s*phy_vco_div = (0x[0-9a-f]+);\s*pixel_freq = (\d+)UL / (\d+);', switch.group(0) if switch else '')
+    if [r[0] for r in rates] != ['1620', '2700', '5400', '8100'] or any(int(r[2]) != int(r[0]) * 1000000 for r in rates):
+        sys.exit('qmp_v8_configure_dp_clocks: the link rates have another shape')
+    body = body.replace(switch.group(0), '')
+    special = {'writel(phy_vco_div, qmp->dp_dp_phy + cfg->regs[QPHY_DP_PHY_VCO_DIV])': 'kDpStepVcoDiv', 'clk_set_rate(qmp->dp_link_hw.clk, dp_opts->link_rate * 100000)': None,
+               'clk_set_rate(qmp->dp_pixel_hw.clk, pixel_freq)': None}
+    emit('kDpClocks', 'qmp_v8_configure_dp_clocks', [step for step in steps_of('qmp_v8_configure_dp_clocks', body, special) if step[0]])
+    text += ['', '// The link rate in units of 10 MHz a lane, the PHY\'s divider for it, and the pixel clock\'s source in kHz (the PLL divided).',
+             'static constexpr struct { uint16_t rate; uint8_t vco_div; uint32_t source_khz; } kDpRates[4] = {']
+    text += [f'    {{{int(rate) // 10}, {div}, {int(hz) // int(by) // 1000}}},' for rate, div, hz, by in rates]
+    text.append('};')
+    # qmp_combo_configure_dp_mode
+    body = function('qmp_combo_configure_dp_mode', 'bool')
+    base = re.search(r'val = ([A-Z_0-9|\s]+);', body)
+    if not base or 'if (dp_opts->lanes == 4 || reverse)\n\t\tval |= DP_PHY_PD_CTL_LANE_0_1_PWRDN;' not in body or \
+            'if (dp_opts->lanes == 4 || !reverse)\n\t\tval |= DP_PHY_PD_CTL_LANE_2_3_PWRDN;' not in body or \
+            not re.search(r'if \(reverse\)\s*writel\(0x4c, qmp->dp_dp_phy \+ QSERDES_DP_PHY_MODE\);\s*else\s*writel\(0x5c, qmp->dp_dp_phy \+ QSERDES_DP_PHY_MODE\);', body):
+        sys.exit('qmp_combo_configure_dp_mode has another shape')
+    text += ['', f'static constexpr uint32_t kDpPdCtlBase = {number(base.group(1)):#04x};   // qmp_combo_configure_dp_mode',
+             f'static constexpr uint32_t kDpPdCtlLanes01 = {names["DP_PHY_PD_CTL_LANE_0_1_PWRDN"]:#04x};   // with 4 lanes, or the plug reversed',
+             f'static constexpr uint32_t kDpPdCtlLanes23 = {names["DP_PHY_PD_CTL_LANE_2_3_PWRDN"]:#04x};   // with 4 lanes, or the plug normal',
+             f'static constexpr uint32_t kDpPhyMode = {names["QSERDES_DP_PHY_MODE"]:#05x}, kDpModeNormal = 0x5c, kDpModeReversed = 0x4c;',
+             f'static constexpr uint32_t kDpLevelFromRegister = {names["DP_PHY_TXn_TX_DRV_LVL_MUX_EN"]:#04x};   // DP_PHY_TXn_TX_DRV_LVL_MUX_EN, and the same bit for the emphasis']
+    if names['DP_PHY_TXn_TX_DRV_LVL_MUX_EN'] != names['DP_PHY_TXn_TX_EMP_POST1_LVL_MUX_EN']:
+        sys.exit('the two level registers take their value by different bits')
     out.write_text('\n'.join(text) + '\n')
     print(f'{out}: {sum(line.startswith("    {") for line in text)} rows')
 

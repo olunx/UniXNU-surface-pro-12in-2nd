@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// An external display on a USB-C port of the Surface Pro 12-inch 2nd Edition: the first two of four stages (branch optim, 2026-12-24).
+// An external display on a USB-C port of the Surface Pro 12-inch 2nd Edition: the first three of four stages (branch optim, 2026-12-24;
+// the third 2026-12-31).
 //
 //   1  Listen. The ports are run by the power firmware on the SoC's control processor. This opens the message link to it, switches
 //      its reports on and acknowledges each: which way round a plug is, and whether the lanes carry USB 3, DisplayPort or both
@@ -7,15 +8,21 @@
 //   2  Ask the display. When a port reports a display, DisplayPort's side channel is brought up on that port (its clock, the PHY's
 //      side-channel circuit, the controller's channel) and the display's abilities and identity are read and logged
 //      (surface_dp_aux.h, surface_dp_sink.h). The lanes stay off: no picture yet.
-//   3  (not written) The lanes: PLL, link training, the controller's own test picture on the display.
+//   3  The lanes. For a display on all four lanes: the PHY's PLL and lane drivers, the link's clock, link training, the pixel clock,
+//      and the controller's own test picture (a chequered pattern) in the display's preferred size. The picture is the controller's:
+//      macOS knows nothing of it. Up to three settings are tried one after the other until the display says that it sees a picture
+//      (below, "stage 3"). Written without the machine at hand: every step says in the log what it is about to do and what came of it.
+//      A display that shares the lanes with USB 3 (two lanes each, most docks) is asked as in stage 2 and gets no picture yet.
 //   4  (not written) A second picture from the display processor, and macOS told of a second display.
 //
 // surface-dp=N (or dp:N in surface-on) chooses how far it goes at the start, 0 is off and nothing here runs;
 // sudo sysctl kern.surface_dp=N changes it while the system runs (below 2: reports are still logged and acknowledged, no display is asked).
+// surface-dptry=N or sudo sysctl kern.surface_dp_try=N: 0 the three settings in turn, 1 to 3 that one alone (it is set up again at once).
 //
 // What is not touched, ever: the port the system disk is on (its PHY carries the disk); the built-in panel's controller, clocks and
 // interrupt enables (the two controllers here are the USB-C ports' own, mdss_dp0 and mdss_dp1 of Linux glymur.dtsi; the panel is on
-// mdss_dp3); the USB controller of the port.
+// mdss_dp3); the USB controller of the port. Of the display clock block only the port's own registers are written: its side-channel,
+// link and pixel clocks and their sources. No interrupt of the controller is enabled; everything is asked for.
 //
 // Polled on one thread, a tenth of a second apart, no interrupts. Addresses: Linux glymur.dtsi (mdss_dp0/1, dispcc, ipcc, the
 // control processor's glink-edge with remote-pid 19) and glymur-ipcc.h; clock offsets: dispcc-glymur.c. The order of the steps after
@@ -23,7 +30,9 @@
 // family polled. The message link is UniXNU-sheng's QcomGlink and QcomSmem, as SurfaceAudio.cpp uses them for the audio processor.
 #include "SurfaceSwitch.h"
 #include "SurfaceUsb3.h"
+#include "SurfaceDpTu.h"
 #include "surface_dp_aux.h"
+#include "surface_dp_link.h"
 #include "surface_dp_sink.h"
 #include "surface_typec.h"
 #include <IOKit/IODeviceMemory.h>
@@ -42,6 +51,7 @@ bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t 
 bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 unsigned surface_usb_disk_controller(void);                // YogaUsbTransport.cpp: the system disk's port, or 2 while it is not known
 extern int surface_dp_stage;                               // surface_optim_ctl.c: kern.surface_dp
+extern int surface_dp_try;                                 // kern.surface_dp_try
 void surface_dp_probe(void);
 }
 
@@ -60,6 +70,17 @@ constexpr uint32_t kBusClock = 0x80b0, kAuxClock[SURFACE_TYPEC_PORTS] = {0x8064,
 constexpr uint32_t kLinkClock[SURFACE_TYPEC_PORTS] = {0x804c, 0x8070}, kLinkBusClock[SURFACE_TYPEC_PORTS] = {0x8054, 0x8078}, kPixelClock[SURFACE_TYPEC_PORTS] = {0x805c, 0x8068};
 constexpr uint32_t kIntentBytes = 256, kIntents = 8;
 constexpr uint32_t kMainLink = 0x1000;                      // the controller's link block: its first word, bit 0: lanes are being driven
+// Stage 3. The link clock's and the pixel clock's source selectors (command, then setting, then for the pixel clock the three words of
+// its divider), which of their inputs is this port's PHY, and the link clock's fixed divider for the controller's bus side (read only).
+constexpr uint32_t kLinkSource[SURFACE_TYPEC_PORTS] = {0x81e8, 0x827c}, kLinkSelect[SURFACE_TYPEC_PORTS] = {1, 2}, kLinkDivider[SURFACE_TYPEC_PORTS] = {0x8200, 0x8294};
+constexpr uint32_t kPixelSource[SURFACE_TYPEC_PORTS] = {0x8204, 0x824c}, kPixelSelect[SURFACE_TYPEC_PORTS] = {2, 4};
+// The link block's registers (Linux dp_reg.h), and the picture block: answered only while the link's clocks, and the pixel clock, run.
+constexpr uint32_t kState = kMainLink + 0x04, kConfiguration = kMainLink + 0x08, kMvid = kMainLink + 0x10, kNvid = kMainLink + 0x18, kTotal = kMainLink + 0x1c;
+constexpr uint32_t kStart = kMainLink + 0x20, kSync = kMainLink + 0x24, kActive = kMainLink + 0x28, kMisc = kMainLink + 0x2c, kBoundary = kMainLink + 0x30;
+constexpr uint32_t kBoundary2 = kMainLink + 0x34, kLaneMap = kMainLink + 0x38, kReady = kMainLink + 0x40, kLevels = kMainLink + 0x44, kUnit = kMainLink + 0x4c;
+constexpr uint32_t kPicture = 0x2000, kPictureRoom = 12;
+// 1920 x 1080 at 60 Hz as every display takes it (CTA-861), for a display that names nothing smaller than its preferred picture.
+constexpr surface_dp_picture kPlain = {148500, 1920, 1080, 280, 45, 88, 44, 4, 5, 1, 1, 0, 60000};
 
 struct Window {
     IOMemoryMap *map = nullptr;
@@ -97,6 +118,16 @@ struct Port {
     bool asked;                         // the side channel is up for the display now there
     uint32_t reports, faults;
     surface_dp_aux_count count;
+    // Stage 3. What the display said, and what is running for it now.
+    bool known;                         // abilities and pictures below are this display's
+    struct surface_dp_abilities abilities;
+    uint8_t interval, alternate;        // how long it wants between two looks at a training pattern; its scrambler starts the other way
+    surface_dp_picture picture[kPictureRoom];       // [0] the preferred one
+    unsigned pictures;
+    bool lanes, linkClocks, pixelClock, lit;        // the PHY's lanes are up; the controller's clocks run; a picture is being sent
+    uint32_t rate;                      // of the trained link
+    unsigned width;                     // its lanes
+    unsigned reversed;                  // the plug's way round when the display was asked
 };
 struct Dp {
     Window smem, mutex, bell, dispcc, controller[SURFACE_TYPEC_PORTS];
@@ -105,6 +136,7 @@ struct Dp {
     QcomGlink link;
     QcomGlinkChannel *channel;
     bool up;
+    uint32_t walked;                    // stage 3: the kinds of step that have run once; a kind's first run waits until its line is on the disk
     uint8_t store[kIntentBytes * kIntents];
     Port port[SURFACE_TYPEC_PORTS];
     uint32_t others, malformed, sent, unsent;
@@ -257,13 +289,16 @@ void hex(char *out, const uint8_t *bytes, unsigned count)
     *out = 0;
 }
 
-void ask(unsigned n, const struct surface_typec_plan &plan)
+// 1 when the display's abilities and identity were read.
+bool ask(unsigned n, const struct surface_typec_plan &plan)
 {
     Port &p = g->port[n];
     const Window &c = g->dispcc;
     const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
     p.faults = 0;
     p.count = {};
+    p.known = false;
+    p.reversed = plan.reversed;
     IOLog("Surface DP: port %u: asking the display (%u lanes, plug %s)\n", n, plan.lanes, plan.reversed ? "reversed" : "normal");
     IOSleep(2200);                                          // the line above is on the disk before the first write
 
@@ -271,7 +306,7 @@ void ask(unsigned n, const struct surface_typec_plan &plan)
     const uint32_t bus = c.read(kBusClock, &faults);
     if (faults || bus >> 31) {
         IOLog("Surface DP: port %u: the display block's bus clock is off (%x): nothing done\n", n, bus);
-        return;
+        return false;
     }
     // A controller that drives lanes is somebody's picture (the built-in panel has its own controller, so this is not expected): the
     // steps below reset the controller, so it is left alone.
@@ -281,7 +316,7 @@ void ask(unsigned n, const struct surface_typec_plan &plan)
     const uint32_t running = linkOn && !faults ? g->controller[n].read(kMainLink, &faults) : 0;
     if (faults || (running & 1)) {
         IOLog("Surface DP: port %u: the controller is driving lanes or is not readable (main link %x): nothing done\n", n, running);
-        return;
+        return false;
     }
     // The side channel's clock: from the crystal, undivided, as Linux sets it.
     const uint32_t sourceWas = c.read(kAuxSource[n] + 4, &faults), clockWas = c.read(kAuxClock[n], &faults);
@@ -295,16 +330,23 @@ void ask(unsigned n, const struct surface_typec_plan &plan)
     for (; k < 200 && (c.read(kAuxClock[n], &faults) >> 31); ++k) IODelay(10);
     if (faults || k == 200) {
         IOLog("Surface DP: port %u: the side channel's clock does not start (was %x, source %x; is %x; %u not read)\n", n, clockWas, sourceWas, c.read(kAuxClock[n]), faults);
-        return;
+        return false;
     }
 
     surface_dp_aux_phy_reset(&io);
+    // Stage 3, a display on all four lanes: the PHY becomes DisplayPort's alone and is set up from reset for that, as Linux does when
+    // what the lanes carry changes. USB 3 on this port is refused until the display is gone (USB 2 goes on: the display's own hub).
+    if (surface_dp_stage >= 3 && plan.lanes == 4) {
+        surface_usb3_dp_take(n);
+        IOLog("Surface DP: port %u: all four lanes are the display's: the PHY is taken from USB 3\n", n);
+    }
     unsigned cold = 0;
     const int phy = surface_usb3_dp_aux(n, plan.reversed, plan.lanes, &cold);
     surface_usb3_dp_describe(n, phy ? "not set up" : cold ? "set up from reset" : "set up beside what ran");
     if (phy || p.faults) {
         IOLog("Surface DP: port %u: the PHY's side-channel part was not set up (step %d, %u controller accesses failed)\n", n, phy, p.faults);
-        return;
+        surface_usb3_dp_off(n);                             // and USB 3 may have the lanes again
+        return false;
     }
     surface_dp_aux_start(&io);
     IOSleep(2);
@@ -318,10 +360,13 @@ void ask(unsigned n, const struct surface_typec_plan &plan)
               "controller status %x, channel %x, accesses failed %u)\n", n, how, p.count.requests, p.count.timeouts, p.count.deferred, p.count.faults, p.count.silent,
               p.count.resets, ioRead(io.ctx, 0x20), ioRead(io.ctx, 0x230), p.faults);
         surface_usb3_dp_describe(n, "no answer");
-        return;
+        return false;
     }
     struct surface_dp_abilities a;
     surface_dp_abilities(dpcd, &a);
+    p.abilities = a;
+    p.interval = dpcd[14];
+    p.alternate = dpcd[13] & 1;
     hex(text, dpcd, 16);
     IOLog("Surface DP: port %u: the display answers: %s: DisplayPort %x.%x, up to %u lanes at rate code %x, enhanced framing %u, patterns 3/4 %u/%u, spread %u%s\n", n, text,
           a.revision >> 4, a.revision & 15, a.lanes, a.rate, a.enhanced_framing, a.pattern3, a.pattern4, a.spread, a.valid ? "" : " (not values the standard knows)");
@@ -351,7 +396,7 @@ void ask(unsigned n, const struct surface_typec_plan &plan)
     if (how || !e.valid) {
         IOLog("Surface DP: port %u: identity not read: %x, %s (requests %u, done %u, later %u, timeouts %u, short %u)\n", n, how, how ? "a request failed" : "its sum or header is wrong",
               p.count.requests, p.count.done, p.count.deferred, p.count.timeouts, p.count.short_answers);
-        return;
+        return false;
     }
     IOLog("Surface DP: port %u: display %s %04x \"%s\", EDID %u.%u, %u x %u cm, %u more block(s)\n", n, e.maker, e.product, e.name, e.version, e.revision, e.width_cm,
           e.height_cm, e.more_blocks);
@@ -361,8 +406,443 @@ void ask(unsigned n, const struct surface_typec_plan &plan)
               m.refresh_mhz / 1000, m.refresh_mhz % 1000, m.interlaced ? " interlaced" : "", m.pixel_khz, m.h_blank, m.v_blank, m.h_front, m.v_front, m.h_sync, m.v_sync,
               m.h_positive ? '+' : '-', m.v_positive ? '+' : '-');
     }
+    // Stage 3: every picture the display names, the preferred one first; from its second block too.
+    p.pictures = 0;
+    if (surface_dp_stage >= 3 && e.has_picture) {
+        p.picture[p.pictures++] = e.picture;
+        surface_dp_picture named[kPictureRoom];
+        unsigned count = surface_dp_pictures(block, 0, named, kPictureRoom);
+        for (unsigned i = 0; i < count && p.pictures < kPictureRoom; ++i) if (named[i].pixel_khz != e.picture.pixel_khz || named[i].width != e.picture.width) p.picture[p.pictures++] = named[i];
+        if (e.more_blocks && !surface_dp_aux_identity(&io, &p.count, 1, block)) {
+            count = surface_dp_pictures(block, 1, named, kPictureRoom);
+            for (unsigned i = 0; i < count && p.pictures < kPictureRoom; ++i) p.picture[p.pictures++] = named[i];
+        }
+        for (unsigned i = 1; i < p.pictures; ++i) {
+            const surface_dp_picture &m = p.picture[i];
+            IOLog("Surface DP: port %u: it also names %u x %u at %u.%03u Hz%s, pixel clock %u kHz\n", n, m.width, m.height, m.refresh_mhz / 1000, m.refresh_mhz % 1000,
+                  m.interlaced ? " interlaced" : "", m.pixel_khz);
+        }
+    }
+    p.known = a.valid && e.has_picture;
     IOLog("Surface DP: port %u: side channel totals: requests %u, done %u, later %u, timeouts %u, faults %u, short %u, channel resets %u, accesses failed %u\n", n,
           p.count.requests, p.count.done, p.count.deferred, p.count.timeouts, p.count.faults, p.count.short_answers, p.count.resets, p.faults);
+    return p.known;
+}
+
+// ---- stage 3: the lanes, the link, the controller's own test picture (2026-12-31) ---------------------------------------------------
+// The order is Linux's (drivers/gpu/drm/msm/dp/dp_ctrl.c: msm_dp_ctrl_on_link, msm_dp_ctrl_link_train, msm_dp_ctrl_on_stream; dp_panel.c:
+// msm_dp_panel_timing_cfg and the test picture of msm_dp_panel_tpg_enable) and that of the OPPO Pad Mini port's Opd2515Dp.cpp
+// (s2TrainLinkLocked, s2ConfigureStreamLocked; commit a5221464, BSD-2-Clause-Patent), which lights the same controller's test picture
+// with the picture block's wide data path off. Register names: Linux dp_reg.h. The PHY's part is SurfaceUsb3.cpp's.
+//
+// Three settings, tried in this order until the display says it is in step with a picture (bit 0 of its status at 0x205):
+//   1  the display's preferred picture, one pixel a clock tick (what the OPPO port runs; for 3840 x 2160 at 60 Hz the pixel clock is
+//      then above 500 MHz, which nothing has shown this controller to take or not to take);
+//   2  the same picture, two pixels a tick at half the clock (what Linux runs with the display processor's picture; whether the
+//      controller's own test picture follows that setting is not known);
+//   3  a small picture: the largest the display names up to 300 MHz that Linux's own numbers are at hand for, else 1920 x 1080 at 60 Hz.
+// Each stays for four seconds. If the display reports none of them, the first is set up again and left: a display need not keep
+// that status bit. kern.surface_dp_try=N sets one of them up and leaves it.
+// A kind of step run for the first time since the start may be what restarts the machine (stage 1's census tells how that looked):
+// its line is given the time to reach the disk first.
+#define SURFACE_DP_STEP(n, kind, words) do { IOLog("Surface DP: port %u: next: " words "\n", n); if (!(g->walked >> (kind) & 1)) { g->walked |= 1u << (kind); IOSleep(2200); } } while (0)
+enum { kTrained, kNoClock, kNotEqual, kNoPattern, kNoChannel };
+
+// A clock source's new setting taken over: 1 when the clock block says so within 10 ms. It does not while the input it is set to
+// stands still, which is how a PLL that does not run shows here.
+bool takeOver(uint32_t at, uint32_t *faults)
+{
+    const Window &c = g->dispcc;
+    c.write(at, c.read(at, faults) | 1, faults);
+    for (unsigned k = 0; k < 1000; ++k) {
+        if (!(c.read(at, faults) & 1)) return true;
+        IODelay(10);
+    }
+    return false;
+}
+bool gate(uint32_t at, bool on, uint32_t *faults)
+{
+    const Window &c = g->dispcc;
+    const uint32_t was = c.read(at, faults);
+    c.write(at, on ? was | 1 : was & ~1u, faults);
+    if (!on) return true;
+    for (unsigned k = 0; k < 500; ++k) {
+        if (!(c.read(at, faults) >> 31)) return true;
+        IODelay(10);
+    }
+    return false;
+}
+bool put(const surface_dp_aux_io &io, Port &p, uint32_t address, const uint8_t *bytes, uint32_t length)
+{
+    uint8_t copy[16];
+    memcpy(copy, bytes, length);
+    return !surface_dp_aux(&io, &p.count, 1, 0, address, copy, length, 8);
+}
+bool get(const surface_dp_aux_io &io, Port &p, uint32_t address, uint8_t *bytes, uint32_t length)
+{
+    return !surface_dp_aux(&io, &p.count, 1, 1, address, bytes, length, 8);
+}
+
+// Drive level and emphasis: on the PHY, and the display told.
+bool levels(unsigned n, const surface_dp_aux_io &io, uint32_t rate, unsigned lanes, uint8_t swing, uint8_t emphasis)
+{
+    const int phy = surface_usb3_dp_levels(n, rate, swing, emphasis);
+    uint8_t bytes[4];
+    memset(bytes, surface_dp_level_byte(swing, emphasis), sizeof(bytes));
+    const bool told = put(io, g->port[n], 0x103, bytes, lanes);
+    if (phy || !told) IOLog("Surface DP: port %u: drive level %u with emphasis %u: %s\n", n, swing, emphasis, phy ? "the PHY has no setting for the pair" : "the display could not be told");
+    return !phy && told;
+}
+
+// The controller sends training pattern 1 to 4: 1 when it says so.
+bool pattern(unsigned n, unsigned which)
+{
+    Port &p = g->port[n];
+    const Window &d = g->controller[n];
+    d.write(kState, 1u << (which - 1), &p.faults);
+    for (unsigned k = 0; k < 20; ++k) {
+        if (d.read(kReady, &p.faults) & (1u << (which + 2))) return true;
+        IOSleep(1);
+    }
+    return false;
+}
+
+// One training of the link as the standard has it: the display finds the clock on every lane (pattern 1), then the symbols (pattern
+// 4, 3 or 2, the best it knows), each with the drive level and emphasis it asks for.
+int train(unsigned n, const surface_dp_aux_io &io, uint32_t rate, unsigned lanes, uint8_t status[6], uint8_t *swing, uint8_t *emphasis, unsigned *second)
+{
+    Port &p = g->port[n];
+    const Window &d = g->controller[n];
+    const uint32_t interval = p.interval & 0x7f;
+    const uint32_t clockWait = p.abilities.revision >= 0x14 || !interval ? 100 : interval * 4000, equalWait = interval ? interval * 4000 : 400;
+    uint8_t v = 0, e = 0, set = 0x21;                       // pattern 1, not scrambled
+    *swing = *emphasis = 0;
+    *second = 0;
+    d.write(kState, 0, &p.faults);
+    if (!pattern(n, 1)) return kNoPattern;
+    if (!put(io, p, 0x102, &set, 1) || !levels(n, io, rate, lanes, 0, 0)) return kNoChannel;
+    for (unsigned same = 0, all = 0;;) {
+        ioWait(nullptr, clockWait);
+        if (!get(io, p, 0x202, status, 6)) return kNoChannel;
+        if (surface_dp_clock_locked(status, lanes)) break;
+        if (v >= 3 || ++all >= 10) return kNoClock;
+        const uint8_t was = v;
+        surface_dp_asked_levels(status, lanes, &v, &e);
+        same = v == was ? same + 1 : 0;
+        if (same >= 4) return kNoClock;
+        *swing = v;
+        *emphasis = e;
+        if (!levels(n, io, rate, lanes, v, e)) return kNoChannel;
+    }
+    *second = p.abilities.pattern4 ? 4 : p.abilities.pattern3 ? 3 : 2;
+    set = *second == 4 ? 0x07 : *second == 3 ? 0x23 : 0x22;
+    d.write(kState, 0, &p.faults);
+    if (!pattern(n, *second)) return kNoPattern;
+    if (!put(io, p, 0x102, &set, 1)) return kNoChannel;
+    for (unsigned k = 0; k < 6; ++k) {
+        ioWait(nullptr, equalWait);
+        if (!get(io, p, 0x202, status, 6)) return kNoChannel;
+        if (surface_dp_equalized(status, lanes)) return kTrained;
+        surface_dp_asked_levels(status, lanes, &v, &e);
+        *swing = v;
+        *emphasis = e;
+        if (!levels(n, io, rate, lanes, v, e)) return kNoChannel;
+    }
+    return kNotEqual;
+}
+
+// Between two trainings (Linux msm_dp_ctrl_reinitialize_mainlink): the controller stops sending, its link clocks and the PLL go off.
+void rest(unsigned n)
+{
+    Port &p = g->port[n];
+    const Window &d = g->controller[n];
+    uint32_t faults = 0;
+    if (p.linkClocks) {
+        d.write(kMainLink, d.read(kMainLink, &p.faults) & ~1u, &p.faults);
+        gate(kLinkBusClock[n], false, &faults);
+        gate(kLinkClock[n], false, &faults);
+        p.linkClocks = false;
+    }
+    if (p.lanes) surface_usb3_dp_lanes_off(n);
+    p.lanes = false;
+    IOSleep(20);
+}
+
+// All of stage 3 off again, in Linux's order (msm_dp_ctrl_off_link): the picture, what the controller sends, the controller's reset, its
+// clocks, the PLL. stay: the display is still there and is asked again. Powering the PLL down takes the PHY's side-channel circuit
+// down with it (Linux: "aux channel down, reinit phy" in msm_dp_ctrl_deinitialize_mainlink), so both halves of the side channel are
+// set up again: the controller's after its reset, the PHY's after the PLL is off.
+void down(unsigned n, bool stay)
+{
+    Port &p = g->port[n];
+    const Window &d = g->controller[n];
+    const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+    uint32_t faults = 0;
+    if (!p.lanes && !p.linkClocks && !p.pixelClock) return;
+    if (p.pixelClock && p.linkClocks) {
+        d.write(kPicture + 0x60, 0, &p.faults);             // the test picture, its switch, the picture block's timing
+        d.write(kPicture + 0x00, 0, &p.faults);
+        d.write(kPicture + 0x10, 0, &p.faults);
+    }
+    if (p.linkClocks) {
+        d.write(kState, 0x100, &p.faults);                  // idle symbols: the display sees the picture end
+        IOSleep(30);
+        d.write(kState, 0, &p.faults);
+        d.write(kMainLink, d.read(kMainLink, &p.faults) & ~1u, &p.faults);
+        if (stay) surface_dp_aux_start(&io);                // the controller's reset, and the side channel again
+        else {
+            d.write(0x10, 1, &p.faults);
+            IOSleep(1);
+            d.write(0x10, 0, &p.faults);
+        }
+    }
+    if (p.pixelClock) gate(kPixelClock[n], false, &faults);
+    if (p.linkClocks) {
+        gate(kLinkBusClock[n], false, &faults);
+        gate(kLinkClock[n], false, &faults);
+    }
+    int again = 0;
+    if (p.lanes) {
+        surface_usb3_dp_lanes_off(n);
+        unsigned cold = 0;
+        if (stay) again = surface_usb3_dp_aux(n, p.reversed, 4, &cold);
+    }
+    IOLog("Surface DP: port %u: picture, link and lanes off (%u clock and %u controller accesses failed so far; the PHY's side channel again: %d)\n", n, faults, p.faults, again);
+    p.lanes = p.linkClocks = p.pixelClock = p.lit = false;
+}
+
+// One setting set up from the PLL to the picture. 1 when the controller says it sends the picture; what the display says of it is
+// the caller's to ask. On 0 whatever was switched on is still on: down() follows.
+bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_picture &m, bool wide)
+{
+    Port &p = g->port[n];
+    const Window &c = g->dispcc, &d = g->controller[n];
+    const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+    const struct surface_dp_abilities &a = p.abilities;
+    const uint32_t highest = surface_dp_rate_of(a.rate);
+    uint32_t rate = highest, faults = 0;
+    unsigned lanes = a.lanes < plan.lanes ? a.lanes : plan.lanes, second = 0;
+    uint8_t status[6] = {}, swing = 0, emphasis = 0;
+    const uint8_t none = 0, wake = 1;
+    char text[2 * 6 + 1];
+    int how = kNoChannel;
+    static const char *const came[] = {"trained", "the display did not find the clock", "the display found the clock and not the symbols", "the controller did not send the pattern",
+                                       "the side channel or the PHY's drive setting failed"};
+
+    IOLog("Surface DP: port %u: a picture of %u x %u at %u.%03u Hz, pixel clock %u kHz%s; the link: up to %u lanes at %u.%02u Gbit/s\n", n, m.width, m.height, m.refresh_mhz / 1000,
+          m.refresh_mhz % 1000, m.pixel_khz, wide ? ", two pixels a clock tick" : "", lanes, highest / 100, highest % 100);
+    if (!highest || !surface_dp_fits(m.pixel_khz, rate, lanes)) {
+        IOLog("Surface DP: port %u: the link cannot carry this picture: not tried\n", n);
+        return false;
+    }
+    if (!put(io, p, 0x600, &wake, 1)) IOLog("Surface DP: port %u: the display could not be told to wake\n", n);
+    IOSleep(2);
+
+    for (unsigned round = 1; round <= 4; ++round) {
+        if (round > 1) rest(n);
+        SURFACE_DP_STEP(n, 0, "the PHY's PLL and lane drivers");
+        // A status that did not come does not end the try (SurfaceUsb3.h tells why): the next step shows whether the PLL's clock runs.
+        uint32_t seen[5] = {};
+        const int phy = surface_usb3_dp_lanes(n, plan.reversed, lanes, rate, seen);
+        p.lanes = true;
+        IOLog("Surface DP: port %u: try %u, %u lanes at %u.%02u Gbit/s: PLL and lanes: %s (step %d); PLL ready %x, PLL status %x, PHY status %x; at the other place: ready %x, status %x\n",
+              n, round, lanes, rate / 100, rate % 100, !phy ? "every status came" : phy < 100 ? "NOT set up" : "a status did NOT come", phy, seen[0], seen[1], seen[2], seen[3], seen[4]);
+        if (phy) surface_usb3_dp_describe(n, "a status did not come");
+        if (phy && phy < 100) return false;
+
+        SURFACE_DP_STEP(n, 1, "the link's clock, from the PHY's PLL");
+        c.write(kLinkSource[n] + 4, (c.read(kLinkSource[n] + 4, &faults) & ~0x371fu) | kLinkSelect[n] << 8 | 1, &faults);
+        const bool taken = takeOver(kLinkSource[n], &faults);
+        const bool runs = taken && gate(kLinkClock[n], true, &faults) && gate(kLinkBusClock[n], true, &faults);
+        IOLog("Surface DP: port %u: link clock: source %x,%x %s; clocks %x and %x %s; divider %x (%u not read)\n", n, c.read(kLinkSource[n], &faults),
+              c.read(kLinkSource[n] + 4, &faults), taken ? "taken over" : "NOT taken over (the PLL's clock does not arrive)", c.read(kLinkClock[n], &faults),
+              c.read(kLinkBusClock[n], &faults), runs ? "run" : "do NOT run", c.read(kLinkDivider[n], &faults), faults);
+        if (!runs || faults) {
+            gate(kLinkBusClock[n], false, &faults);
+            gate(kLinkClock[n], false, &faults);
+            return false;
+        }
+        p.linkClocks = true;
+
+        SURFACE_DP_STEP(n, 2, "the controller's link block, then training");
+        const uint32_t link = d.read(kMainLink, &p.faults) & ~3u;
+        d.write(kMainLink, link, &p.faults);
+        d.write(kMainLink, link | 2, &p.faults);            // its reset
+        d.write(kMainLink, link, &p.faults);
+        d.write(kMainLink, link | 1 | 1u << 25, &p.faults);
+        d.write(kConfiguration, surface_dp_link_word(lanes, a.enhanced_framing, p.alternate), &p.faults);
+        d.write(kLaneMap, 0xe4, &p.faults);                 // lane 0 to 3 in order: the PHY turns them for a reversed plug
+        if (p.faults) {
+            IOLog("Surface DP: port %u: the controller's link block does not answer (%u accesses failed)\n", n, p.faults);
+            return false;
+        }
+        const uint8_t set[2] = {surface_dp_code_of(rate), static_cast<uint8_t>(lanes | (a.enhanced_framing ? 0x80 : 0))}, spread[2] = {static_cast<uint8_t>(a.spread ? 0x10 : 0), 1};
+        bool told = put(io, p, 0x100, set, 2) && put(io, p, 0x107, spread, 2);
+        if (p.alternate) told = put(io, p, 0x10a, &wake, 1) && told;
+        how = told ? train(n, io, rate, lanes, status, &swing, &emphasis, &second) : kNoChannel;
+        d.write(kState, 0, &p.faults);
+        hex(text, status, 6);
+        IOLog("Surface DP: port %u: try %u, %u lanes at %u.%02u Gbit/s: %s; drive level %u, emphasis %u, second pattern %u; the display's status %s; controller %x, levels %x\n", n,
+              round, lanes, rate / 100, rate % 100, told ? came[how] : "the display could not be told the link's setting", swing, emphasis, second, text, d.read(kReady, &p.faults),
+              d.read(kLevels, &p.faults));
+        if (how == kTrained) break;
+        (void)put(io, p, 0x102, &none, 1);
+        if (how == kNoPattern || how == kNoChannel) return false;      // a slower link does not mend these
+        if (round == 4 || !surface_dp_fall_back(how == kNotEqual, status, &rate, highest, &lanes)) {
+            IOLog("Surface DP: port %u: no slower link is left to try\n", n);
+            return false;
+        }
+        if (!surface_dp_fits(m.pixel_khz, rate, lanes)) {
+            IOLog("Surface DP: port %u: what is left (%u lanes at %u.%02u Gbit/s) cannot carry this picture\n", n, lanes, rate / 100, rate % 100);
+            return false;
+        }
+    }
+    if (how != kTrained) return false;
+    (void)put(io, p, 0x102, &none, 1);                      // training is over
+    ioWait(nullptr, (p.interval & 0x7f) ? (p.interval & 0x7f) * 4000u : 400u);
+    p.rate = rate;
+    p.width = lanes;
+
+    SURFACE_DP_STEP(n, 3, "the pixel clock, divided from the PHY's PLL");
+    const uint32_t source = surface_usb3_dp_pixel_source(rate), tick = wide ? m.pixel_khz / 2 : m.pixel_khz;
+    struct surface_dp_clock k;
+    surface_dp_pixel_clock(tick, source, &k);
+    if (k.divided) {
+        c.write(kPixelSource[n] + 8, k.m_reg, &faults);
+        c.write(kPixelSource[n] + 0xc, k.n_reg, &faults);
+        c.write(kPixelSource[n] + 0x10, k.d_reg, &faults);
+    }
+    c.write(kPixelSource[n] + 4, (c.read(kPixelSource[n] + 4, &faults) & ~0x371fu) | kPixelSelect[n] << 8 | (k.divided ? 0x2000u : 0), &faults);
+    const bool taken = takeOver(kPixelSource[n], &faults);
+    const bool runs = taken && gate(kPixelClock[n], true, &faults);
+    IOLog("Surface DP: port %u: pixel clock %u kHz = %u kHz * %u / %u: source %x,%x %s; clock %x %s (%u not read)\n", n, tick, source, k.m, k.n, c.read(kPixelSource[n], &faults),
+          c.read(kPixelSource[n] + 4, &faults), taken ? "taken over" : "NOT taken over", c.read(kPixelClock[n], &faults), runs ? "runs" : "does NOT run", faults);
+    if (!runs || faults) {
+        gate(kPixelClock[n], false, &faults);
+        return false;
+    }
+    p.pixelClock = true;
+
+    SURFACE_DP_STEP(n, 4, "the controller's picture block: timing and the test picture");
+    struct surface_dp_timing t;
+    surface_dp_timing(&m, &t);
+    uint32_t mvid = 0, nvid = 0, unit[3] = {};
+    surface_dp_stream_clock(&k, rate, source, wide, &mvid, &nvid);
+    bool listed = false;
+    for (const SurfaceDpTuRow &r : kDpTu) {
+        if (r.pixel_khz != m.pixel_khz || r.width != m.width || r.total != m.width + m.h_blank || r.rate != rate || r.lanes != lanes) continue;
+        unit[0] = r.tu;
+        unit[1] = r.boundary;
+        unit[2] = r.second;
+        listed = true;
+    }
+    if (!listed) surface_dp_transfer_unit(m.pixel_khz, m.width, rate, lanes, &unit[0], &unit[1]);
+    const uint32_t version = d.read(0, &p.faults);
+    d.write(kMainLink, d.read(kMainLink, &p.faults) | (version >= 0x10020000 ? 3u << 23 : 1u << 23), &p.faults);
+    d.write(kMisc, (d.read(kMisc, &p.faults) & ~0xe0u) | 0x21, &p.faults);       // 8 bits a colour, the pixel clock in step with the link's
+    d.write(kTotal, t.total, &p.faults);
+    d.write(kStart, t.start, &p.faults);
+    d.write(kSync, t.sync, &p.faults);
+    d.write(kActive, t.active, &p.faults);
+    const uint32_t path = d.read(kPicture + 0x14, &p.faults);
+    d.write(kPicture + 0x14, wide ? path | 0x10 : path & ~0x10u, &p.faults);
+    d.write(kMvid, mvid, &p.faults);
+    d.write(kNvid, nvid, &p.faults);
+    d.write(kPicture + 0x7c, 0, &p.faults);                 // no compression
+    d.write(kPicture + 0x88, 0, &p.faults);                 // one stream
+    d.write(kBoundary, unit[1], &p.faults);
+    d.write(kUnit, unit[0], &p.faults);
+    d.write(kBoundary2, unit[2], &p.faults);
+    // The picture block's own timing and its chequered pattern, 8 bits a colour, red green blue.
+    d.write(kPicture + 0x18, t.hsync_ctl, &p.faults);
+    d.write(kPicture + 0x1c, t.vsync_period, &p.faults);
+    d.write(kPicture + 0x24, t.vsync_pulse, &p.faults);
+    d.write(kPicture + 0x20, 0, &p.faults);
+    d.write(kPicture + 0x28, 0, &p.faults);
+    d.write(kPicture + 0x4c, t.display_hctl, &p.faults);
+    d.write(kPicture + 0x50, 0, &p.faults);
+    d.write(kPicture + 0x2c, t.v_start, &p.faults);
+    d.write(kPicture + 0x34, t.v_end, &p.faults);
+    for (uint32_t at = 0x30; at <= 0x48; at += 4) if (at != 0x34) d.write(kPicture + at, 0, &p.faults);
+    d.write(kPicture + 0x58, 0, &p.faults);
+    d.write(kPicture + 0x60, 0x100, &p.faults);
+    d.write(kPicture + 0x64, 0x5, &p.faults);
+    d.write(kPicture + 0x00, 1, &p.faults);
+    d.write(kPicture + 0x10, 1, &p.faults);
+    d.write(kState, 0x80, &p.faults);                       // send the picture
+    bool sends = false;
+    for (unsigned w = 0; w < 100 && !sends; ++w) {
+        sends = d.read(kReady, &p.faults) & 1;
+        if (!sends) IOSleep(2);
+    }
+    IOLog("Surface DP: port %u: stream: clock words %x / %x, unit %x, boundaries %x %x (%s), version %x, picture block %x %x; the controller %s (ready %x, status %x %x; %u accesses failed)\n",
+          n, mvid, nvid, unit[0], unit[1], unit[2], listed ? "Linux's numbers" : "estimated", version, d.read(kPicture + 0x60, &p.faults), d.read(kPicture + 0x14, &p.faults),
+          sends ? "sends the picture" : "does NOT say it sends the picture", d.read(kReady, &p.faults), d.read(0x20, &p.faults), d.read(0x24, &p.faults), p.faults);
+    return sends && !p.faults;
+}
+
+// What the display says of what it receives, asked for up to `milliseconds`: 1 when it is in step with a picture.
+bool received(unsigned n, unsigned milliseconds)
+{
+    Port &p = g->port[n];
+    const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+    uint8_t status[6] = {};
+    char text[2 * 6 + 1] = "";
+    bool in = false, read = false;
+    for (unsigned waited = 0; waited < milliseconds && !in; waited += 250) {
+        IOSleep(250);
+        read = get(io, p, 0x202, status, 6);
+        in = read && (status[3] & 1);
+    }
+    if (read) hex(text, status, 6);
+    IOLog("Surface DP: port %u: the display's status %s: lanes %s, a picture %s\n", n, read ? text : "not read", read && surface_dp_equalized(status, p.width) ? "in step" : "NOT in step",
+          in ? "is received" : "is NOT reported");
+    return in;
+}
+
+void show(unsigned n, const struct surface_typec_plan &plan)
+{
+    Port &p = g->port[n];
+    if (plan.lanes != 4) {
+        IOLog("Surface DP: port %u: the display shares the lanes with USB 3 (%u lanes): a picture on shared lanes is not written yet\n", n, plan.lanes);
+        return;
+    }
+    // The small picture: the largest the display names up to 300 MHz that a row of Linux's numbers exists for.
+    if (!p.pictures || p.picture[0].interlaced) {
+        IOLog("Surface DP: port %u: no preferred picture this can send (%u named): nothing shown\n", n, p.pictures);
+        return;
+    }
+    surface_dp_picture small = kPlain;
+    uint32_t best = 0;
+    for (unsigned k = 1; k < p.pictures; ++k) {
+        const surface_dp_picture &m = p.picture[k];
+        if (m.interlaced || m.pixel_khz > 300000 || m.pixel_khz <= best || m.width < 1024) continue;
+        for (const SurfaceDpTuRow &r : kDpTu) {
+            if (r.pixel_khz != m.pixel_khz || r.width != m.width || r.total != m.width + m.h_blank) continue;
+            best = m.pixel_khz;
+            small = m;
+        }
+    }
+    const struct { const surface_dp_picture *picture; bool wide; } settings[3] = {{&p.picture[0], false}, {&p.picture[0], true}, {&small, false}};
+    const int only = surface_dp_try;
+    for (unsigned k = 0; k < 3; ++k) {
+        if (only >= 1 && only <= 3 && static_cast<unsigned>(only) != k + 1) continue;
+        IOLog("Surface DP: port %u: setting %u of 3%s\n", n, k + 1, only >= 1 && only <= 3 ? ", the one asked for" : "");
+        const bool sends = light(n, plan, *settings[k].picture, settings[k].wide);
+        const bool in = sends && received(n, 3000);
+        if (in || (only >= 1 && only <= 3)) {
+            p.lit = sends;
+            IOLog("Surface DP: port %u: setting %u %s\n", n, k + 1, in ? "stays: the display receives a picture" : sends ? "stays as asked; the display does not report a picture" : "did not come up");
+            if (!sends) down(n, true);
+            return;
+        }
+        if (sends) IOSleep(1000);                           // four seconds in all, for the eye
+        down(n, true);
+    }
+    IOLog("Surface DP: port %u: the display reported a picture for none of the three: the first is set up again and left\n", n);
+    p.lit = light(n, plan, p.picture[0], false);
+    if (p.lit) (void)received(n, 1000);
+    else down(n, true);
 }
 
 // fresh: a report that has just come (logged and acknowledged); otherwise the last one looked at again after the stage was changed.
@@ -383,8 +863,9 @@ void handle(unsigned n, bool fresh)
     const struct surface_typec_plan plan = surface_typec_plan(&r);
     if (!plan.lanes) {
         if (p.asked) {
+            down(n, false);
             surface_usb3_dp_off(n);
-            p.asked = false;
+            p.asked = p.known = false;
             IOLog("Surface DP: port %u: the display is gone: side-channel circuit off\n", n);
         }
         return;
@@ -395,7 +876,7 @@ void handle(unsigned n, bool fresh)
         IOLog("Surface DP: port %u: %s: its PHY is not touched, the display is not asked\n", n, n == disk ? "it carries the system disk" : "which port the system disk is on is not known");
         return;
     }
-    ask(n, plan);
+    if (ask(n, plan) && surface_dp_stage >= 3) show(n, plan);
 }
 
 void body(void *, wait_result_t)
@@ -404,7 +885,7 @@ void body(void *, wait_result_t)
     SURFACE_DP_NEXT("mapping the registers and the shared memory (nothing is read yet)");
     g = static_cast<Dp *>(IOMallocZero(sizeof(Dp)));
     if (!g || !g->smem.open(kSmem, kSmemBytes) || !g->mutex.open(kMutex, 0x1000) || !g->bell.open(kIpcc, 0x1000) || !g->dispcc.open(kDispcc, 0x10000) ||
-        !g->controller[0].open(kController[0], 0x2000) || !g->controller[1].open(kController[1], 0x2000)) {
+        !g->controller[0].open(kController[0], 0x3000) || !g->controller[1].open(kController[1], 0x3000)) {
         IOLog("Surface DP: registers or shared memory cannot be mapped: not started\n");
         thread_terminate(current_thread());
     }
@@ -445,7 +926,7 @@ void body(void *, wait_result_t)
     if (!asked) thread_terminate(current_thread());
 
     uint32_t turns = 0;
-    int stage = surface_dp_stage;
+    int stage = surface_dp_stage, only = surface_dp_try;
     for (;;) {
         IOSleep(100);
         if (!turn()) {
@@ -456,10 +937,19 @@ void body(void *, wait_result_t)
             if (g->port[n].waiting) handle(n, true);
             else if (g->port[n].again) handle(n, false);
         }
-        if (surface_dp_stage != stage) {                    // switched while running: a display already there is asked now
-            IOLog("Surface DP: stage %d, was %d\n", surface_dp_stage, stage);
+        if (surface_dp_stage != stage || surface_dp_try != only) {      // switched while running: a display already there is asked now, from the start
+            IOLog("Surface DP: stage %d, was %d; setting %d, was %d\n", surface_dp_stage, stage, surface_dp_try, only);
             stage = surface_dp_stage;
-            for (unsigned n = 0; n < SURFACE_TYPEC_PORTS; ++n) g->port[n].again = stage >= 2 && g->port[n].reported && !g->port[n].asked;
+            only = surface_dp_try;
+            for (unsigned n = 0; n < SURFACE_TYPEC_PORTS; ++n) {
+                Port &p = g->port[n];
+                if (p.asked) {
+                    down(n, false);
+                    surface_usb3_dp_off(n);
+                    p.asked = p.known = false;
+                }
+                p.again = stage >= 2 && p.reported;
+            }
         }
         ++turns;
         if (turns == 600 || turns == 1800)                  // a minute and three minutes on: whether anything came at all
@@ -474,7 +964,8 @@ extern "C" void surface_dp_probe(void)
 {
     const unsigned wanted = surfaceSwitch("dp");
     if (!wanted) return;
-    surface_dp_stage = wanted > 2 ? 2 : static_cast<int>(wanted);
+    surface_dp_stage = wanted > 3 ? 3 : static_cast<int>(wanted);
+    surface_dp_try = static_cast<int>(surfaceSwitch("dptry", 0));
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

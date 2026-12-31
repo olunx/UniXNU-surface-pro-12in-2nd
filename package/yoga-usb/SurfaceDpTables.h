@@ -17,6 +17,9 @@ static constexpr uint32_t kDpPhyVcoDiv = 0x070;   // QSERDES_V8_DP_PHY_VCO_DIV
 static constexpr uint32_t kDpSerdesCmnStatus = 0x2c8;   // QSERDES_V8_COM_CMN_STATUS
 static constexpr uint32_t kDpSerdesCReady = 0x2f0;   // QSERDES_V8_COM_C_READY_STATUS
 static constexpr uint32_t kDpSerdesResetSm = 0x118;   // QSERDES_V8_COM_RESETSM_CNTRL
+static constexpr uint32_t kDpSerdesCmnStatusOther = 0x314;   // QSERDES_V8_USB43_COM_CMN_STATUS: the same status if the PLL has the USB43 register set
+static constexpr uint32_t kDpSerdesCReadyOther = 0x33c;   // QSERDES_V8_USB43_COM_C_READY_STATUS: the same status if the PLL has the USB43 register set
+// Settings the PLL's own table writes at one of the driver's two status offsets: QSERDES_V8_USB43_COM_PSM_CAL_EN
 static constexpr uint32_t kDpPhyPdCtl = 0x018;
 static constexpr uint32_t kDpPhyAuxClear = 0x058;
 
@@ -226,3 +229,89 @@ static constexpr uint32_t kDpTxDrvLvl = 0x070;   // QSERDES_V8_LALB_TX0_DRV_LVL
 static constexpr uint32_t kDpTxEmpPost1 = 0x060;   // QSERDES_V8_LALB_TX0_EMP_POST1_LVL
 static constexpr uint32_t kDpTxHighZ = 0x0b4;   // QSERDES_V8_LALB_HIGHZ_DRVR_EN
 static constexpr uint32_t kDpTxBiasEn = 0x0b0;   // QSERDES_V8_LALB_TRANSMITTER_EN_CTRL
+
+// ---- The lanes ----
+enum : uint8_t { kDpStepWrite, kDpStepWait, kDpStepPause, kDpStepMode, kDpStepClocks, kDpStepEnables, kDpStepLevels, kDpStepVcoDiv };
+// block: 0 the DisplayPort PHY, 1 its PLL, 2 and 3 the two lane pairs. Wait: value is the status bit. Pause: value in microseconds.
+// Mode: power and the plug's way round (kDpPdCtl*, kDpMode*). Clocks: kDpClocks. Enables: kDpLaneEnable. Levels: drive level
+// and emphasis from the tables above, for swing 0 and emphasis 0 at first. VcoDiv: kDpRates for the link rate.
+struct SurfaceDpLaneStep { uint8_t kind, block; uint16_t offset; uint32_t value; };
+
+static constexpr SurfaceDpLaneStep kDpTxFirst[5] = {   // qmp_v4_configure_dp_tx
+    {kDpStepWrite, 2, 0x070, 0x0027},   // QSERDES_V8_LALB_TX0_DRV_LVL
+    {kDpStepWrite, 3, 0x070, 0x0027},   // QSERDES_V8_LALB_TX0_DRV_LVL
+    {kDpStepWrite, 2, 0x060, 0x0020},   // QSERDES_V8_LALB_TX0_EMP_POST1_LVL
+    {kDpStepWrite, 3, 0x060, 0x0020},   // QSERDES_V8_LALB_TX0_EMP_POST1_LVL
+    {kDpStepLevels, 0, 0x000, 0x0000},   // qmp_combo_configure_dp_swing(qmp)
+};
+
+static constexpr SurfaceDpLaneStep kDpPhyUp[18] = {   // qmp_v456_configure_dp_phy
+    {kDpStepWrite, 0, 0x014, 0x000f},   // QSERDES_DP_PHY_CFG_1
+    {kDpStepMode, 0, 0x000, 0x0000},   // qmp_combo_configure_dp_mode(qmp)
+    {kDpStepWrite, 0, 0x024, 0x0013},   // QSERDES_DP_PHY_AUX_CFG1
+    {kDpStepWrite, 0, 0x028, 0x00a4},   // QSERDES_DP_PHY_AUX_CFG2
+    {kDpStepWrite, 0, 0x078, 0x0005},   // QSERDES_V4_DP_PHY_TX0_TX1_LANE_CTL
+    {kDpStepWrite, 0, 0x09c, 0x0005},   // QSERDES_V4_DP_PHY_TX2_TX3_LANE_CTL
+    {kDpStepClocks, 0, 0x000, 0x0000},   // ret = qmp->cfg->configure_dp_clocks(qmp)
+    {kDpStepWrite, 0, 0x010, 0x0001},   // QSERDES_DP_PHY_CFG
+    {kDpStepWrite, 0, 0x010, 0x0005},   // QSERDES_DP_PHY_CFG
+    {kDpStepWrite, 0, 0x010, 0x0001},   // QSERDES_DP_PHY_CFG
+    {kDpStepWrite, 0, 0x010, 0x0009},   // QSERDES_DP_PHY_CFG
+    {kDpStepWrite, 1, 0x118, 0x0020},   // QSERDES_V8_COM_RESETSM_CNTRL
+    {kDpStepWait, 1, 0x2f0, 0x0001},   // QSERDES_V8_COM_C_READY_STATUS, 10 ms at the most
+    {kDpStepWait, 1, 0x2c8, 0x0001},   // QSERDES_V8_COM_CMN_STATUS, 10 ms at the most
+    {kDpStepWait, 1, 0x2c8, 0x0002},   // QSERDES_V8_COM_CMN_STATUS, 10 ms at the most
+    {kDpStepWrite, 0, 0x010, 0x0019},   // QSERDES_DP_PHY_CFG
+    {kDpStepWait, 0, 0x114, 0x0001},   // QSERDES_V8_DP_PHY_STATUS, 10 ms at the most
+    {kDpStepWait, 0, 0x114, 0x0002},   // QSERDES_V8_DP_PHY_STATUS, 10 ms at the most
+};
+
+static constexpr SurfaceDpLaneStep kDpPhyUpLast[10] = {   // qmp_v8_configure_dp_phy, after qmp_v456_configure_dp_phy
+    {kDpStepEnables, 0, 0x000, 0x0000},   // LANES
+    {kDpStepWrite, 0, 0x010, 0x0008},   // QSERDES_DP_PHY_CFG
+    {kDpStepPause, 0, 0x000, 0x0064},   // microseconds
+    {kDpStepWrite, 0, 0x010, 0x0009},   // QSERDES_DP_PHY_CFG
+    {kDpStepPause, 0, 0x000, 0x01f4},   // microseconds
+    {kDpStepWait, 0, 0x114, 0x0002},   // QSERDES_V8_DP_PHY_STATUS, 10 ms at the most
+    {kDpStepWrite, 2, 0x070, 0x0000},   // QSERDES_V8_LALB_TX0_DRV_LVL
+    {kDpStepWrite, 3, 0x070, 0x0000},   // QSERDES_V8_LALB_TX0_DRV_LVL
+    {kDpStepWrite, 2, 0x060, 0x002b},   // QSERDES_V8_LALB_TX0_EMP_POST1_LVL
+    {kDpStepWrite, 3, 0x060, 0x002b},   // QSERDES_V8_LALB_TX0_EMP_POST1_LVL
+};
+
+// [1, 2 or 4 lanes][plug normal, reversed] = drive enable and bias of the first lane pair, then of the second (kDpTxHighZ, kDpTxBiasEn)
+static constexpr uint8_t kDpLaneEnable[3][2][4] = {
+    {{0x10, 0x15, 0x13, 0x3e}, {0x13, 0x3e, 0x10, 0x15}},
+    {{0x10, 0x15, 0x10, 0x3f}, {0x10, 0x3f, 0x10, 0x15}},
+    {{0x34, 0x3f, 0x34, 0x3f}, {0x34, 0x3f, 0x34, 0x3f}},
+};
+
+static constexpr SurfaceDpLaneStep kDpClocks[13] = {   // qmp_v8_configure_dp_clocks
+    {kDpStepVcoDiv, 0, 0x000, 0x0000},   // writel(phy_vco_div, qmp->dp_dp_phy + cfg->regs[QPHY_DP_PHY_VCO_DIV])
+    {kDpStepWrite, 0, 0x010, 0x0009},   // QSERDES_DP_PHY_CFG
+    {kDpStepWrite, 0, 0x0d8, 0x0004},   // QSERDES_V8_DP_PHY_AUXLESS_SETUP_CYC
+    {kDpStepWrite, 0, 0x0d8, 0x0008},   // QSERDES_V8_DP_PHY_AUXLESS_SILENCE_CYC
+    {kDpStepWrite, 0, 0x0d4, 0x0008},   // QSERDES_V8_DP_PHY_LFPS_CYC
+    {kDpStepWrite, 0, 0x0d0, 0x0011},   // QSERDES_V8_DP_PHY_LFPS_PERIOD
+    {kDpStepWrite, 0, 0x074, 0x003e},   // QSERDES_V8_DP_PHY_TSYNC_OVRD
+    {kDpStepWrite, 0, 0x0bc, 0x0005},   // QSERDES_V8_DP_PHY_TX2_TX3_LANE_CTL
+    {kDpStepWrite, 0, 0x078, 0x0005},   // QSERDES_V8_DP_PHY_TX0_TX1_LANE_CTL
+    {kDpStepWrite, 0, 0x0c8, 0x0001},   // QSERDES_V8_DP_PHY_AUXLESS_CFG1
+    {kDpStepWrite, 0, 0x0d0, 0x0011},   // QSERDES_V8_DP_PHY_LFPS_PERIOD
+    {kDpStepWrite, 0, 0x0e0, 0x001f},   // QSERDES_V8_DP_PHY_LN0_DRV_LVL
+    {kDpStepWrite, 0, 0x0e4, 0x001f},   // QSERDES_V8_DP_PHY_LN1_DRV_LVL
+};
+
+// The link rate in units of 10 MHz a lane, the PHY's divider for it, and the pixel clock's source in kHz (the PLL divided).
+static constexpr struct { uint16_t rate; uint8_t vco_div; uint32_t source_khz; } kDpRates[4] = {
+    {162, 0x4, 810000},
+    {270, 0x2, 1350000},
+    {540, 0x4, 1350000},
+    {810, 0x3, 1350000},
+};
+
+static constexpr uint32_t kDpPdCtlBase = 0x65;   // qmp_combo_configure_dp_mode
+static constexpr uint32_t kDpPdCtlLanes01 = 0x08;   // with 4 lanes, or the plug reversed
+static constexpr uint32_t kDpPdCtlLanes23 = 0x10;   // with 4 lanes, or the plug normal
+static constexpr uint32_t kDpPhyMode = 0x01c, kDpModeNormal = 0x5c, kDpModeReversed = 0x4c;
+static constexpr uint32_t kDpLevelFromRegister = 0x20;   // DP_PHY_TXn_TX_DRV_LVL_MUX_EN, and the same bit for the emphasis

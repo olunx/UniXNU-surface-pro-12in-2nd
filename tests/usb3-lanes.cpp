@@ -17,7 +17,14 @@ struct IODeviceMemory {
     IOMemoryMap *map(unsigned) { return new IOMemoryMap{uintptr_t(physical)}; }
     void release() { delete this; }
 };
-uint64_t now; bool ready = true; unsigned wanted; char lines[65536];
+uint64_t now; bool ready = true, dpReady = true, otherSet; unsigned wanted; char lines[65536];
+// The lock around every sequence on a PHY: taken twice on one thread it would never come back.
+struct IOLock { int held; };
+unsigned locked;
+IOLock *IOLockAlloc() { return new IOLock{0}; }
+void IOLockFree(IOLock *l) { delete l; }
+void IOLockLock(IOLock *l) { assert(!l->held); l->held = 1; ++locked; }
+void IOLockUnlock(IOLock *l) { assert(l->held); l->held = 0; }
 void hardware();
 void IODelay(unsigned us) { now += us; hardware(); }
 void IOLog(const char *f, ...) { va_list a; va_start(a, f); size_t n = strlen(lines); vsnprintf(lines + n, sizeof(lines) - n, f, a); va_end(a); }
@@ -35,6 +42,13 @@ void hardware() {
     uint32_t &d = regs[gcc + domain[index_]]; d = (d & 0x7fffffff) | (d & 1 ? 0 : 1u << 31);
     for (unsigned at : {aux[index_], aux[index_] + 4}) { uint32_t &c = regs[gcc + at]; c = (c & 0x7fffffff) | (c & 1 ? 0 : 1u << 31); }
     if (ready && (regs[phy[index_] + 0x1644] & 3) == 3 && !(regs[phy[index_] + 0x1600] & 1)) regs[phy[index_] + 0x1614] &= ~(1u << 6);
+    // DisplayPort's PLL: ready and locked once its state machine is started with its power on; the PHY ready after that.
+    const bool pll = dpReady && (regs[phy[index_] + 0x2000 + 0x118] & 0x20) && (regs[phy[index_] + 0x2400 + 0x18] & 0x21) == 0x21;
+    // Its two status registers: where Linux's layout has them, or, if the PLL has the other register set (otherSet), further up, and
+    // the first place holds settings that read back as written.
+    if (otherSet) { regs[phy[index_] + 0x2000 + 0x33c] = pll; regs[phy[index_] + 0x2000 + 0x314] = pll ? 3 : 0; }
+    else { regs[phy[index_] + 0x2000 + 0x2f0] = pll; regs[phy[index_] + 0x2000 + 0x2c8] = pll ? 3 : 0; }
+    regs[phy[index_] + 0x2400 + 0x114] = pll && (regs[phy[index_] + 0x2400 + 0x10] & 1) ? 3 : 0;
 }
 void allowed(uint64_t at) {
     if (at < phy[index_] || at >= phy[index_] + 0x8000) return;
@@ -44,6 +58,8 @@ void allowed(uint64_t at) {
 uint32_t rd(uintptr_t at) { allowed(at); return regs[at]; }
 void wr(uintptr_t at, uint32_t v) {
     allowed(at);
+    for (unsigned n = 0; n < 2; ++n)                                 // a status register does not take what is written to it
+        if (at == phy[n] + 0x2000 + (otherSet ? 0x33c : 0x2f0) || at == phy[n] + 0x2000 + (otherSet ? 0x314 : 0x2c8) || at == phy[n] + 0x2400 + 0x114) return;
     if (at == gcc + source[index_] && (v & 3) == 0) assert(!(regs[phy[index_] + 0x1614] & 1u << 6));      // its clock runs first
     regs[at] = v;
 }
@@ -134,6 +150,67 @@ int main() {
                     surface_usb3_dp_off(index_);
                     assert(regs[base + 0x2400 + 0x18] == 0x02 && regs[base] == (state == 2 ? 3u : lanes == 2 ? 3u : 2u));
                 }
+    // The lanes themselves (stage 3 of the external display). A display takes all four: USB 3 that ran is stopped and refused from
+    // then on, the PHY is set up from reset for DisplayPort alone, the PLL comes up for each of the four rates with the rate's own
+    // values and both lane pairs driven, the drive levels are the tables', and the lanes go back to USB 3 when the display is gone.
+    for (index_ = 0; index_ < 2; ++index_)
+        for (unsigned way = 0; way < 4; ++way) {
+            const uint64_t base = phy[index_];
+            otherSet = way >> 1; way &= 1;
+            regs.clear(); lines[0] = 0; ready = dpReady = true;
+            regs[gcc + domain[index_]] = 0; regs[gcc + aux[index_]] = regs[gcc + aux[index_] + 4] = 1; regs[base + 0x1614] = 1u << 6;
+            hardware();
+            assert(surface_usb3_start(index_, !way) == 0 && !(regs[gcc + source[index_]] & 3));     // USB 3 runs, the other way round
+            surface_usb3_dp_take(index_);
+            assert((regs[gcc + source[index_]] & 3) == 2 && (regs[wrap[index_]] & 0x109) == 9 && !(regs[base + 0x08] & 1));
+            const std::map<uint64_t, uint32_t> held = regs;
+            assert(surface_usb3_start(index_, way) == 9);                                           // refused, and nothing written
+            surface_usb3_stop(index_);
+            assert(regs == held);
+            unsigned cold = 9;
+            assert(surface_usb3_dp_aux(index_, way, 4, &cold) == 0 && cold == 1 && regs[base] == 2 && regs[base + 0x10] == (2u | way) && regs[base + 0x1c] == 0x3c);
+            const struct { unsigned rate; const SurfaceDpReg *table; unsigned count; uint8_t divider; } rates[4] = {
+                {162, kDpSerdesRbr, sizeof(kDpSerdesRbr) / sizeof(kDpSerdesRbr[0]), 0x4}, {270, kDpSerdesHbr, sizeof(kDpSerdesHbr) / sizeof(kDpSerdesHbr[0]), 0x2},
+                {540, kDpSerdesHbr2, sizeof(kDpSerdesHbr2) / sizeof(kDpSerdesHbr2[0]), 0x4}, {810, kDpSerdesHbr3, sizeof(kDpSerdesHbr3) / sizeof(kDpSerdesHbr3[0]), 0x3}};
+            for (const auto &r : rates) {
+                uint32_t seen[5] = {9, 9, 9, 9, 9};
+                assert(surface_usb3_dp_lanes(index_, way, 4, r.rate, seen) == 0 && seen[0] == 1 && seen[2] == 3);
+                if (otherSet) assert(seen[1] == 0 && seen[3] == 1 && seen[4] == 3);
+                else assert(seen[1] == 3 && seen[3] == 0 && seen[4] == 0);
+                for (unsigned k = 0; k < r.count; ++k) assert(regs[base + 0x2000 + r.table[k].offset] == r.table[k].value);
+                // Power with both lane pairs, the plug's way, the rate's divider, all four lanes driven, the driver's last words on the levels.
+                assert(regs[base + 0x2400 + 0x18] == 0x7d && regs[base + 0x2400 + 0x1c] == (way ? 0x4c : 0x5c) && regs[base + 0x2400 + 0x70] == r.divider);
+                assert(regs[base + 0x4000 + 0xb4] == 0x34 && regs[base + 0x4000 + 0xb0] == 0x3f && regs[base + 0x5000 + 0xb4] == 0x34 && regs[base + 0x5000 + 0xb0] == 0x3f);
+                assert(regs[base + 0x2400 + 0x10] == 0x09 && regs[base + 0x4000 + 0x60] == 0x2b && regs[base + 0x5000 + 0x60] == 0x2b && regs[base + 0x2000 + 0x118] == 0x20);
+                assert(surface_usb3_dp_pixel_source(r.rate) == (r.rate == 162 ? 810000u : 1350000u));
+                // The drive level and emphasis of a pair the PHY has, and of one it has not.
+                assert(surface_usb3_dp_levels(index_, r.rate, 1, 1) == 0);
+                const uint8_t level = (r.rate <= 270 ? kDpSwingLow : kDpSwingHigh)[1][1] | 0x20, post = (r.rate <= 270 ? kDpPreLow : kDpPreHigh)[1][1] | 0x20;
+                assert(regs[base + 0x4000 + 0x70] == level && regs[base + 0x5000 + 0x70] == level && regs[base + 0x4000 + 0x60] == post && regs[base + 0x5000 + 0x60] == post);
+                assert(surface_usb3_dp_levels(index_, r.rate, 3, 3) == 2 && surface_usb3_dp_levels(index_, r.rate, 4, 0) == 2 && regs[base + 0x4000 + 0x70] == level);
+                surface_usb3_dp_lanes_off(index_);                                                  // between two tries: the lanes stay DisplayPort's
+                assert(regs[base + 0x2400 + 0x18] == 0x02 && surface_usb3_start(index_, way) == 9);
+                regs[base + 0x2000 + 0x118] = 0;
+                hardware();
+            }
+            assert(!surface_usb3_dp_pixel_source(300));
+            uint32_t seen[5];
+            assert(surface_usb3_dp_lanes(index_, way, 3, 540, seen) == 3 && surface_usb3_dp_lanes(index_, way, 4, 300, seen) == 3);
+            // A PLL that does not lock: the first wait that ran out is named (with the other register set the "ready" wait is met by
+            // the setting written there, so it is the next one), what was read is given, and the sequence was still run to its end.
+            dpReady = false;
+            hardware();
+            assert(surface_usb3_dp_lanes(index_, way, 4, 540, seen) == (otherSet ? 214 : 213) && seen[0] == otherSet && !seen[1] && !seen[2] && !seen[3] && !seen[4]);
+            assert(regs[base + 0x2400 + 0x10] == 0x09 && regs[base + 0x4000 + 0xb4] == 0x34 && regs[base + 0x4000 + 0x60] == 0x2b);
+            dpReady = true;
+            surface_usb3_dp_off(index_);                                                            // the display is gone
+            assert(regs[base + 0x2400 + 0x18] == 0x02);
+            regs[base + 0x1614] = 1u << 6;
+            assert(surface_usb3_start(index_, way) == 0 && regs[base] == 1 && regs[base + 0x10] == (2u | way) && !(regs[gcc + source[index_]] & 3));
+            way |= otherSet << 1;
+        }
+    otherSet = false;
+    assert(locked > 100);
     index_ = 0;
     // xhci_wait_superspeed: a disk on USB 2 that comes up on the fast port after its reset; and one that never does.
     static uint8_t arena[8192]; xhci x = {}; x.op = 0x40000000; x.ir0 = 0x41000000; x.max_ports = 2; x.dma = arena; x.event = arena;
@@ -157,5 +234,5 @@ int main() {
     assert((regs[0x40000400] & 0x10) && (xhci_link_seen[1] & 0x20) && !(xhci_link_seen[1] & 0x81));
     for (unsigned n = 0; n < xhci_link_event_count && n < XHCI_LINK_EVENTS; ++n) assert(xhci_link_events[n].port == 1);
     out = 0; xhci_wait_second = nullptr;
-    puts("PASS: lane PHY sequence on both ports, both ways round, warm and cold; SuperSpeed wait; the cable taken out and put back; the DisplayPort side channel's part beside USB 3 and from off");
+    puts("PASS: lane PHY sequence on both ports, both ways round, warm and cold; SuperSpeed wait; the cable taken out and put back; the DisplayPort side channel's part beside USB 3 and from off; a display on all four lanes: taken from USB 3, the PLL at four rates, drive levels, given back");
 }

@@ -5,7 +5,7 @@
 This board's lines in the log of the network side of Wi-Fi. WifiNet.cpp is UniXNU-sheng's (a pinned checkout, not in this repository);
 on the Surface the radio finds networks and the system never reads them (boots 18, 37 and 40), and the log could not say which side
 lets them go: requests carried no name of who made them, and the end of a scan was told without a line. The copy written here adds:
-who makes each request (the process's name; 900 of them, not 300), when a scan is asked for and with how many channels, when its end
+who makes each request (the process's name; 900 of them, not 300, and since 2026-12-31 the reading of held networks apart, 60 of it), when a scan is asked for and with how many channels, when its end
 is told and how long after, a request for the held results, and how many results a reader took. No name of a network and no address
 is in any of them. Since round 67 it also tells each airportd that turns up that the driver is available (event 55).
 2026-12-27 (the default since it found the owner's place in Apple's Maps on the device, build 9acee5b, boot 40; surface-loc=0 leaves it
@@ -150,7 +150,20 @@ CHANGES = [
      '{ static unsigned told; if (told++ < 60) log(6, "wifi-net: reading %u ends after %u of %d held networks", told, gScanCursor, count); gScanCursor = 0; return EIO; }   // after the last record'),
     ('    if (!repeat && (shown < 300 || first || joinState)) { ++shown; log(6, "wifi-net: request %u: %s type %d %s len %u val %d -> %d (len %u val %d)", shown, ifp == kKernelRequest ? "uc" : "ioctl",',
      '    char who[24] = ""; proc_selfname(who, sizeof who); surface_airportd_seen(who);\n'
-     '    if (!repeat && (shown < 900 || first || joinState)) { ++shown; log(6, "wifi-net: request %u by %s: %s type %d %s len %u val %d -> %d (len %u val %d)", shown, who, ifp == kKernelRequest ? "uc" : "ioctl",'),
+     # 2026-12-31, after build 9a64e02 on the device: the 900 were used up 76 s in, 600 of them by one kind, the reading of held networks
+     # (2280 bytes each, hundreds in two seconds), and what was asked while a 6 GHz network was joined by hand was not on record. That kind
+     # is shown 60 times now and does not count; the others have the 900 to themselves.
+     '    static unsigned readings;\n'
+     '    if (!repeat && ((type == kScanResult ? readings++ < 60 : shown < 900) || first || joinState)) { if (type != kScanResult) ++shown; log(6, "wifi-net: request %u by %s: %s type %d %s len %u val %d -> %d (len %u val %d)", shown, who, ifp == kKernelRequest ? "uc" : "ioctl",'),
+    # The same build: the owner joined a 6 GHz network in System Settings, and the Wi-Fi list of the menu bar did not show it as joined.
+    # What the system is told the joined channel is, each time it changes: its number is counted anew in each band, so the band's flag
+    # is what tells 6 GHz channel 85 from none at all.
+    ('  case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz, st.bw_code); return copy_out(rq, w, 16);',
+     '  case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz, st.bw_code);\n'
+     '    { static unsigned told; static uint32_t last; const channel &c = *reinterpret_cast<channel *>(out.raw + 4);\n'
+     '      if (st.freq_mhz != last && told < 24) { ++told; last = st.freq_mhz; log(6, "wifi-net: the joined channel as told: %u MHz, number %u, flags %x, width code %u, state %u", static_cast<unsigned>(st.freq_mhz),\n'
+     '                                                                              static_cast<unsigned>(c.channel), static_cast<unsigned>(c.flags), static_cast<unsigned>(st.bw_code), static_cast<unsigned>(st.state)); } }\n'
+     '    return copy_out(rq, w, 16);'),
 ]
 
 

@@ -62,6 +62,21 @@ struct Window {
     }
 };
 Window gGcc, gTcsr, gPhy[kPortCount], gGlobals[kPortCount], gWrapper[kPortCount];
+// A port's PHY is DisplayPort's alone while a display takes all four lanes (surface_usb3_dp_take to surface_usb3_dp_off): USB 3 on it
+// is refused meanwhile, so that the USB side's next try does not reset the PHY under a picture. The two sides run on threads of their
+// own; every sequence on a PHY is done under this lock.
+bool gDpHolds[kPortCount];
+IOLock *gPhyLock;
+struct Held {
+    Held() {
+        if (!gPhyLock) {
+            IOLock *made = IOLockAlloc(), *none = nullptr;      // two threads may come here at once: one lock stays
+            if (made && !__atomic_compare_exchange_n(&gPhyLock, &none, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) IOLockFree(made);
+        }
+        if (gPhyLock) IOLockLock(gPhyLock);
+    }
+    ~Held() { if (gPhyLock) IOLockUnlock(gPhyLock); }
+};
 
 bool openPort(unsigned index)
 {
@@ -158,9 +173,8 @@ extern "C" unsigned surface_usb3_orientation(unsigned index)
     return (typec & kPortSelectMux) && (typec & kPortSelect) ? 1 : 0;
 }
 
-extern "C" void surface_usb3_stop(unsigned index)
+static void stopHeld(unsigned index)                                // under the lock
 {
-    if (!openPort(index)) return;
     const Port &p = kPorts[index];
     clockFromUtmi(index, true);
     gGcc.change(p.pipeSource, 3u, 2u);
@@ -169,6 +183,14 @@ extern "C" void surface_usb3_stop(unsigned index)
     phy.change(kUsb3BlockUsb3Pcs + kPcsReset, 0, 1u);
     phy.change(kUsb3BlockUsb3Pcs + kPcsStart, 3u, 0);
     phy.change(kUsb3BlockUsb3Pcs + kPcsPower, 1u, 0);
+}
+
+extern "C" void surface_usb3_stop(unsigned index)
+{
+    if (!openPort(index)) return;
+    Held held;
+    if (gDpHolds[index]) return;                                    // the controller is on its USB 2 clock already, and the PHY is not USB's now
+    stopHeld(index);
 }
 
 // Boot 35 left them as the firmware had them, and the lanes started but saw no device. The bias of the lane drivers (L2F) is among them.
@@ -185,6 +207,8 @@ static void powerUp(unsigned index)
 extern "C" int surface_usb3_start(unsigned index, unsigned reversed)
 {
     if (!openPort(index)) return 1;
+    Held held;
+    if (gDpHolds[index]) return 9;                                  // a display has all four lanes
     powerUp(index);
     const Port &p = kPorts[index];
     const Window &phy = gPhy[index];
@@ -234,7 +258,7 @@ extern "C" int surface_usb3_start(unsigned index, unsigned reversed)
     phy.change(kUsb3BlockUsb3Pcs + kPcsStart, 0, 3u);
     if (!waitFor(phy, kUsb3BlockUsb3Pcs + kPcsStatus, kPhyStatus, 0, 20000)) {
         surface_usb3_describe(index, "not ready");
-        surface_usb3_stop(index);
+        stopHeld(index);
         return 5;
     }
     gGcc.change(p.pipeRouter, 3u, 0);                               // USB 3, not the USB 4 router
@@ -259,20 +283,22 @@ extern "C" void surface_usb3_dp_describe(unsigned index, const char *when)
         return;
     }
     const Window &phy = gPhy[index];
-    uint32_t com[4] = {}, own[8] = {}, pll[3] = {}, toggle = 0;
+    uint32_t com[4] = {}, own[8] = {}, pll[5] = {}, toggle = 0;
     bool ok = phy.probe(kUsb3BlockCom + kMode, &com[0]) && phy.probe(kUsb3BlockCom + kPowerDown, &com[1]) && phy.probe(kUsb3BlockCom + kTypeC, &com[2]) &&
               phy.probe(kUsb3BlockCom + kResetOverride, &com[3]) && phy.probe(kUsb3BlockUsb3PcsAon + kDpAonToggle, &toggle);
     const uint32_t at[8] = {kDpPhyPdCtl, 0x1c, 0x20, 0x24, 0x28, 0x54, 0xe0, kDpPhyStatus};     // power, mode, the first three side-channel settings, its mask and status, ready
     for (unsigned n = 0; ok && n < 8; ++n) ok = phy.probe(kDpBlockPhy + at[n], &own[n]);
-    ok = ok && phy.probe(kDpBlockSerdes + 0xdc, &pll[0]) && phy.probe(kDpBlockSerdes + kDpSerdesCmnStatus, &pll[1]) && phy.probe(kDpBlockSerdes + kDpSerdesCReady, &pll[2]);
+    ok = ok && phy.probe(kDpBlockSerdes + 0xdc, &pll[0]) && phy.probe(kDpBlockSerdes + kDpSerdesCmnStatus, &pll[1]) && phy.probe(kDpBlockSerdes + kDpSerdesCReady, &pll[2]) &&
+         phy.probe(kDpBlockSerdes + kDpSerdesCmnStatusOther, &pll[3]) && phy.probe(kDpBlockSerdes + kDpSerdesCReadyOther, &pll[4]);
     IOLog("Surface DP: port %u %s: phy ok=%u mode=%x power=%x typec=%x override=%x toggle=%x; dp power=%x mode=%x aux=%x,%x,%x mask=%x status=%x ready=%x; "
-          "pll bias=%x status=%x ready=%x\n", index, when, unsigned(ok), com[0], com[1], com[2], com[3], toggle, own[0], own[1], own[2], own[3], own[4], own[5],
-          own[6], own[7], pll[0], pll[1], pll[2]);
+          "pll bias=%x status=%x ready=%x, at the other place status=%x ready=%x\n", index, when, unsigned(ok), com[0], com[1], com[2], com[3], toggle, own[0], own[1], own[2], own[3],
+          own[4], own[5], own[6], own[7], pll[0], pll[1], pll[2], pll[3], pll[4]);
 }
 
 extern "C" int surface_usb3_dp_aux(unsigned index, unsigned reversed, unsigned lanes, unsigned *cold)
 {
     if (!openPort(index)) return 1;
+    Held held;
     powerUp(index);
     const Port &p = kPorts[index];
     const Window &phy = gPhy[index];
@@ -317,9 +343,165 @@ extern "C" int surface_usb3_dp_aux(unsigned index, unsigned reversed, unsigned l
 
 extern "C" void surface_usb3_dp_off(unsigned index)
 {
-    if (!openPort(index) || !powered(index)) return;
+    if (!openPort(index)) return;
+    Held held;
+    gDpHolds[index] = false;                                // USB 3 may have the lanes again; its next start sets the PHY up from reset
+    if (!powered(index)) return;
     uint32_t value = 0;
     if (!gPhy[index].probe(kDpBlockPhy + kDpPhyPdCtl, &value)) return;
     gPhy[index].write(kDpBlockPhy + kDpPhyPdCtl, 0x02);     // all of it down but the wake circuit, as Linux's qmp_combo_dp_power_off leaves it
+}
+
+// ---- The lanes (stage 3 of SurfaceDp.cpp, 2026-12-31) ---------------------------------------------------------------------------------
+// The order and the values are Linux's for this SoC (qmp_combo_dp_power_on with qmp_v4_configure_dp_tx, qmp_v8_configure_dp_phy and
+// qmp_v8_configure_dp_clocks), as lists of steps in SurfaceDpTables.h; nothing of them is written out here.
+extern "C" void surface_usb3_dp_take(unsigned index)
+{
+    if (!openPort(index)) return;
+    Held held;
+    if (gDpHolds[index]) return;
+    gDpHolds[index] = true;
+    const Port &p = kPorts[index];
+    // As surface_usb3_stop: the controller's SuperSpeed side on the USB 2 clock, the pipe clock from the crystal. Then the PHY is
+    // powered down, so that surface_usb3_dp_aux finds it off and sets it up from reset for DisplayPort alone: a change of what the
+    // lanes carry is a new start of the whole PHY in Linux too (qmp_combo_typec_mux_set).
+    clockFromUtmi(index, true);
+    gGcc.change(p.pipeSource, 3u, 2u);
+    uint32_t value = 0;
+    if (powered(index) && gPhy[index].probe(kUsb3BlockCom + kPowerDown, &value)) gPhy[index].change(kUsb3BlockCom + kPowerDown, 1u, 0);
+}
+
+namespace {
+constexpr uint32_t kDpBlocks[4] = {kDpBlockPhy, kDpBlockSerdes, kDpBlockTxa, kDpBlockTxb};
+struct DpLanes { unsigned reversed, lanes, rate, width; int *missed; };
+
+// The PLL's two status registers lie at one of two places (SurfaceDpTables.h tells why it cannot be said which): a status bit counts
+// as there when either place shows it. At the first place sits, in the other register set, a setting the PLL's own table writes 1
+// to: so the "ready" bit is no evidence by itself, and the bits that are (frequency found, locked) are logged from both places.
+uint32_t dpOther(uint32_t block, uint32_t offset)
+{
+    if (block != kDpBlockSerdes) return 0;
+    return offset == kDpSerdesCReady ? kDpSerdesCReadyOther : offset == kDpSerdesCmnStatus ? kDpSerdesCmnStatusOther : 0;
+}
+
+int dpLevels(const Window &phy, unsigned rate, unsigned swing, unsigned emphasis)
+{
+    if (swing > 3 || emphasis > 3) return -1;
+    const uint8_t level = rate <= 270 ? kDpSwingLow[swing][emphasis] : kDpSwingHigh[swing][emphasis];
+    const uint8_t post = rate <= 270 ? kDpPreLow[swing][emphasis] : kDpPreHigh[swing][emphasis];
+    if (level == 0xff && post == 0xff) return -1;                   // a pair the PHY has no setting for
+    const uint32_t pairs[2] = {kDpBlockTxa, kDpBlockTxb};
+    for (const uint32_t block : pairs) {
+        phy.write(block + kDpTxDrvLvl, level | kDpLevelFromRegister);
+        phy.write(block + kDpTxEmpPost1, post | kDpLevelFromRegister);
+    }
+    return 0;
+}
+
+// Runs the list to its end. A wait that ran out is noted in *d.missed, the first one only, as 100 * (which list) + the step's number
+// from 1, and the list goes on: whether the PLL's clock really runs is seen by the caller, when the display clock block takes it
+// as a source or does not, and a status register looked for at the wrong place must not end the try before that.
+template <unsigned N> void dpRun(const Window &phy, const SurfaceDpLaneStep (&list)[N], const DpLanes &d, int which)
+{
+    for (unsigned n = 0; n < N; ++n) {
+        const SurfaceDpLaneStep &step = list[n];
+        const uint32_t at = kDpBlocks[step.block & 3u] + step.offset;
+        switch (step.kind) {
+        case kDpStepWrite: phy.write(at, step.value); break;
+        case kDpStepWait: {
+            const uint32_t other = dpOther(kDpBlocks[step.block & 3u], step.offset);
+            bool there = false;
+            for (unsigned waited = 0; !there && waited <= 10000; waited += 10) {
+                there = (phy.read(at) & step.value) == step.value || (other && (phy.read(kDpBlockSerdes + other) & step.value) == step.value);
+                if (!there) IODelay(10);
+            }
+            if (!there && !*d.missed) *d.missed = which * 100 + static_cast<int>(n) + 1;
+            break;
+        }
+        case kDpStepPause: IODelay(step.value); break;
+        case kDpStepMode:
+            phy.write(kDpBlockPhy + kDpPhyPdCtl, kDpPdCtlBase | (d.lanes == 4 || d.reversed ? kDpPdCtlLanes01 : 0) | (d.lanes == 4 || !d.reversed ? kDpPdCtlLanes23 : 0));
+            phy.write(kDpBlockPhy + kDpPhyMode, d.reversed ? kDpModeReversed : kDpModeNormal);
+            break;
+        case kDpStepClocks: dpRun(phy, kDpClocks, d, 9); break;
+        case kDpStepVcoDiv:
+            for (const auto &r : kDpRates) if (r.rate == d.rate) phy.write(kDpBlockPhy + kDpPhyVcoDiv, r.vco_div);
+            break;
+        case kDpStepEnables: {
+            const uint8_t *e = kDpLaneEnable[d.width][d.reversed ? 1 : 0];
+            phy.write(kDpBlockTxa + kDpTxHighZ, e[0]);
+            phy.write(kDpBlockTxa + kDpTxBiasEn, e[1]);
+            phy.write(kDpBlockTxb + kDpTxHighZ, e[2]);
+            phy.write(kDpBlockTxb + kDpTxBiasEn, e[3]);
+            break;
+        }
+        case kDpStepLevels: (void)dpLevels(phy, d.rate, 0, 0); break;
+        default:
+            if (!*d.missed) *d.missed = which * 100 + 99;
+        }
+    }
+}
+
+template <unsigned N> void dpTable(const Window &phy, uint32_t block, const SurfaceDpReg (&list)[N])
+{
+    for (const SurfaceDpReg &r : list) phy.write(block + r.offset, r.value);
+}
+}
+
+extern "C" int surface_usb3_dp_lanes(unsigned index, unsigned reversed, unsigned lanes, unsigned rate, uint32_t seen[5])
+{
+    for (unsigned n = 0; n < 5; ++n) seen[n] = 0;
+    if (!openPort(index)) return 1;
+    Held held;
+    if (!powered(index)) return 1;
+    const Window &phy = gPhy[index];
+    uint32_t value = 0;
+    if (!phy.probe(kDpBlockPhy + kDpPhyPdCtl, &value)) return 2;
+    if (lanes != 1 && lanes != 2 && lanes != 4) return 3;
+    int missed = 0;
+    const DpLanes d = {reversed ? 1u : 0u, lanes, rate, lanes == 4 ? 2u : lanes - 1u, &missed};
+    dpTable(phy, kDpBlockSerdes, kDpSerdes);
+    switch (rate) {
+    case 162: dpTable(phy, kDpBlockSerdes, kDpSerdesRbr); break;
+    case 270: dpTable(phy, kDpBlockSerdes, kDpSerdesHbr); break;
+    case 540: dpTable(phy, kDpBlockSerdes, kDpSerdesHbr2); break;
+    case 810: dpTable(phy, kDpBlockSerdes, kDpSerdesHbr3); break;
+    default: return 3;
+    }
+    dpTable(phy, kDpBlockTxa, kDpTx);
+    dpTable(phy, kDpBlockTxb, kDpTx);
+    dpRun(phy, kDpTxFirst, d, 1);
+    dpRun(phy, kDpPhyUp, d, 2);
+    dpRun(phy, kDpPhyUpLast, d, 3);
+    seen[0] = phy.read(kDpBlockSerdes + kDpSerdesCReady) & 0xff;
+    seen[1] = phy.read(kDpBlockSerdes + kDpSerdesCmnStatus) & 0xff;
+    seen[2] = phy.read(kDpBlockPhy + kDpPhyStatus) & 0xff;
+    seen[3] = phy.read(kDpBlockSerdes + kDpSerdesCReadyOther) & 0xff;
+    seen[4] = phy.read(kDpBlockSerdes + kDpSerdesCmnStatusOther) & 0xff;
+    return missed;
+}
+
+extern "C" void surface_usb3_dp_lanes_off(unsigned index)
+{
+    if (!openPort(index)) return;
+    Held held;
+    if (!powered(index)) return;
+    uint32_t value = 0;
+    if (!gPhy[index].probe(kDpBlockPhy + kDpPhyPdCtl, &value)) return;
+    gPhy[index].write(kDpBlockPhy + kDpPhyPdCtl, 0x02);     // as surface_usb3_dp_off, and the lanes stay DisplayPort's
+}
+
+extern "C" uint32_t surface_usb3_dp_pixel_source(unsigned rate)
+{
+    for (const auto &r : kDpRates) if (r.rate == rate) return r.source_khz;
+    return 0;
+}
+
+extern "C" int surface_usb3_dp_levels(unsigned index, unsigned rate, unsigned swing, unsigned emphasis)
+{
+    if (!openPort(index)) return 1;
+    Held held;
+    if (!powered(index)) return 1;
+    return dpLevels(gPhy[index], rate, swing, emphasis) ? 2 : 0;
 }
 

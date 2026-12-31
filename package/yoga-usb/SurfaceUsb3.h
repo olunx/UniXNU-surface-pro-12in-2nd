@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <stdint.h>
 // The SuperSpeed lanes of the two USB-C ports (SurfaceUsb3.cpp). index: 0 the controller at 0x0a600000, 1 the one at 0x0a800000.
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,23 @@ int surface_usb3_dp_aux(unsigned index, unsigned reversed, unsigned lanes, unsig
 void surface_usb3_dp_off(unsigned index);
 // Log the DisplayPort side's registers. Reads only, and only when the PHY is powered and clocked.
 void surface_usb3_dp_describe(unsigned index, const char *when);
+// ---- The lanes themselves (stage 3) ----
+// A display takes all four lanes: the PHY is DisplayPort's alone until surface_usb3_dp_off. USB 3 on this port is stopped as
+// surface_usb3_stop does and refused meanwhile (surface_usb3_start gives 9), and the PHY is powered down, so that the
+// surface_usb3_dp_aux that follows sets it up from reset for DisplayPort alone. Call before surface_usb3_dp_aux.
+void surface_usb3_dp_take(unsigned index);
+// The PLL for a link rate (162, 270, 540 or 810: units of 10 MHz a lane) and the lane drivers, as Linux brings them up; after
+// surface_usb3_dp_aux. 0 when every status the driver waits for came. 1 to 3: nothing done (not powered, not readable, not a rate or
+// lane count). 100 * list + step: the first status that did not come within 10 ms; the sequence was run to its end all the same, and
+// whether the PLL's clock runs is for the caller to see (the display clock block takes it as a source or does not).
+// seen: PLL ready, PLL status, PHY status, and the PLL's two once more from the other place they may lie at (SurfaceDpTables.h).
+int surface_usb3_dp_lanes(unsigned index, unsigned reversed, unsigned lanes, unsigned rate, uint32_t seen[5]);
+// The PLL and the lane drivers down, the side channel stays, and the lanes stay DisplayPort's: between two tries at a link.
+void surface_usb3_dp_lanes_off(unsigned index);
+// What the PHY gives the pixel clock's divider at a link rate, in kHz; 0 for no rate.
+uint32_t surface_usb3_dp_pixel_source(unsigned rate);
+// Drive level and emphasis, both 0 to 3, on all lanes. 0, 1 not powered, 2 a pair the PHY has no setting for.
+int surface_usb3_dp_levels(unsigned index, unsigned rate, unsigned swing, unsigned emphasis);
 #ifdef __cplusplus
 }
 #endif
