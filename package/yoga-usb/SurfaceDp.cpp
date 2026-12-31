@@ -135,8 +135,6 @@ struct Port {
     uint32_t rate;                      // of the trained link
     uint32_t sourceKhz, sourceRate;     // the PHY's pixel clock output as measured here at that link rate (0: not measured, Linux's number is used)
     uint32_t refresh;                   // of the picture now sent, in thousandths of a hertz
-    uint8_t turn;                       // which of kTurns the lanes are set up with (0: as Linux does it)
-    bool turned;                        // the link has trained with it for the display now there
     unsigned width;                     // its lanes
     unsigned reversed;                  // the plug's way round when the display was asked
 };
@@ -490,19 +488,6 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
 // so they are counted as run from the start now and nothing waits: a display that is plugged in has its picture within a second.
 #define SURFACE_DP_STEP(n, kind, words) do { IOLog("Surface DP: port %u: next: " words "\n", n); if (!(g->walked >> (kind) & 1)) { g->walked |= 1u << (kind); IOSleep(2200); } } while (0)
 enum { kTrained, kNoClock, kNotEqual, kNoPattern, kNoChannel };
-// A plug the other way round (build f5f933c on the device, 2026-12-31, the first try at a picture with the plug that way: the display
-// finds the clock on every lane and not the symbols, 'the display's status 777380002222', and with two lanes it has both and cannot
-// line them up, '770080002222'; the three builds before, with the plug the first way, trained at once). The clock is found lane by
-// lane, lining up needs the lanes in their order: that is what lanes arriving in another order look like. For such a plug the lanes
-// have to change places; Linux leaves that to the PHY (its word for the way round, kDpModeReversed, beside the common block's port
-// select), and whether both do it here, so that it is done twice, cannot be told from the registers. So when the link does not train
-// with a reversed plug on four lanes, the ways the lanes can be turned are tried one after the other, a training each (about 0.13 s):
-// the PHY's word as Linux has it or the other value, and the controller's own lane order (its register at link+0x38: two bits a lane)
-// as it is, with the two lanes of each pair changed (b1), turned end for end (1b), or with the pairs changed (4e). The first with
-// which the link trains is kept for this display. The order they are tried in: on two lanes the display had both of its first two
-// lanes and could not line them up, so the two the controller sent did reach that pair of its inputs, and what is left to be
-// wrong is their order within the pair; b1 mends exactly that and comes first.
-constexpr struct { uint8_t other, order; } kTurns[8] = {{0, 0xe4}, {0, 0xb1}, {0, 0x1b}, {1, 0xe4}, {1, 0xb1}, {1, 0x1b}, {0, 0x4e}, {1, 0x4e}};
 
 // A clock source's new setting taken over: 1 when the clock block says so within 10 ms. It does not while the input it is set to
 // stands still, which is how a PLL that does not run shows here.
@@ -563,9 +548,17 @@ bool pattern(unsigned n, unsigned which)
     return false;
 }
 
+// How long the display is given to find the symbols and line the lanes up. The standard's six looks were not enough for the owner's
+// display (builds c1fcf88 to ae88bae, 2026-12-31): with its 16 ms between looks, every training that passed, fourteen of them, passed
+// 106 to 109 ms after the link's clock was switched on, which is the sixth and last look, and the two plug-ins that failed had the
+// clock on every lane and at that last look either one lane's symbols missing ('777380002222') or all four there and not yet lined
+// up ('777780002222'). The plug's way round had nothing to do with it: each way has passed and each has failed. The display is not
+// done in under 90 ms and sometimes not in 105. So the looks go on while the clock holds on every lane, up to kEqualLooks of them
+// (about 0.6 s here), and the caller sets the same link up again before it gives lanes or speed away.
+constexpr unsigned kEqualLooks = 36;
 // One training of the link as the standard has it: the display finds the clock on every lane (pattern 1), then the symbols (pattern
 // 4, 3 or 2, the best it knows), each with the drive level and emphasis it asks for.
-int train(unsigned n, const surface_dp_aux_io &io, uint32_t rate, unsigned lanes, uint8_t status[6], uint8_t *swing, uint8_t *emphasis, unsigned *second)
+int train(unsigned n, const surface_dp_aux_io &io, uint32_t rate, unsigned lanes, uint8_t status[6], uint8_t *swing, uint8_t *emphasis, unsigned *second, unsigned *looks)
 {
     Port &p = g->port[n];
     const Window &d = g->controller[n];
@@ -573,7 +566,7 @@ int train(unsigned n, const surface_dp_aux_io &io, uint32_t rate, unsigned lanes
     const uint32_t clockWait = p.abilities.revision >= 0x14 || !interval ? 100 : interval * 4000, equalWait = interval ? interval * 4000 : 400;
     uint8_t v = 0, e = 0, set = 0x21;                       // pattern 1, not scrambled
     *swing = *emphasis = 0;
-    *second = 0;
+    *second = *looks = 0;
     d.write(kState, 0, &p.faults);
     if (!pattern(n, 1)) return kNoPattern;
     if (!put(io, p, 0x102, &set, 1) || !levels(n, io, rate, lanes, 0, 0)) return kNoChannel;
@@ -595,10 +588,12 @@ int train(unsigned n, const surface_dp_aux_io &io, uint32_t rate, unsigned lanes
     d.write(kState, 0, &p.faults);
     if (!pattern(n, *second)) return kNoPattern;
     if (!put(io, p, 0x102, &set, 1)) return kNoChannel;
-    for (unsigned k = 0; k < 6; ++k) {
+    for (unsigned k = 0; k < kEqualLooks; ++k) {
         ioWait(nullptr, equalWait);
         if (!get(io, p, 0x202, status, 6)) return kNoChannel;
+        *looks = k + 1;
         if (surface_dp_equalized(status, lanes)) return kTrained;
+        if (!surface_dp_clock_locked(status, lanes)) return kNotEqual;      // the clock lost again: more looks do not bring it back
         surface_dp_asked_levels(status, lanes, &v, &e);
         *swing = v;
         *emphasis = e;
@@ -677,7 +672,7 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
     const struct surface_dp_abilities &a = p.abilities;
     const uint32_t highest = surface_dp_rate_of(a.rate);
     uint32_t rate = highest, faults = 0;
-    unsigned lanes = a.lanes < plan.lanes ? a.lanes : plan.lanes, second = 0;
+    unsigned lanes = a.lanes < plan.lanes ? a.lanes : plan.lanes, second = 0, looks = 0, again = 0;
     uint8_t status[6] = {}, swing = 0, emphasis = 0;
     const uint8_t none = 0, wake = 1;
     char text[2 * 6 + 1];
@@ -695,14 +690,12 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
     if (!put(io, p, 0x600, &wake, 1)) IOLog("Surface DP: port %u: the display could not be told to wake\n", n);
     IOSleep(2);
 
-    uint32_t turnedAt = 0;                                  // the link rate at which every turn of the lanes has been tried in this call
-    if (!plan.reversed || lanes != 4) p.turn = 0;
     for (unsigned round = 1; round <= 4; ++round) {
         if (round > 1) rest(n);
         SURFACE_DP_STEP(n, 0, "the PHY's PLL and lane drivers");
         // A status that did not come does not end the try (SurfaceUsb3.h tells why): the next step shows whether the PLL's clock runs.
         uint32_t seen[5] = {};
-        const int phy = surface_usb3_dp_lanes(n, plan.reversed | static_cast<unsigned>(kTurns[p.turn].other) << 1, lanes, rate, seen);
+        const int phy = surface_usb3_dp_lanes(n, plan.reversed, lanes, rate, seen);
         p.lanes = true;
         IOLog("Surface DP: port %u: try %u, %u lanes at %u.%02u Gbit/s: PLL and lanes: %s (step %d); PLL ready %x, PLL status %x, PHY status %x; at the other place: ready %x, status %x\n",
               n, round, lanes, rate / 100, rate % 100, !phy ? "every status came" : phy < 100 ? "NOT set up" : "a status did NOT come", phy, seen[0], seen[1], seen[2], seen[3], seen[4]);
@@ -730,7 +723,7 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
         d.write(kMainLink, link, &p.faults);
         d.write(kMainLink, link | 1 | 1u << 25, &p.faults);
         d.write(kConfiguration, surface_dp_link_word(lanes, a.enhanced_framing, p.alternate), &p.faults);
-        d.write(kLaneMap, kTurns[p.turn].order, &p.faults); // lane 0 to 3 in order (e4), the PHY turning them for a reversed plug; else see kTurns
+        d.write(kLaneMap, 0xe4, &p.faults);                 // lane 0 to 3 in order: the PHY turns them for a reversed plug
         if (p.faults) {
             IOLog("Surface DP: port %u: the controller's link block does not answer (%u accesses failed)\n", n, p.faults);
             return false;
@@ -738,34 +731,22 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
         const uint8_t set[2] = {surface_dp_code_of(rate), static_cast<uint8_t>(lanes | (a.enhanced_framing ? 0x80 : 0))}, spread[2] = {static_cast<uint8_t>(a.spread ? 0x10 : 0), 1};
         bool told = put(io, p, 0x100, set, 2) && put(io, p, 0x107, spread, 2);
         if (p.alternate) told = put(io, p, 0x10a, &wake, 1) && told;
-        how = told ? train(n, io, rate, lanes, status, &swing, &emphasis, &second) : kNoChannel;
+        how = told ? train(n, io, rate, lanes, status, &swing, &emphasis, &second, &looks) : kNoChannel;
         d.write(kState, 0, &p.faults);
         hex(text, status, 6);
-        IOLog("Surface DP: port %u: try %u, %u lanes at %u.%02u Gbit/s: %s; drive level %u, emphasis %u, second pattern %u; the display's status %s; controller %x, levels %x\n", n,
-              round, lanes, rate / 100, rate % 100, told ? came[how] : "the display could not be told the link's setting", swing, emphasis, second, text, d.read(kReady, &p.faults),
-              d.read(kLevels, &p.faults));
-        if (how == kTrained) {
-            if (plan.reversed && lanes == 4) {
-                if (p.turn) IOLog("Surface DP: port %u: the plug is reversed: the link trains with the PHY's word for the way round %s and the controller's lane order %x\n", n,
-                                  kTurns[p.turn].other ? "at the other value" : "as Linux has it", kTurns[p.turn].order);
-                p.turned = true;
-            }
-            break;
-        }
+        IOLog("Surface DP: port %u: try %u, %u lanes at %u.%02u Gbit/s: %s; drive level %u, emphasis %u, second pattern %u at %u looks; the display's status %s; controller %x, levels %x\n",
+              n, round, lanes, rate / 100, rate % 100, told ? came[how] : "the display could not be told the link's setting", swing, emphasis, second, looks, text,
+              d.read(kReady, &p.faults), d.read(kLevels, &p.faults));
+        if (how == kTrained) break;
         (void)put(io, p, 0x102, &none, 1);
-        if (plan.reversed && lanes == 4 && !p.turned && turnedAt != rate && (how == kNoClock || how == kNotEqual)) {
-            if (p.turn + 1u < sizeof(kTurns) / sizeof(kTurns[0])) {
-                ++p.turn;
-                IOLog("Surface DP: port %u: the plug is reversed and the link did not train: the same again with the PHY's word for the way round %s and the controller's lane order %x\n", n,
-                      kTurns[p.turn].other ? "at the other value" : "as Linux has it", kTurns[p.turn].order);
-                --round;
-                rest(n);
-                continue;
-            }
-            IOLog("Surface DP: port %u: no turn of the lanes trains the link at this rate: back to Linux's\n", n);
-            p.turn = 0;
-            turnedAt = rate;
+        if (how == kNotEqual && again < 2) {                // the clock was found: the same link once more, twice at most, before anything is given away
+            ++again;
+            IOLog("Surface DP: port %u: the same link is set up again (%u of 2)\n", n, again);
+            --round;
+            rest(n);
+            continue;
         }
+        again = 0;
         if (how == kNoPattern || how == kNoChannel) return false;      // a slower link does not mend these
         if (round == 4 || !surface_dp_fall_back(how == kNotEqual, status, &rate, highest, &lanes)) {
             IOLog("Surface DP: port %u: no slower link is left to try\n", n);
@@ -1013,6 +994,16 @@ uint32_t counted(unsigned n)
     if (!put(io, p, 0x270, &on, 1)) return 0;
     IOSleep(50);
     if (!get(io, p, 0x246, &before, 1)) return 0;
+    // The owner's display does not sum frames for the first seconds after a link's first training (build ae88bae: its count stood
+    // still for the three seconds the first way was looked at, and ran in every way after it). So the count is waited for, six
+    // seconds at most, and frames are counted from when it first moves.
+    for (unsigned waited = 0; waited < 6000; waited += 100) {
+        IOSleep(100);
+        if (!get(io, p, 0x246, &now, 1)) return 0;
+        if ((now ^ before) & 15) break;
+    }
+    if (!((now ^ before) & 15)) return 0;
+    before = now;
     const uint64_t began = microseconds();
     uint64_t last = began;
     for (unsigned k = 0; k < 12; ++k) {
@@ -1100,44 +1091,49 @@ void show(unsigned n, const struct surface_typec_plan &plan)
     Pace q;
     p.watched = 0;
 
-    // The measuring way, and from it what the PHY's output for the pixel clock really is.
-    came[0] = look(n, plan, ways[0], 1, &q);
-    if (came[0] == kNotSent) {
-        down(n, true);
-        IOLog("Surface DP: port %u: the measuring way did not come up: nothing shown\n", n);
-        return;
-    }
-    const uint32_t nominal = surface_usb3_dp_pixel_source(p.rate);
-    if (!(p.sourceKhz && p.sourceRate == p.rate)) {
-        // The controller's own count where it has one; the display's count of frames where the controller's word shows no frame ends.
-        static const struct { uint32_t above, below; } kParts[4] = {{1, 1}, {1, 2}, {2, 3}, {2, 1}};
-        const uint32_t pace = q.mhz ? q.mhz : q.display;
-        unsigned part = 4;
-        for (unsigned k = 0; k < 4 && pace; ++k) {
-            const uint64_t at = static_cast<uint64_t>(p.refresh) * kParts[k].above / kParts[k].below;
-            if (pace * 100ull >= at * 93 && pace * 100ull <= at * 107) part = k;
+    // Each way in turn. Until it is known what the PHY's output for the pixel clock really is, every way is also a measurement: the
+    // frames a second are the clock over the frame's size in clock ticks, whatever the way (with two pixels a tick and whole widths a
+    // frame is twice as long). The controller's own count where it has one; the display's count of frames where the controller's
+    // word shows no frame ends, which is what the device does (build ae88bae: 0 frames ended in every way, and the display counted
+    // 30 a second where 60 were set, 15 where 30 were, with the plug either way). Once measured as another part of Linux's number,
+    // the ways start again from the first.
+    for (unsigned k = 0; k < kWays; ++k) {
+        if (k && only && only != k + 1) continue;
+        if (k) down(n, true);
+        came[k] = look(n, plan, ways[k], k + 1, &q);
+        if (came[k] == kNotSent) {
+            if (k) continue;
+            down(n, true);
+            IOLog("Surface DP: port %u: the measuring way did not come up: nothing shown\n", n);
+            return;
         }
-        if (!q.mhz && q.display) IOLog("Surface DP: port %u: the controller's status word shows no frame ends: the display's count of frames is gone by\n", n);
-        if (part == 4) {
-            IOLog("Surface DP: port %u: %s: the PHY's output for the pixel clock is left at Linux's number, %u kHz\n", n,
-                  pace ? "the frames a second are no plain part of the picture's rate" : "neither the controller nor the display counts frames", nominal);
-        } else {
-            p.sourceKhz = static_cast<uint32_t>(static_cast<uint64_t>(nominal) * kParts[part].above / kParts[part].below);
-            p.sourceRate = p.rate;
-            IOLog("Surface DP: port %u: measured: at %u.%02u Gbit/s the PHY's output for the pixel clock is %u kHz, %u/%u of Linux's number (%u kHz)%s\n", n, p.rate / 100, p.rate % 100,
-                  p.sourceKhz, kParts[part].above, kParts[part].below, nominal, part ? ": the measuring way is set up again with that" : "");
-            if (part) {
-                down(n, true);
-                came[0] = look(n, plan, ways[0], 1, &q);
+        if (!(p.sourceKhz && p.sourceRate == p.rate)) {
+            static const struct { uint32_t above, below; } kParts[4] = {{1, 1}, {1, 2}, {2, 3}, {2, 1}};
+            const uint32_t pace = q.mhz ? q.mhz : q.display, set = ways[k].wide && !ways[k].halved ? p.refresh / 2 : p.refresh;
+            const uint32_t linux = surface_usb3_dp_pixel_source(p.rate);
+            unsigned part = 4;
+            for (unsigned i = 0; i < 4 && pace; ++i) {
+                const uint64_t at = static_cast<uint64_t>(set) * kParts[i].above / kParts[i].below;
+                if (pace * 100ull >= at * 93 && pace * 100ull <= at * 107) part = i;
+            }
+            if (!q.mhz && q.display) IOLog("Surface DP: port %u: the controller's status word shows no frame ends: the display's count of frames is gone by\n", n);
+            if (part == 4) {
+                IOLog("Surface DP: port %u: %s: the PHY's output for the pixel clock is left at Linux's number, %u kHz, for now\n", n,
+                      pace ? "the frames a second are no plain part of what was set" : "neither the controller nor the display counts frames", linux);
+            } else {
+                p.sourceKhz = static_cast<uint32_t>(static_cast<uint64_t>(linux) * kParts[part].above / kParts[part].below);
+                p.sourceRate = p.rate;
+                IOLog("Surface DP: port %u: measured: at %u.%02u Gbit/s the PHY's output for the pixel clock is %u kHz, %u/%u of Linux's number (%u kHz)%s\n", n, p.rate / 100, p.rate % 100,
+                      p.sourceKhz, kParts[part].above, kParts[part].below, linux, part ? ": the ways start again with that" : "");
+                if (part) {
+                    down(n, true);
+                    for (int &c : came) c = kNotSent;
+                    k = static_cast<unsigned>(-1);
+                    continue;
+                }
             }
         }
-    }
-    if (came[0] != kNotSent) IOSleep(2000);                 // for the eye: every way is on the screen for about five seconds
-    for (unsigned k = 1; k < kWays; ++k) {
-        if (only && only != k + 1) continue;
-        down(n, true);
-        came[k] = look(n, plan, ways[k], k + 1, &q);
-        if (came[k] != kNotSent) IOSleep(2000);
+        IOSleep(2000);                                      // for the eye: every way is on the screen for some seconds
     }
 
     // The one that stays.
@@ -1158,7 +1154,16 @@ void show(unsigned n, const struct surface_typec_plan &plan)
         return;
     }
     blocks(n ? "port 1" : "port 0", g->controller[n], true, true, &p.faults);
+    // The rest of the picture block, twice a tenth of a second apart: a word that moves there would be the generator's own count of
+    // lines or frames, which its status word does not give. And the display's state with its counts of symbol errors on each lane.
+    for (unsigned twice = 0; twice < 2; ++twice) {
+        char text[7 * 9];
+        words(text, g->controller[n], kPicture + 0x80, 7, &p.faults);
+        IOLog("Surface DP: port %u: picture block at 80, look %u: %s\n", n, twice + 1, text);
+        IOSleep(100);
+    }
     registers(n, 0x200);
+    registers(n, 0x210);
 }
 
 // fresh: a report that has just come (logged and acknowledged); otherwise the last one looked at again after the stage was changed.
@@ -1181,8 +1186,7 @@ void handle(unsigned n, bool fresh)
         if (p.asked) {
             down(n, false);
             surface_usb3_dp_off(n);
-            p.asked = p.known = p.turned = false;
-            p.turn = 0;
+            p.asked = p.known = false;
             IOLog("Surface DP: port %u: the display is gone: side-channel circuit off\n", n);
         }
         return;

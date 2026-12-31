@@ -42,8 +42,6 @@ void surface_usb3_dp_take(unsigned index);
 // lane count). 100 * list + step: the first status that did not come within 10 ms; the sequence was run to its end all the same, and
 // whether the PLL's clock runs is for the caller to see (the display clock block takes it as a source or does not).
 // seen: PLL ready, PLL status, PHY status, and the PLL's two once more from the other place they may lie at (SurfaceDpTables.h).
-// reversed: bit 0 the plug's way round. Bit 1: the DisplayPort block's own word for the way round is given the other value than
-// Linux gives it for that plug (SurfaceDp.cpp tries that for a plug on which the link does not train as Linux sets it).
 int surface_usb3_dp_lanes(unsigned index, unsigned reversed, unsigned lanes, unsigned rate, uint32_t seen[5]);
 // The PLL and the lane drivers down, the side channel stays, and the lanes stay DisplayPort's: between two tries at a link.
 void surface_usb3_dp_lanes_off(unsigned index);

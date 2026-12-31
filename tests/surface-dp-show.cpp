@@ -69,7 +69,7 @@ static const uint64_t kClocks = 0x0af00000, kPort0 = 0x0af54000, kPort1 = 0x0af5
 static std::map<uint64_t, uint32_t> regs;                          // the clock block and the controller, what is not computed
 static struct {
     bool taken, powered, channel, pll;                             // DisplayPort has all lanes; the PHY's common part; its side-channel circuit; its PLL and lanes
-    unsigned rate, lanes, reversed, swing, emphasis, takes, releases, setups, other;
+    unsigned rate, lanes, reversed, swing, emphasis, takes, releases, setups;
 } phy;
 static struct { uint32_t status, enables, control, out_n, in_n, in_at, edid_at; bool first; uint8_t out[20], in[20]; } aux;
 static uint8_t dpcd[0x700], edid[256];
@@ -81,9 +81,9 @@ static struct {
     bool narrow;                                                   // the controller's generator does not follow two pixels a tick: no whole picture that way
     bool mute;                                                     // the controller's status word never shows a frame's end
     bool blind;                                                    // the display does not count the frames it sums
-    unsigned other;                                                // for the reversed plug: the PHY's word for the way round must be the other value
-    uint32_t order = 0xe4;                                         // and the controller's lane order this; else the display finds the clock and no more
-    bool noTurn;                                                   // nothing lines the lanes up
+    unsigned settle = 95;                                          // ms of the second pattern before this display has the symbols lined up
+    unsigned wake = 3000;                                          // ms of its first picture after a plug before it begins to sum frames
+    uint64_t patternAt, pictureAt;                                 // when the second pattern began; when the first picture since the plug did
     double counted, lookedAt;                                      // the frames the display has summed, and when it was last asked
     uint32_t limit = 300000;                                       // with one pixel a tick, the fastest pixel clock (kHz) that still gives a whole picture
     bool trained;                                                  // the display holds the link
@@ -146,15 +146,14 @@ static void status(uint8_t out[6])
     bool clock = false, symbols = false;
     if (linkFits() && level) {
         if (pattern == 1 && (state & 1)) clock = true;
-        const bool order = !model.noTurn && (!phy.reversed || (phy.other == model.other && regs[kPort1 + 0x1038] == model.order));
-        if (pattern == 7 && (state & 8)) { clock = true; symbols = order; }      // pattern 4: this display knows it; the symbols line up with the lanes in order
+        if (pattern == 7 && (state & 8)) { clock = true; symbols = model.patternAt && now_ms - model.patternAt >= model.settle; }   // pattern 4: this display knows it, and takes its time
         if (pattern == 0 && model.trained) clock = symbols = true;
     }
     if (pattern == 7 && symbols) model.trained = true;
     if (!linkFits()) model.trained = false;
     for (unsigned n = 0; n < lanes && n < 4; ++n) out[n >> 1] |= (clock ? 1 : 0) << (4 * (n & 1)) | (symbols ? 6 : 0) << (4 * (n & 1));
     if (symbols) out[2] = 1;
-    if (!clock) out[4] = out[5] = (uint8_t)(model.swing | model.swing << 4);     // what it asks for on every lane
+    out[4] = out[5] = (uint8_t)(model.swing | model.swing << 4);                 // what it asks for on every lane, and goes on asking for, as the owner's display does
     // A picture: this display says so whatever arrives, as the owner's does; a whole one has its stream found too.
     if (pattern == 0 && video()) out[3] = whole() ? 5 : 1;
 }
@@ -172,7 +171,7 @@ static void transfer(uint32_t flags)
             else {
                 if ((dpcd[0x270] & 1) && video()) {                // its sums of a frame: a whole picture has the pattern's, anything else has new ones with every frame
                     const double now = now_ms * 1000.0 + micro;
-                    if (model.lookedAt > 0 && !model.blind) model.counted += (now - model.lookedAt) * framesASecond() / 1e6;
+                    if (model.lookedAt > 0 && !model.blind && model.pictureAt && now_ms - model.pictureAt >= model.wake) model.counted += (now - model.lookedAt) * framesASecond() / 1e6;
                     model.lookedAt = now;
                     const uint32_t frames = uint32_t(model.counted), pattern = regs[kPort1 + 0x2060], sums = whole() ? pattern : pattern + 7 * frames;
                     dpcd[0x246] = uint8_t(0x20 | (frames & 15));
@@ -278,10 +277,12 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
     case 0x23c: case 0x240: case 0x24c: return true;
     }
     if (r < 0x1000) fail("a write to the controller's first block outside its reset and side channel", at);
+    if (r == 0x1004 && v == 8) model.patternAt = now_ms;
+    if (r == 0x1004 && v == 0x80 && !model.pictureAt) model.pictureAt = now_ms;
     if (r == 0x1004 && v == 0x80) {
         // The picture is sent: by now training is over, and the stream is described in full.
         assert(!(dpcd[0x102] & 0x0f) && regs[kPort1 + 0x1010] && regs[kPort1 + 0x1018] > 0x4000 && regs[kPort1 + 0x104c] >= 31 && regs[kPort1 + 0x1030]);
-        assert(regs[kPort1 + 0x2060] == 0x100 && regs[kPort1 + 0x2064] == 5 && regs[kPort1 + 0x2000] == 1 && regs[kPort1 + 0x2010] == 1 && regs[kPort1 + 0x1038] == (phy.reversed ? model.order : 0xe4u));
+        assert(regs[kPort1 + 0x2060] == 0x100 && regs[kPort1 + 0x2064] == 5 && regs[kPort1 + 0x2000] == 1 && regs[kPort1 + 0x2010] == 1 && regs[kPort1 + 0x1038] == 0xe4);
         ++model.pictures;
     }
     if (r == 0x1000 && (regs[at] & 1) && !(v & 1)) ++model.tookDown;
@@ -305,8 +306,7 @@ int surface_usb3_dp_aux(unsigned n, unsigned reversed, unsigned lanes, unsigned 
 void surface_usb3_dp_off(unsigned n) { assert(n == 1); if (phy.taken) ++phy.releases; phy.taken = phy.channel = phy.pll = false; }
 int surface_usb3_dp_lanes(unsigned n, unsigned reversed, unsigned lanes, unsigned rate, uint32_t seen[5])
 {
-    assert(n == 1 && phy.taken && phy.powered && (reversed & 1) == phy.reversed && lanes == 4 && !phy.pll);
-    phy.other = reversed >> 1;
+    assert(n == 1 && phy.taken && phy.powered && reversed == phy.reversed && (lanes == 4 || lanes == 2 || lanes == 1) && !phy.pll);
     assert(!ticks(0x8070) && !ticks(0x8078) && !ticks(0x8068));    // the PLL is not changed under clocks that run from it
     seen[0] = seen[1] = seen[2] = seen[3] = seen[4] = 0;
     phy.channel = true;                                            // its power word switches the side channel on with the rest
@@ -347,14 +347,13 @@ static void timing(uint8_t *d, uint32_t khz, unsigned w, unsigned hb, unsigned h
 static void sum(uint8_t *b) { uint8_t s = 0; for (unsigned n = 0; n < 127; ++n) s = uint8_t(s + b[n]); b[127] = uint8_t(0 - s); }
 
 // A start with the owner's display plugged into port 1: 3840 x 2160 at 59.998 Hz, four lanes, the plug reversed, pin assignment C.
-static unsigned plugWay = SURFACE_TYPEC_REVERSED;
 static void begin(unsigned lanesUse = SURFACE_TYPEC_DP4)
 {
     regs.clear(); lines.clear(); aux = {}; phy = {}; model = {}; now_ms = 60000; micro = announcedAt = 0; acknowledged = 0;
     memset(dpcd, 0, sizeof dpcd); memset(edid, 0, sizeof edid);
     aux.enables = 1u << 5;                                         // somebody's enable: to be left as it is
     regs[kClocks + 0x80b0] = 1;                                    // the display's bus clock runs; every clock of port 1 is off, as the firmware leaves it
-    const uint8_t abilities[16] = {0x14, 0x14, 0xc4, 0x83, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t abilities[16] = {0x14, 0x14, 0xc4, 0x83, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0x84, 0};       // 16 ms between two looks at a training pattern, as the owner's display
     memcpy(dpcd, abilities, 16);
     static const uint8_t header[8] = {0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0};
     memcpy(edid, header, 8);
@@ -372,13 +371,13 @@ static void begin(unsigned lanesUse = SURFACE_TYPEC_DP4)
     g->walked = 0x1f;                                              // as the thread sets it: every kind of step has run on the device
     surface_dp_probe();
     Port &p = g->port[1];
-    p.report = {1, uint8_t(plugWay), uint8_t(lanesUse), 1, 'C', 1, 0, 0xff01};
+    p.report = {1, SURFACE_TYPEC_REVERSED, uint8_t(lanesUse), 1, 'C', 1, 0, 0xff01};
     p.reported = p.waiting = true;
     p.reports = 1;
 }
-static unsigned times(const char *t) { unsigned n = 0; for (size_t at = lines.find(t); at != std::string::npos; at = lines.find(t, at + 1)) ++n; return n; }
 static void unplug()
 {
+    model.pictureAt = 0;
     Port &p = g->port[1];
     p.report = {1, SURFACE_TYPEC_NO_PLUG, SURFACE_TYPEC_NOTHING, 0, 0, 0, 0, 0};
     p.waiting = true;
@@ -420,7 +419,7 @@ int main()
         assert(acknowledged == 1 && p.asked && p.known && p.pictures == 2 && p.picture[0].pixel_khz == 529190 && p.picture[1].width == 2560);
         assert(phy.takes == 1 && phy.reversed == 1 && p.lit && p.lanes && p.linkClocks && p.pixelClock && p.rate == 540 && p.width == 4);
         assert(said("way 1: the small picture, one pixel a clock tick") && said("it also names 2560 x 1440") && said("try 1, 4 lanes at 5.40 Gbit/s: trained; drive level 1, emphasis 0, second pattern 4"));
-        assert(said("frames in 800 ms: 29.9") && said("measured: at 5.40 Gbit/s the PHY's output for the pixel clock is 675000 kHz, 1/2 of Linux's number (1350000 kHz): the measuring way is set up again with that"));
+        assert(said("frames in 800 ms: 29.9") && said("measured: at 5.40 Gbit/s the PHY's output for the pixel clock is 675000 kHz, 1/2 of Linux's number (1350000 kHz): the ways start again with that"));
         assert(said("(the PHY's output as measured here, not Linux's number)") && said("frames in 800 ms: 59.9") && p.sourceKhz == 675000 && p.sourceRate == 540);
         assert(said("ways 1 to 5: 1 1 1 0 0") && said("Way 2 stays: a whole picture arrives with it") && model.pictures == 7);
         assert(said("they stand still: a whole picture arrives") && said("they change from frame to frame: what arrives is not the picture"));
@@ -457,7 +456,7 @@ int main()
     // 2. A machine on which Linux's number holds: said, nothing is set up twice, way 2 stays with the same picture from 1350 MHz.
     begin();
     handle(1, true);
-    assert(g->port[1].lit && said("is 1350000 kHz, 1/1 of Linux's number (1350000 kHz)") && !said("is set up again with that") && !said("not Linux's number") && model.pictures == 6);
+    assert(g->port[1].lit && said("is 1350000 kHz, 1/1 of Linux's number (1350000 kHz)") && !said("the ways start again with that") && !said("not Linux's number") && model.pictures == 6);
     assert(said("ways 1 to 5: 1 1 1 0 0") && said("Way 2 stays") && divided(1350000) > 264594 && divided(1350000) < 264596 && (regs[kPort1 + 0x2014] & 0x10) && regs[kPort1 + 0x2018] == (1960u << 16 | 16));
     unplug();
     allOff(true);
@@ -485,7 +484,7 @@ int main()
     begin();
     model.half = model.mute = true;
     handle(1, true);
-    assert(g->port[1].lit && said("ended 0 frames in 800 ms") && said("the controller's status word shows no frame ends: the display's count of frames is gone by") && said("the display counts 29."));
+    assert(g->port[1].lit && said("ended 0 frames in 800 ms") && said("the controller's status word shows no frame ends: the display's count of frames is gone by") && said("the display counts 30.0"));
     assert(said("is 675000 kHz, 1/2 of Linux's number") && said("Way 2 stays: a whole picture arrives with it") && g->port[1].sourceKhz == 675000);
     unplug();
     allOff(true);
@@ -493,7 +492,7 @@ int main()
     begin();
     model.mute = model.blind = true;
     handle(1, true);
-    assert(g->port[1].lit && said("neither the controller nor the display counts frames: the PHY's output for the pixel clock is left at Linux's number, 1350000 kHz") && said("it counts no frames"));
+    assert(g->port[1].lit && said("neither the controller nor the display counts frames: the PHY's output for the pixel clock is left at Linux's number, 1350000 kHz, for now") && said("it counts no frames"));
     assert(said("ways 1 to 5: 0 0 0 0 0") && said("Way 1 stays") && !g->port[1].sourceKhz);
     unplug();
     allOff(true);
@@ -536,60 +535,36 @@ int main()
     unplug();
     allOff(true);
 
-    //    The plug reversed on a board where the lanes then arrive end for end (what build f5f933c met): the first training finds the
-    //    clock and not the symbols, the next turn of the lanes trains, and it is kept: searched once, used for every way; the plug
-    //    pulled forgets it.
+    //    A display that takes 200 ms to line the lanes up, twice what the standard's six looks give it: the looks go on, it trains at
+    //    the first try, nothing is given away. One that takes longer than all the looks: the same link is set up twice more, then
+    //    the slower ones as before, and that is the end.
     begin();
     model.half = true;
-    model.order = 0x1b;
+    model.settle = 200;
     handle(1, true);
-    {
-        Port &p = g->port[1];
-        assert(p.lit && said("try 1, 4 lanes at 5.40 Gbit/s: the display found the clock and not the symbols") && times("the plug is reversed and the link did not train") == 2);
-        assert(said("the link trains with the PHY's word for the way round as Linux has it and the controller's lane order 1b") && said("Way 2 stays: a whole picture arrives with it"));
-        assert(p.turn == 2 && p.turned && regs[kPort1 + 0x1038] == 0x1b && phy.other == 0 && p.rate == 540 && p.width == 4);
-        unplug();
-        assert(!p.turn && !p.turned);
-        allOff(true);
-    }
-    //    The same with the PHY's own word the other way and the controller's order left: the fourth turn. And the likeliest one, the
-    //    two lanes of each pair changed, is found at the first new try.
-    begin();
-    model.other = 1;
-    handle(1, true);
-    assert(g->port[1].lit && times("the plug is reversed and the link did not train") == 3 && said("at the other value and the controller's lane order e4") && g->port[1].turn == 3 && phy.other == 1);
-    assert(said("Way 2 stays") && regs[kPort1 + 0x1038] == 0xe4);
+    assert(g->port[1].lit && g->port[1].rate == 540 && g->port[1].width == 4 && !said("the same link is set up again") && !said("found the clock and not the symbols") && said("Way 2 stays"));
+    assert(said("second pattern 4 at 13 looks") || said("second pattern 4 at 12 looks"));
     unplug();
     allOff(true);
     begin();
-    model.order = 0xb1;
+    model.settle = 5000;
     handle(1, true);
-    assert(g->port[1].lit && times("the plug is reversed and the link did not train") == 1 && g->port[1].turn == 1 && regs[kPort1 + 0x1038] == 0xb1 && said("Way 2 stays"));
-    unplug();
-    allOff(true);
-    //    Nothing lines the lanes up: all eight are tried at each rate, said, and the link is given up as before.
-    begin();
-    model.noTurn = true;
-    handle(1, true);
-    assert(!g->port[1].lit && times("no turn of the lanes trains the link at this rate: back to Linux's") >= 1 && said("the measuring way did not come up") && !g->port[1].turn && !model.pictures);
+    assert(!g->port[1].lit && said("try 1, 4 lanes at 5.40 Gbit/s: the display found the clock and not the symbols") && said("second pattern 4 at 36 looks"));
+    assert(said("the same link is set up again (1 of 2)") && said("the same link is set up again (2 of 2)") && said("the measuring way did not come up") && !model.pictures);
     allOff(false);
     unplug();
     allOff(true);
-    //    The plug the first way round: no turn is ever tried, whatever a reversed one would need.
-    plugWay = SURFACE_TYPEC_NORMAL;
+    //    A display that begins to sum frames only three seconds into its first picture (the default here, as the owner's) is waited
+    //    for; one that takes ten is not there for the first way: said, the next way that it counts in is the measurement, and the ways
+    //    start again from the first with what was found.
     begin();
-    model.order = 0x1b;
+    model.half = model.mute = true;                                // as on the device: the controller's word shows no frame ends
+    model.wake = 10000;
     handle(1, true);
-    assert(g->port[1].lit && !said("the plug is reversed") && regs[kPort1 + 0x1038] == 0xe4 && !g->port[1].turn && said("Way 2 stays") && phy.reversed == 0);
+    assert(g->port[1].lit && said("neither the controller nor the display counts frames") && said("is 675000 kHz, 1/2 of Linux's number") && g->port[1].sourceKhz == 675000);
+    assert(said("ways 1 to 5: 1 1 1 0 0") && said("Way 2 stays: a whole picture arrives with it"));
     unplug();
     allOff(true);
-    begin();                                                       // and a link that does not train at first with that plug is not a reason either
-    model.fastest = 270;
-    handle(1, true);
-    assert(g->port[1].lit && g->port[1].rate == 270 && !said("the plug is reversed") && !said("no turn of the lanes") && regs[kPort1 + 0x1038] == 0xe4);
-    unplug();
-    allOff(true);
-    plugWay = SURFACE_TYPEC_REVERSED;
 
     // 7. The PLL does not lock: a status that did not come is said, and what ends the try is the display clock block not taking the
     //    PLL's clock. Nothing of the controller's link is touched, everything is off, the display stays asked.

@@ -373,7 +373,7 @@ extern "C" void surface_usb3_dp_take(unsigned index)
 
 namespace {
 constexpr uint32_t kDpBlocks[4] = {kDpBlockPhy, kDpBlockSerdes, kDpBlockTxa, kDpBlockTxb};
-struct DpLanes { unsigned reversed, lanes, rate, width; int *missed; unsigned told; };      // told: the way round the DisplayPort block is given
+struct DpLanes { unsigned reversed, lanes, rate, width; int *missed; };
 
 // The PLL's two status registers lie at one of two places (SurfaceDpTables.h tells why it cannot be said which): a status bit counts
 // as there when either place shows it. At the first place sits, in the other register set, a setting the PLL's own table writes 1
@@ -421,7 +421,7 @@ template <unsigned N> void dpRun(const Window &phy, const SurfaceDpLaneStep (&li
         case kDpStepPause: IODelay(step.value); break;
         case kDpStepMode:
             phy.write(kDpBlockPhy + kDpPhyPdCtl, kDpPdCtlBase | (d.lanes == 4 || d.reversed ? kDpPdCtlLanes01 : 0) | (d.lanes == 4 || !d.reversed ? kDpPdCtlLanes23 : 0));
-            phy.write(kDpBlockPhy + kDpPhyMode, d.told ? kDpModeReversed : kDpModeNormal);
+            phy.write(kDpBlockPhy + kDpPhyMode, d.reversed ? kDpModeReversed : kDpModeNormal);
             break;
         case kDpStepClocks: dpRun(phy, kDpClocks, d, 9); break;
         case kDpStepVcoDiv:
@@ -459,7 +459,7 @@ extern "C" int surface_usb3_dp_lanes(unsigned index, unsigned reversed, unsigned
     if (!phy.probe(kDpBlockPhy + kDpPhyPdCtl, &value)) return 2;
     if (lanes != 1 && lanes != 2 && lanes != 4) return 3;
     int missed = 0;
-    const DpLanes d = {reversed & 1u, lanes, rate, lanes == 4 ? 2u : lanes - 1u, &missed, (reversed ^ reversed >> 1) & 1u};
+    const DpLanes d = {reversed ? 1u : 0u, lanes, rate, lanes == 4 ? 2u : lanes - 1u, &missed};
     dpTable(phy, kDpBlockSerdes, kDpSerdes);
     switch (rate) {
     case 162: dpTable(phy, kDpBlockSerdes, kDpSerdesRbr); break;
