@@ -25,6 +25,11 @@ from pathlib import Path
 # The first is the owner's display (Apple Studio Display over DisplayPort without compression: its preferred picture, build fc58fa2).
 PICTURES = (
     (529190, 3840, 3920, ((540, 4), (810, 4), (810, 2))),
+    # What else that display names (build 1cd2d8c). Its log gives their size, rate and pixel clock and not their blanking; each has one
+    # total width that makes its rate come out whole: 2640 x 1500, 2000 x 1125, 2680 x 3000.
+    (237600, 2560, 2640, ((540, 4), (540, 2), (270, 4), (810, 4))),
+    (135000, 1920, 2000, ((540, 4), (540, 2), (270, 4), (270, 2), (162, 4), (810, 4))),
+    (482400, 2560, 2680, ((540, 4), (810, 4))),
     (533250, 3840, 4000, ((540, 4), (810, 4), (810, 2))),      # 3840 x 2160 at 60 Hz, reduced blanking (CVT)
     (594000, 3840, 4400, ((540, 4), (810, 4), (810, 2))),      # 3840 x 2160 at 60 Hz (CTA)
     (297000, 3840, 4400, ((540, 4), (540, 2), (270, 4), (810, 4), (810, 2))),   # 3840 x 2160 at 30 Hz
