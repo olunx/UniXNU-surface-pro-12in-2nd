@@ -12,13 +12,13 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2026-12-31: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness and automatic rotation all work. Next: what passed goes into the everyday entry and the external display's first two steps are tried (both written, not run yet); then the system on the internal disk beside Windows, whose read-only checks have passed and which waits for the owner's word. After that: USB 3, hardware video decoding and battery life; 90 Hz did not come in six rounds and is set aside.
+**2026-12-31: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness and automatic rotation all work. What passed is in the everyday entry now (run on `ff69f2d`). Next: the system on the internal disk beside Windows, whose read-only checks have passed and which waits for the owner's word; and the external display's first two steps once more (its plug reports went unrecognised; changed, not run yet). After that: USB 3, hardware video decoding and battery life; 90 Hz did not come in six rounds and is set aside.
 
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
-| Last build run on the machine | `a042203` (2026-12-31). What is marked 🧪 is written and has not run on the machine |
-| Branches | The code of `main` is `a042203`, the last build run on the machine; `dev` has a batch after it, marked 🧪, that has not been built |
+| Last build run on the machine | `ff69f2d` (2026-12-31). What is marked 🧪 is written and has not run on the machine |
+| Branches | The code of `main` is `ff69f2d`, the last build run on the machine; what `dev` has after it is marked 🧪 and has not been built |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -48,7 +48,7 @@ Read these three parts first; the rest is reference:
 | Sound, microphones | ✅ | Speakers and both microphones |
 | Cameras | ✅ | Preview and recording work in QuickTime and Photo Booth, both the right way up; in the start that draws with native Metal Photo Booth opens too (run on `2dcf9b2`); the white strip at its bottom is Photo Booth's own row of the pictures taken before, not a fault |
 | Volume buttons | ✅ | Volume up and volume down work |
-| Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. Through `a042203` in the start without a key only, in every entry after it 🧪 |
+| Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. In every entry since `ff69f2d` (turning and automatic brightness were right in that build's everyday entry) |
 | External display | 🧪 | Two of four steps are written (plug reports, reading the display's data); the owner has a display now, and the two are in the start without a key to be run; no picture yet |
 | Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right; playback is still decoded by the processor |
 | 90 Hz | 🟡 | The panel can do it, but six runs and more than twenty timings did not bring a picture at 90 Hz; set aside, the trial switch stays |
@@ -77,8 +77,8 @@ Read these three parts first; the rest is reference:
 | Processor speed following the load | ✅ | Down to its lowest step at rest, up to the firmware's 3.9 GHz under load; smooth and not hot |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
-| Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep is the default; level 3, which also switches off the GPU, USB and the system disk's link, was the default of the start under test through `a042203`: six sleeps all woke as they should, and 4.3 hours of sleep in a row measured about 2.9 W; after it, it is the default of every entry 🧪; the chip's own deep sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | 🟡 | Not garbled, as smooth as the everyday entry or smoother; through `a042203` the start without a key draws with it, after it the everyday entry (key 2) too 🧪; `surface-metal=0` is Turnip again |
+| Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep is the default; level 3, which also switches off the GPU, USB and the system disk's link, is the default of every entry (since `ff69f2d`; of the start under test alone before): seven sleeps all woke as they should, and 4.3 hours of sleep in a row measured about 2.9 W; the chip's own deep sleep needs the system on the internal disk |
+| Native Metal (no Vulkan in between) | 🟡 | Not garbled, as smooth as the everyday entry or smoother; both entries draw with it (the everyday one since `ff69f2d`); `surface-metal=0` is Turnip again |
 | On the internal disk beside Windows | 🧪 | Written; its read-only checks (partitions, room, reading, reading after a sleep) passed on the machine; the write switch is locked until the owner's word |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
@@ -102,7 +102,7 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2026-12-31 (`a042203`, which ran); what is not in the everyday entry yet is in the start without a key only |
+| `main` | The main line: what is done is merged here. Last merged on 2026-12-31 (`ff69f2d`, which ran); what is not in the everyday entry yet is in the start without a key only |
 
 There are these two branches and no others.
 
@@ -149,7 +149,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Running it and getting logs.** Steps 3 to 6 of the next part. The log of every start stays on the disk (the last 64), and `--dump-log` exports them all.
 
-**What is next.** The batch marked 🧪 on the machine (what passed into the everyday entry, the external display's first two steps); the internal disk (at the owner's word); the USB ports with macOS's own driver by default; the external display's last two steps; the second half of hardware video decoding; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
+**What is next.** The internal disk (at the owner's word); the external display's first two steps on the machine again; the USB ports with macOS's own driver by default; the external display's last two steps; the second half of hardware video decoding; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
 
 ## If you want to run it on your own machine
 
@@ -199,7 +199,7 @@ A number key starts its entry at once; without a key the first entry starts.
 | Key | Entry |
 | :-: | --- |
 | none | All of the everyday entry, and what is being tried: the external display's first step; the GPU's self-check and the look at the native Metal plugin's log are in this start only (**uses the SIM's data plan**). If no desktop comes, restart and press 2 |
-| 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**). Native Metal, automatic brightness and rotation, 6 GHz and level 3 of the sleep came into it after `a042203` 🧪 |
+| 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**), since `ff69f2d` with native Metal, automatic brightness and rotation, 6 GHz and level 3 of the sleep |
 | 3 | Windows, for this one start |
 
 The menu holds only the entries in use. Every other switch is still in the code and can be tried without a new build: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds an argument to every entry.

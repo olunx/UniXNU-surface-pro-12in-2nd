@@ -36,8 +36,12 @@ CHANGES = [
      'static unsigned long long gSurfaceScanAsked, gSurfaceAirDone;   // when a scan was last asked for; when one on the air last ended'),
     ('  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);\n}',
      '  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);\n'
-     '  else { static unsigned told; if (told++ < 40) log(6, "wifi-net: the end of scan %u is told: %d networks held, %llu ms after it was asked for", told, nw_wifi_bss_count(),\n'
-     '                                                   static_cast<unsigned long long>(continuous_ms()) - gSurfaceScanAsked); }\n}\n'
+     # 2026-12-31, after build ff69f2d on the device: with the bands of what is held. The owner saw no 6 GHz network in the list of a start
+     # that had joined a 5 GHz one at once, and the count alone does not say whether the scans of the band heard any while joined.
+     '  else { static unsigned told; if (told++ < 40) { static nw_bss_info b; unsigned two = 0, five = 0, six = 0; const int held = nw_wifi_bss_count();\n'
+     '    for (int i = 0; i < held && i < 256; ++i) if (!nw_wifi_bss_get(i, &b)) { if (b.freq_mhz < 3000u) ++two; else if (b.freq_mhz < 5925u) ++five; else ++six; }\n'
+     '    log(6, "wifi-net: the end of scan %u is told: %d networks held (%u at 2.4 GHz, %u at 5, %u at 6), %llu ms after it was asked for", told, held, two, five, six,\n'
+     '        static_cast<unsigned long long>(continuous_ms()) - gSurfaceScanAsked); } }\n}\n'
      '// Surface, round 67: the wireless daemon keeps "driver available" for each interface, and one it finds after its own start begins\n'
      '// at no; it then asks for no scan and joins nothing (yzddmr6/onepluspad-2pro-macos, WifiApple80211.h: event 55 of 27.3, a record of\n'
      '// 0xf8 bytes with the value at +8). It is told once for each airportd that turns up; surface-wifiavail=0 leaves it out.\n'

@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as work:
     said = subprocess.run([sys.executable, str(root / 'scripts/surface-wifi-net.py'), str(source), str(out)], check=True, capture_output=True, text=True).stdout
     assert '14 places changed' in said, said
     text, original = out.read_text(), source.read_text()
-    assert len(text.splitlines()) - len(original.splitlines()) == 87
+    assert len(text.splitlines()) - len(original.splitlines()) == 89
     held = re.search(r'if \(level > 6 \|\| (.*?)\) return;', (root / 'package/yoga-usb/SurfaceWifiStack.cpp').read_text()).group(1)
     words = re.findall(r'has\(line, "([^"]+)"\)', held)
     assert len(words) == 5, words

@@ -53,6 +53,12 @@ int main(void)
     /* a pin assignment that does not exist */
     assert(surface_typec_read(m, report(m, 1, 0, 2, 0xff01, 9 | 0x40), &r) == 1 && !r.pin);
 
+    /* the code as this machine's control processor sends it (ff000016: build ff69f2d's log): a report all the same */
+    (void)report(m, 1, 1, 2, 0xff01, 3 | 0x40);
+    m[11] = 0xff;
+    assert(surface_typec_read(m, 32, &r) == 1 && r.port == 1 && r.display && r.sink && surface_typec_plan(&r).lanes == 4);
+    m[8] = 0x15;                                            /* ff000015 is no report */
+    assert(surface_typec_read(m, 32, &r) == 0);
     /* the answer to our request, the battery part's message, a short message: not reports */
     (void)report(m, 0, 0, 0, 0, 0);
     m[4] = 1; m[8] = 0x15;

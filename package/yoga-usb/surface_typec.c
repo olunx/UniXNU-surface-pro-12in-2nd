@@ -30,7 +30,10 @@ uint32_t surface_typec_acknowledge(uint8_t out[SURFACE_TYPEC_REQUEST_BYTES], uin
 int surface_typec_read(const uint8_t *bytes, uint32_t length, struct surface_typec_report *out)
 {
     struct surface_typec_report r = {0};
-    if (length < 12 || get32(bytes) != kOwner || get32(bytes + 8) != kReport) return 0;
+    /* The code's lowest byte is what counts (Linux's pmic_glink_altmode.c reads it with & 0xff). This machine's control processor sends
+     * ff000016: builds 7e8f5b8 to ff69f2d compared the whole word and took every report for "another message" (build ff69f2d on the
+     * device, 2026-12-31: three of them of 32 bytes, the report's length, and "reports 0 and 0"); none was acknowledged either. */
+    if (length < 12 || get32(bytes) != kOwner || (get32(bytes + 8) & 0xffu) != kReport) return 0;
     if (length != kReportBytes || bytes[12] >= SURFACE_TYPEC_PORTS) return -1;
     r.port = bytes[12];
     r.orientation = bytes[13] > SURFACE_TYPEC_NO_PLUG ? SURFACE_TYPEC_NO_PLUG : bytes[13];

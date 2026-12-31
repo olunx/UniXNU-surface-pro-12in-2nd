@@ -8,7 +8,7 @@ the likeliest cause ("Finding the garbled picture's cause" below) and ran in bui
 owner found it as smooth as the everyday entry or smoother. Since `02de268` it is in the start without a key, in one start with AirDrop,
 the cameras and the sensors: the desktop was right, and Photo Booth ended at once, because the plugin compiles shaders inside the process
 and Core Image's need a header only the system's compiler service has (`CIKernelMetalLib.h`); a missing header now goes to that service,
-and on `2dcf9b2` and `a042203` (2026-12-31) Photo Booth is right and the owner saw nothing garbled. After `a042203` (written, not run): the everyday entry (key 2) draws with it too; the self-check and the look at the plugin's log stay with the start without a key.
+and on `2dcf9b2` and `a042203` (2026-12-31) Photo Booth is right and the owner saw nothing garbled. Since `ff69f2d` (run on the machine, 2026-12-31, the desktop and the turn to the upright size right) the everyday entry (key 2) draws with it too; the self-check and the look at the plugin's log stay with the start without a key.
 
 The userland lives in the owner's fork of the component, and no longer as
 patches here:
