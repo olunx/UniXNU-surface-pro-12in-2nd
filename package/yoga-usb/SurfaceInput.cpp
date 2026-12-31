@@ -551,6 +551,12 @@ bool bluetoothDescribe(IORegistryEntry *entry)
 void bluetoothPublish()
 {
     static const qbt_transport_ops ops = {nullptr, [](void *) {}, [](void *, bool on) -> int {
+        // macOS's Bluetooth service asks for power once, about 11 s into the start, and the serial device (qbt_tty.c, the component's
+        // file) waits 30 s for the answer. The chip's two files go over the line at 115200 baud and it serves 31 s after its start,
+        // which was 12 s in: the answer came 2 to 3 s after the 30 were over in every start since the login window came sooner
+        // (builds 9366261 to e594385: 'open=0 packets out=0' to the end, Bluetooth off for macOS and AirDrop finding nobody). So
+        // whoever asks while the chip is still starting is kept here, where no clock runs against it, 90 s at the most.
+        for (unsigned waited = 0; gBluetoothState >= 0 && gBluetoothState < 2 && waited < 90000u; waited += 50u) IOSleep(50);   // 2: it serves
         if (gBluetoothState < 0) return 6;                                  // ENXIO: it did not start
         __atomic_store_n(&gServe.power, on ? 1u : 2u, __ATOMIC_RELEASE);
         return 0;
@@ -668,7 +674,7 @@ int bluetoothStart()
         if (gBluetooth->uart.faulted) return -17;
     }
     if (r) return r;
-    IOSleep(2200);                                          // on the disk before the next step
+    IOSleep(300);                                           // 2200 until build e594385, for the log to reach the disk before the next step
     if (version.rom != 0x200) return -18;                   // the files on the disk are for this ROM (names end in 20)
     if ((r = bluetoothLoad("hmtbtfw20.tlv"))) return r;
     IOSleep(10);
@@ -688,7 +694,9 @@ int bluetoothStart()
 void bluetoothThread(void *, wait_result_t)
 {
     const bool serve = surfaceSwitch("bt", 2) >= 2;
-    IOSleep(serve ? 10000 : 20000);
+    // Serving macOS: 3 s after the thread's start (10 until build e594385). The chip then serves about 24 s after the service has
+    // asked, as in the starts where it worked (25 s, builds 4ee52ed and 1621796); the files wait for the disk by themselves.
+    IOSleep(serve ? 3000 : 20000);
     const int failed = bluetoothStart();
     if (gBluetooth && gBluetooth->line.io.rd) geni_uart_stop(&gBluetooth->line);
     gBluetoothState = failed ? failed : 1;
