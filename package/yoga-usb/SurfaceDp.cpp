@@ -135,6 +135,8 @@ struct Port {
     uint32_t rate;                      // of the trained link
     uint32_t sourceKhz, sourceRate;     // the PHY's pixel clock output as measured here at that link rate (0: not measured, Linux's number is used)
     uint32_t refresh;                   // of the picture now sent, in thousandths of a hertz
+    uint8_t turn;                       // which of kTurns the lanes are set up with (0: as Linux does it)
+    bool turned;                        // the link has trained with it for the display now there
     unsigned width;                     // its lanes
     unsigned reversed;                  // the plug's way round when the display was asked
 };
@@ -488,6 +490,19 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
 // so they are counted as run from the start now and nothing waits: a display that is plugged in has its picture within a second.
 #define SURFACE_DP_STEP(n, kind, words) do { IOLog("Surface DP: port %u: next: " words "\n", n); if (!(g->walked >> (kind) & 1)) { g->walked |= 1u << (kind); IOSleep(2200); } } while (0)
 enum { kTrained, kNoClock, kNotEqual, kNoPattern, kNoChannel };
+// A plug the other way round (build f5f933c on the device, 2026-12-31, the first try at a picture with the plug that way: the display
+// finds the clock on every lane and not the symbols, 'the display's status 777380002222', and with two lanes it has both and cannot
+// line them up, '770080002222'; the three builds before, with the plug the first way, trained at once). The clock is found lane by
+// lane, lining up needs the lanes in their order: that is what lanes arriving in another order look like. For such a plug the lanes
+// have to change places; Linux leaves that to the PHY (its word for the way round, kDpModeReversed, beside the common block's port
+// select), and whether both do it here, so that it is done twice, cannot be told from the registers. So when the link does not train
+// with a reversed plug on four lanes, the ways the lanes can be turned are tried one after the other, a training each (about 0.13 s):
+// the PHY's word as Linux has it or the other value, and the controller's own lane order (its register at link+0x38: two bits a lane)
+// as it is, with the two lanes of each pair changed (b1), turned end for end (1b), or with the pairs changed (4e). The first with
+// which the link trains is kept for this display. The order they are tried in: on two lanes the display had both of its first two
+// lanes and could not line them up, so the two the controller sent did reach that pair of its inputs, and what is left to be
+// wrong is their order within the pair; b1 mends exactly that and comes first.
+constexpr struct { uint8_t other, order; } kTurns[8] = {{0, 0xe4}, {0, 0xb1}, {0, 0x1b}, {1, 0xe4}, {1, 0xb1}, {1, 0x1b}, {0, 0x4e}, {1, 0x4e}};
 
 // A clock source's new setting taken over: 1 when the clock block says so within 10 ms. It does not while the input it is set to
 // stands still, which is how a PLL that does not run shows here.
@@ -680,12 +695,14 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
     if (!put(io, p, 0x600, &wake, 1)) IOLog("Surface DP: port %u: the display could not be told to wake\n", n);
     IOSleep(2);
 
+    uint32_t turnedAt = 0;                                  // the link rate at which every turn of the lanes has been tried in this call
+    if (!plan.reversed || lanes != 4) p.turn = 0;
     for (unsigned round = 1; round <= 4; ++round) {
         if (round > 1) rest(n);
         SURFACE_DP_STEP(n, 0, "the PHY's PLL and lane drivers");
         // A status that did not come does not end the try (SurfaceUsb3.h tells why): the next step shows whether the PLL's clock runs.
         uint32_t seen[5] = {};
-        const int phy = surface_usb3_dp_lanes(n, plan.reversed, lanes, rate, seen);
+        const int phy = surface_usb3_dp_lanes(n, plan.reversed | static_cast<unsigned>(kTurns[p.turn].other) << 1, lanes, rate, seen);
         p.lanes = true;
         IOLog("Surface DP: port %u: try %u, %u lanes at %u.%02u Gbit/s: PLL and lanes: %s (step %d); PLL ready %x, PLL status %x, PHY status %x; at the other place: ready %x, status %x\n",
               n, round, lanes, rate / 100, rate % 100, !phy ? "every status came" : phy < 100 ? "NOT set up" : "a status did NOT come", phy, seen[0], seen[1], seen[2], seen[3], seen[4]);
@@ -713,7 +730,7 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
         d.write(kMainLink, link, &p.faults);
         d.write(kMainLink, link | 1 | 1u << 25, &p.faults);
         d.write(kConfiguration, surface_dp_link_word(lanes, a.enhanced_framing, p.alternate), &p.faults);
-        d.write(kLaneMap, 0xe4, &p.faults);                 // lane 0 to 3 in order: the PHY turns them for a reversed plug
+        d.write(kLaneMap, kTurns[p.turn].order, &p.faults); // lane 0 to 3 in order (e4), the PHY turning them for a reversed plug; else see kTurns
         if (p.faults) {
             IOLog("Surface DP: port %u: the controller's link block does not answer (%u accesses failed)\n", n, p.faults);
             return false;
@@ -727,8 +744,28 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
         IOLog("Surface DP: port %u: try %u, %u lanes at %u.%02u Gbit/s: %s; drive level %u, emphasis %u, second pattern %u; the display's status %s; controller %x, levels %x\n", n,
               round, lanes, rate / 100, rate % 100, told ? came[how] : "the display could not be told the link's setting", swing, emphasis, second, text, d.read(kReady, &p.faults),
               d.read(kLevels, &p.faults));
-        if (how == kTrained) break;
+        if (how == kTrained) {
+            if (plan.reversed && lanes == 4) {
+                if (p.turn) IOLog("Surface DP: port %u: the plug is reversed: the link trains with the PHY's word for the way round %s and the controller's lane order %x\n", n,
+                                  kTurns[p.turn].other ? "at the other value" : "as Linux has it", kTurns[p.turn].order);
+                p.turned = true;
+            }
+            break;
+        }
         (void)put(io, p, 0x102, &none, 1);
+        if (plan.reversed && lanes == 4 && !p.turned && turnedAt != rate && (how == kNoClock || how == kNotEqual)) {
+            if (p.turn + 1u < sizeof(kTurns) / sizeof(kTurns[0])) {
+                ++p.turn;
+                IOLog("Surface DP: port %u: the plug is reversed and the link did not train: the same again with the PHY's word for the way round %s and the controller's lane order %x\n", n,
+                      kTurns[p.turn].other ? "at the other value" : "as Linux has it", kTurns[p.turn].order);
+                --round;
+                rest(n);
+                continue;
+            }
+            IOLog("Surface DP: port %u: no turn of the lanes trains the link at this rate: back to Linux's\n", n);
+            p.turn = 0;
+            turnedAt = rate;
+        }
         if (how == kNoPattern || how == kNoChannel) return false;      // a slower link does not mend these
         if (round == 4 || !surface_dp_fall_back(how == kNotEqual, status, &rate, highest, &lanes)) {
             IOLog("Surface DP: port %u: no slower link is left to try\n", n);
@@ -1144,7 +1181,8 @@ void handle(unsigned n, bool fresh)
         if (p.asked) {
             down(n, false);
             surface_usb3_dp_off(n);
-            p.asked = p.known = false;
+            p.asked = p.known = p.turned = false;
+            p.turn = 0;
             IOLog("Surface DP: port %u: the display is gone: side-channel circuit off\n", n);
         }
         return;

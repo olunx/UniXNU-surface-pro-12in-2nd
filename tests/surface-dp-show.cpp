@@ -69,7 +69,7 @@ static const uint64_t kClocks = 0x0af00000, kPort0 = 0x0af54000, kPort1 = 0x0af5
 static std::map<uint64_t, uint32_t> regs;                          // the clock block and the controller, what is not computed
 static struct {
     bool taken, powered, channel, pll;                             // DisplayPort has all lanes; the PHY's common part; its side-channel circuit; its PLL and lanes
-    unsigned rate, lanes, reversed, swing, emphasis, takes, releases, setups;
+    unsigned rate, lanes, reversed, swing, emphasis, takes, releases, setups, other;
 } phy;
 static struct { uint32_t status, enables, control, out_n, in_n, in_at, edid_at; bool first; uint8_t out[20], in[20]; } aux;
 static uint8_t dpcd[0x700], edid[256];
@@ -81,6 +81,9 @@ static struct {
     bool narrow;                                                   // the controller's generator does not follow two pixels a tick: no whole picture that way
     bool mute;                                                     // the controller's status word never shows a frame's end
     bool blind;                                                    // the display does not count the frames it sums
+    unsigned other;                                                // for the reversed plug: the PHY's word for the way round must be the other value
+    uint32_t order = 0xe4;                                         // and the controller's lane order this; else the display finds the clock and no more
+    bool noTurn;                                                   // nothing lines the lanes up
     double counted, lookedAt;                                      // the frames the display has summed, and when it was last asked
     uint32_t limit = 300000;                                       // with one pixel a tick, the fastest pixel clock (kHz) that still gives a whole picture
     bool trained;                                                  // the display holds the link
@@ -143,7 +146,8 @@ static void status(uint8_t out[6])
     bool clock = false, symbols = false;
     if (linkFits() && level) {
         if (pattern == 1 && (state & 1)) clock = true;
-        if (pattern == 7 && (state & 8)) clock = symbols = true;   // pattern 4: this display knows it
+        const bool order = !model.noTurn && (!phy.reversed || (phy.other == model.other && regs[kPort1 + 0x1038] == model.order));
+        if (pattern == 7 && (state & 8)) { clock = true; symbols = order; }      // pattern 4: this display knows it; the symbols line up with the lanes in order
         if (pattern == 0 && model.trained) clock = symbols = true;
     }
     if (pattern == 7 && symbols) model.trained = true;
@@ -277,7 +281,7 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
     if (r == 0x1004 && v == 0x80) {
         // The picture is sent: by now training is over, and the stream is described in full.
         assert(!(dpcd[0x102] & 0x0f) && regs[kPort1 + 0x1010] && regs[kPort1 + 0x1018] > 0x4000 && regs[kPort1 + 0x104c] >= 31 && regs[kPort1 + 0x1030]);
-        assert(regs[kPort1 + 0x2060] == 0x100 && regs[kPort1 + 0x2064] == 5 && regs[kPort1 + 0x2000] == 1 && regs[kPort1 + 0x2010] == 1 && regs[kPort1 + 0x1038] == 0xe4);
+        assert(regs[kPort1 + 0x2060] == 0x100 && regs[kPort1 + 0x2064] == 5 && regs[kPort1 + 0x2000] == 1 && regs[kPort1 + 0x2010] == 1 && regs[kPort1 + 0x1038] == (phy.reversed ? model.order : 0xe4u));
         ++model.pictures;
     }
     if (r == 0x1000 && (regs[at] & 1) && !(v & 1)) ++model.tookDown;
@@ -301,7 +305,8 @@ int surface_usb3_dp_aux(unsigned n, unsigned reversed, unsigned lanes, unsigned 
 void surface_usb3_dp_off(unsigned n) { assert(n == 1); if (phy.taken) ++phy.releases; phy.taken = phy.channel = phy.pll = false; }
 int surface_usb3_dp_lanes(unsigned n, unsigned reversed, unsigned lanes, unsigned rate, uint32_t seen[5])
 {
-    assert(n == 1 && phy.taken && phy.powered && reversed == phy.reversed && lanes == 4 && !phy.pll);
+    assert(n == 1 && phy.taken && phy.powered && (reversed & 1) == phy.reversed && lanes == 4 && !phy.pll);
+    phy.other = reversed >> 1;
     assert(!ticks(0x8070) && !ticks(0x8078) && !ticks(0x8068));    // the PLL is not changed under clocks that run from it
     seen[0] = seen[1] = seen[2] = seen[3] = seen[4] = 0;
     phy.channel = true;                                            // its power word switches the side channel on with the rest
@@ -342,6 +347,7 @@ static void timing(uint8_t *d, uint32_t khz, unsigned w, unsigned hb, unsigned h
 static void sum(uint8_t *b) { uint8_t s = 0; for (unsigned n = 0; n < 127; ++n) s = uint8_t(s + b[n]); b[127] = uint8_t(0 - s); }
 
 // A start with the owner's display plugged into port 1: 3840 x 2160 at 59.998 Hz, four lanes, the plug reversed, pin assignment C.
+static unsigned plugWay = SURFACE_TYPEC_REVERSED;
 static void begin(unsigned lanesUse = SURFACE_TYPEC_DP4)
 {
     regs.clear(); lines.clear(); aux = {}; phy = {}; model = {}; now_ms = 60000; micro = announcedAt = 0; acknowledged = 0;
@@ -366,10 +372,11 @@ static void begin(unsigned lanesUse = SURFACE_TYPEC_DP4)
     g->walked = 0x1f;                                              // as the thread sets it: every kind of step has run on the device
     surface_dp_probe();
     Port &p = g->port[1];
-    p.report = {1, SURFACE_TYPEC_REVERSED, uint8_t(lanesUse), 1, 'C', 1, 0, 0xff01};
+    p.report = {1, uint8_t(plugWay), uint8_t(lanesUse), 1, 'C', 1, 0, 0xff01};
     p.reported = p.waiting = true;
     p.reports = 1;
 }
+static unsigned times(const char *t) { unsigned n = 0; for (size_t at = lines.find(t); at != std::string::npos; at = lines.find(t, at + 1)) ++n; return n; }
 static void unplug()
 {
     Port &p = g->port[1];
@@ -528,6 +535,61 @@ int main()
     }
     unplug();
     allOff(true);
+
+    //    The plug reversed on a board where the lanes then arrive end for end (what build f5f933c met): the first training finds the
+    //    clock and not the symbols, the next turn of the lanes trains, and it is kept: searched once, used for every way; the plug
+    //    pulled forgets it.
+    begin();
+    model.half = true;
+    model.order = 0x1b;
+    handle(1, true);
+    {
+        Port &p = g->port[1];
+        assert(p.lit && said("try 1, 4 lanes at 5.40 Gbit/s: the display found the clock and not the symbols") && times("the plug is reversed and the link did not train") == 2);
+        assert(said("the link trains with the PHY's word for the way round as Linux has it and the controller's lane order 1b") && said("Way 2 stays: a whole picture arrives with it"));
+        assert(p.turn == 2 && p.turned && regs[kPort1 + 0x1038] == 0x1b && phy.other == 0 && p.rate == 540 && p.width == 4);
+        unplug();
+        assert(!p.turn && !p.turned);
+        allOff(true);
+    }
+    //    The same with the PHY's own word the other way and the controller's order left: the fourth turn. And the likeliest one, the
+    //    two lanes of each pair changed, is found at the first new try.
+    begin();
+    model.other = 1;
+    handle(1, true);
+    assert(g->port[1].lit && times("the plug is reversed and the link did not train") == 3 && said("at the other value and the controller's lane order e4") && g->port[1].turn == 3 && phy.other == 1);
+    assert(said("Way 2 stays") && regs[kPort1 + 0x1038] == 0xe4);
+    unplug();
+    allOff(true);
+    begin();
+    model.order = 0xb1;
+    handle(1, true);
+    assert(g->port[1].lit && times("the plug is reversed and the link did not train") == 1 && g->port[1].turn == 1 && regs[kPort1 + 0x1038] == 0xb1 && said("Way 2 stays"));
+    unplug();
+    allOff(true);
+    //    Nothing lines the lanes up: all eight are tried at each rate, said, and the link is given up as before.
+    begin();
+    model.noTurn = true;
+    handle(1, true);
+    assert(!g->port[1].lit && times("no turn of the lanes trains the link at this rate: back to Linux's") >= 1 && said("the measuring way did not come up") && !g->port[1].turn && !model.pictures);
+    allOff(false);
+    unplug();
+    allOff(true);
+    //    The plug the first way round: no turn is ever tried, whatever a reversed one would need.
+    plugWay = SURFACE_TYPEC_NORMAL;
+    begin();
+    model.order = 0x1b;
+    handle(1, true);
+    assert(g->port[1].lit && !said("the plug is reversed") && regs[kPort1 + 0x1038] == 0xe4 && !g->port[1].turn && said("Way 2 stays") && phy.reversed == 0);
+    unplug();
+    allOff(true);
+    begin();                                                       // and a link that does not train at first with that plug is not a reason either
+    model.fastest = 270;
+    handle(1, true);
+    assert(g->port[1].lit && g->port[1].rate == 270 && !said("the plug is reversed") && !said("no turn of the lanes") && regs[kPort1 + 0x1038] == 0xe4);
+    unplug();
+    allOff(true);
+    plugWay = SURFACE_TYPEC_REVERSED;
 
     // 7. The PLL does not lock: a status that did not come is said, and what ends the try is the display clock block not taking the
     //    PLL's clock. Nothing of the controller's link is touched, everything is off, the display stays asked.

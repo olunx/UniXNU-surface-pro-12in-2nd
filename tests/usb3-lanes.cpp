@@ -190,6 +190,9 @@ int main() {
                 assert(surface_usb3_dp_levels(index_, r.rate, 3, 3) == 2 && surface_usb3_dp_levels(index_, r.rate, 4, 0) == 2 && regs[base + 0x4000 + 0x70] == level);
                 surface_usb3_dp_lanes_off(index_);                                                  // between two tries: the lanes stay DisplayPort's
                 assert(regs[base + 0x2400 + 0x18] == 0x02 && surface_usb3_start(index_, way) == 9);
+                // Asked to give the DisplayPort block the other word for the way round than Linux gives it for this plug: that word alone changes.
+                assert(surface_usb3_dp_lanes(index_, way | 2, 4, r.rate, seen) == 0 && regs[base + 0x2400 + 0x1c] == (way ? 0x5c : 0x4c) && regs[base + 0x2400 + 0x18] == 0x7d);
+                surface_usb3_dp_lanes_off(index_);
                 regs[base + 0x2000 + 0x118] = 0;
                 hardware();
             }
