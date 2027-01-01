@@ -67,6 +67,8 @@ struct surface_backlight {
 int surface_backlight_look(struct surface_backlight *light, struct surface_spmi *bus);
 /* A pulse width, kept within least..most. */
 int surface_backlight_set(struct surface_backlight *light, uint32_t value);
+/* No pulse at all, for a display that sleeps; `value` stays what it was, and the next surface_backlight_set lights the panel again. */
+int surface_backlight_out(struct surface_backlight *light);
 /* 0 to 100 for the eye: the pulse width grows with the square. */
 uint32_t surface_backlight_percent(const struct surface_backlight *light);
 uint32_t surface_backlight_for_percent(const struct surface_backlight *light, uint32_t percent);

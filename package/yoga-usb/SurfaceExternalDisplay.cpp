@@ -202,7 +202,7 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
     uint32_t activeTimingID;
     uint32_t activeWidth;               // what macOS is told and draws at: the picture's size, or the chosen one of `modes`
     uint32_t activeHeight;
-    // kern.surface_screen_sizes (2027-01-01, not run on the device yet): the sizes macOS may choose between, the first the one it
+    // kern.surface_screen_sizes (2027-01-01; 4608 x 2592 ran on build 41acc4f): the sizes macOS may choose between, the first the one it
     // starts with. More than one: macOS draws at the chosen size and the copy fits the frame onto the display's picture
     // (surface_screen_copy.h). The largest comes first, because on the built-in screen a size above the start's could not be
     // switched to (SurfaceScale.h). One: the picture's own, as before.
@@ -343,7 +343,10 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
         auto offer = [&](uint32_t mw, uint32_t mh) {
             if (modeCount < 4u) { modes[modeCount][0] = mw; modes[modeCount][1] = mh; ++modeCount; }
         };
-        if (surface_screen_sizes == 1 && w >= 1920u && h >= 1080u) {
+        // Nothing said: on offer in the start under test, not in an entry of the menu (surface-entry=) until the largest has run too.
+        char entry[16];
+        const bool larger = surface_screen_sizes < 0 ? !PE_parse_boot_argn("surface-entry", entry, sizeof(entry)) : surface_screen_sizes == 1;
+        if (larger && w >= 1920u && h >= 1080u) {
             static const uint32_t scale[][2] = {{4, 3}, {6, 5}};
             for (const auto &k : scale) {
                 const uint32_t mw = w / k[1] * k[0], mh = h / k[1] * k[0];
@@ -755,32 +758,54 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
             fitTo = pictureWidth;
         }
         const uint64_t began = mach_absolute_time();
-        IOMemoryMap *view = memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
-        if (view && view->getVirtualAddress() && view->getLength() >= allocBytes && (!half || table) && pictureWidth && pictureHeight && sized && (!fit || (fitWork && fitColumn)) &&
-            fromWidth <= surfaceScale::kMost && fromHeight <= surfaceScale::kMost && pictureWidth <= surfaceScale::kMost &&
-            srcStride >= static_cast<uint64_t>(fromWidth) * pixel && screen.stride >= rowBytes &&
-            srcStride * (fromHeight - 1u) + static_cast<uint64_t>(fromWidth) * pixel <= view->getLength() &&
+        // A frame of up to 96 MiB is mapped in one piece. The largest size's is 118 million bytes, and the kernel did not map that (build
+        // 41acc4f: every one of its frames ended after 5 microseconds without a copy, and the screen stayed black; 95 million went): such
+        // a frame is copied in parts, each with its own rows mapped.
+        const uint64_t frameBytes = srcStride * (fromHeight - 1u) + static_cast<uint64_t>(fromWidth) * pixel, length = memory->getLength();
+        const unsigned parts = frameBytes > (96ull << 20) ? static_cast<unsigned>((frameBytes + (48ull << 20) - 1) / (48ull << 20)) : 1u;
+        unsigned failed = 0;
+        if ((!half || table) && pictureWidth && pictureHeight && sized && (!fit || (fitWork && fitColumn)) && fromWidth <= surfaceScale::kMost && fromHeight <= surfaceScale::kMost &&
+            pictureWidth <= surfaceScale::kMost && srcStride >= static_cast<uint64_t>(fromWidth) * pixel && screen.stride >= rowBytes && frameBytes <= length && parts <= pictureHeight / 16u &&
             static_cast<uint64_t>(screen.stride) * (pictureHeight - 1u) + rowBytes <= room) {
-            const uint8_t *src = reinterpret_cast<const uint8_t *>(view->getVirtualAddress());
-            const uint64_t middle = static_cast<uint64_t>(fromHeight / 2u) * srcStride + static_cast<uint64_t>(fromWidth / 2u) * pixel;
-            const surfaceScreenCopy::Job job = {src, dst, srcStride, screen.stride, pictureWidth, pictureHeight, half, table, fit ? fromWidth : 0u, fit ? fromHeight : 0u, fitWork, fitColumn};
-            if (helpers && gCrew.lock && gCrew.helpers) {
-                // The frame in slices of rows, by this thread and the helpers: each clears the cache for its rows and converts them.
-                surfaceScreenCopy::run(gCrew, job, helpers);
-            } else {
-                surfaceScreenCopy::rows(job, 0, pictureHeight);                 // one thread, as before
-            }
             ok = true;
-            if (middle + 8u <= view->getLength()) {         // the middle pixel, as given and as shown, for the log
-                uint32_t given[2] = {}, shownAs = 0;
-                memcpy(given, src + middle, pixel);
-                memcpy(&shownAs, dst + static_cast<uint64_t>(pictureHeight / 2u) * screen.stride + static_cast<uint64_t>(pictureWidth / 2u) * 4u, 4);
-                gStats[17] = given[0];
-                gStats[18] = given[1];
-                gStats[19] = shownAs;
+            for (unsigned part = 0; part < parts && ok; ++part) {
+                surfaceScreenCopy::Job job = {nullptr, dst, srcStride, screen.stride, pictureWidth, pictureHeight, half, table, fit ? fromWidth : 0u, fit ? fromHeight : 0u, fitWork, fitColumn,
+                                              pictureHeight / parts * part, part + 1u == parts ? pictureHeight : pictureHeight / parts * (part + 1u)};
+                uint32_t first = 0, count = 0;
+                surfaceScreenCopy::sourceRows(job, job.from, job.to, &first, &count);
+                const uint64_t at = (srcStride * first) & ~0x3fffull, end = srcStride * (first + count - 1u) + static_cast<uint64_t>(fromWidth) * pixel;
+                IOMemoryMap *view = parts == 1u ? memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache)
+                                                : memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache, static_cast<mach_vm_size_t>(at),
+                                                                              static_cast<mach_vm_size_t>((end + 0x3fff < length ? (end + 0x3fff) & ~0x3fffull : length) - at));
+                const uint64_t begins = parts == 1u ? 0 : at;
+                ok = view && view->getVirtualAddress() && end <= begins + view->getLength();
+                if (!ok) failed = part + 1u;
+                else {
+                    job.src = reinterpret_cast<const uint8_t *>(view->getVirtualAddress() - begins);
+                    if (helpers && gCrew.lock && gCrew.helpers) {
+                        // The frame in slices of rows, by this thread and the helpers: each clears the cache for its rows and converts them.
+                        surfaceScreenCopy::run(gCrew, job, helpers);
+                    } else {
+                        surfaceScreenCopy::rows(job, job.from, job.to);         // one thread, as before
+                    }
+                    const uint64_t middle = static_cast<uint64_t>(fromHeight / 2u) * srcStride + static_cast<uint64_t>(fromWidth / 2u) * pixel;
+                    if (middle >= srcStride * first && middle + 8u <= end) {    // the middle pixel, as given and as shown, for the log
+                        uint32_t given[2] = {}, shownAs = 0;
+                        memcpy(given, job.src + middle, pixel);
+                        memcpy(&shownAs, dst + static_cast<uint64_t>(pictureHeight / 2u) * screen.stride + static_cast<uint64_t>(pictureWidth / 2u) * 4u, 4);
+                        gStats[17] = given[0];
+                        gStats[18] = given[1];
+                        gStats[19] = shownAs;
+                    }
+                }
+                OSSafeReleaseNULL(view);
             }
         }
-        OSSafeReleaseNULL(view);
+        if (!ok) {
+            static uint32_t lost;
+            if (++lost <= 8) IOLog("Surface screen: a frame of %u x %u could not be copied: %llu of %llu bytes, %u part(s), part %u not mapped (%u times)\n", fromWidth, fromHeight, frameBytes,
+                                   length, parts, failed, lost);
+        }
         gStats[16] = fmt;
         gStats[21] = tone | (gCrew.lock && gCrew.helpers ? helpers : 0u) << 4;
         gStats[22] = static_cast<uint32_t>(srcStride);

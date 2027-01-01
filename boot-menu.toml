@@ -79,8 +79,10 @@ remove = ["surface-on"]
 # After build e40043d on the device (boots 46 and 47): the volume button that is known and the processor's speed by the load are every day's too.
 # 2026-12-31, after builds 2dcf9b2 and a042203 on the device (the owner: everything tested goes into the everyday entry): native Metal is
 # every day's too (three builds in the start without a key, nothing garbled). The sensors, the other port's fast lanes, level 3 of the
-# sleep, 6 GHz, both volume buttons and 5G's name are the drivers' defaults now and named nowhere (board.toml tells why). What this entry
-# does not have is what is under test in the start without a key (dp:5), and the looks that belong to that start (the GPU's self-check and
+# sleep, 6 GHz, both volume buttons and 5G's name are the drivers' defaults now and named nowhere (board.toml tells why). 2027-01-01, after
+# build 41acc4f on the device (the owner: what passed goes into the everyday entry, then the internal disk): so are the external display and
+# the other port under macOS's own USB driver. What this entry does not have is what is under test in the start without a key (the larger
+# sizes of the external display, SurfaceExternalDisplay.cpp), and the looks that belong to that start (the GPU's self-check and
 # the plugin's log, tools/build-wifi-log.py).
 add = ["surface-on=wifi:4,5g:3,audio:9,id,perf:6,metal:1"]
 

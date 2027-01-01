@@ -144,7 +144,7 @@ int surface_backlight_look(struct surface_backlight *light, struct surface_spmi 
     return SURFACE_BACKLIGHT_OK;
 }
 
-int surface_backlight_set(struct surface_backlight *light, uint32_t value)
+static int pulse(struct surface_backlight *light, uint32_t value)
 {
     uint8_t bytes[2], back[2] = {0, 0};
     const uint8_t sync = 1;
@@ -154,8 +154,6 @@ int surface_backlight_set(struct surface_backlight *light, uint32_t value)
         ++light->refused;
         return light->error ? light->error : SURFACE_BACKLIGHT_IDLE;
     }
-    if (value < light->least) value = light->least;
-    if (value > light->most) value = light->most;
     bytes[0] = (uint8_t)value;
     bytes[1] = (uint8_t)(value >> 8);
     if (!(result = surface_spmi_write(light->bus, light->channel, kValue, bytes, 2)) &&
@@ -167,10 +165,21 @@ int surface_backlight_set(struct surface_backlight *light, uint32_t value)
         light->error = result;
         return result;
     }
-    light->value = (uint16_t)value;
     ++light->sets;
     return SURFACE_BACKLIGHT_OK;
 }
+
+int surface_backlight_set(struct surface_backlight *light, uint32_t value)
+{
+    int result;
+    if (value < light->least) value = light->least;
+    if (value > light->most) value = light->most;
+    result = pulse(light, value);
+    if (!result) light->value = (uint16_t)value;
+    return result;
+}
+
+int surface_backlight_out(struct surface_backlight *light) { return pulse(light, 0); }
 
 static uint32_t root(uint64_t v)
 {

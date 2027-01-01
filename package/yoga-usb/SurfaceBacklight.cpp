@@ -42,6 +42,7 @@ int surface_backlight_get(void);
 int surface_backlight_ask(int percent);
 void surface_backlight_resized(void);                       // the display driver (scripts/build-yoga-display.py): a size has just been chosen
 void surface_sleep_light(int on);                           // SurfaceSleep.cpp: the panel's light by its pin
+uint32_t surface_sleep_display_dark(void);                  // and whether it is out for the display's own sleep
 }
 
 namespace {
@@ -94,6 +95,53 @@ bool openWindows()
         }
     }
     return true;
+}
+
+// The display's own sleep, the rest of it (2027-01-01). Build 41acc4f, the owner: with `pmset displaysleepnow` the built-in screen only went
+// dimmer and its picture stayed, though the pin had been set low: most likely the pin does not put this panel's light out and what he saw is the least
+// brightness. So while the display sleeps the pulse goes to nothing and the picture to black, and both come back with the light. The picture
+// is macOS's last one, kept in ordinary memory. What macOS has drawn by then stays: its pixels are never all zero (the fourth byte is ff),
+// so a word that is still zero is one of these, and gets what was there.
+struct Panel { uint32_t *kept; volatile uint32_t *screen; IOMemoryMap *map; uint64_t bytes; bool out, pulse; } gPanel;
+void panelOut()
+{
+    Panel &p = gPanel;
+    PE_Video v = {};
+    p.out = true;
+    p.pulse = surface_backlight_out(&gLight) == SURFACE_BACKLIGHT_OK;
+    if (!PE_current_console(&v) && v.v_baseAddr && !(v.v_baseAddr & 4095) && v.v_depth == 32 && v.v_rowBytes >= v.v_width * 4 && v.v_height && v.v_height <= 8192 && v.v_rowBytes <= 32768) {
+        p.bytes = (static_cast<uint64_t>(v.v_rowBytes) * v.v_height + 4095) & ~4095ull;
+        IODeviceMemory *memory = IODeviceMemory::withRange(v.v_baseAddr, p.bytes);
+        p.map = memory ? memory->map(kIOMapAnywhere | kIOMapWriteCombineCache) : nullptr;
+        if (memory) memory->release();
+        p.screen = p.map ? reinterpret_cast<volatile uint32_t *>(p.map->getVirtualAddress()) : nullptr;
+        p.kept = p.screen ? static_cast<uint32_t *>(IOMallocData(p.bytes)) : nullptr;
+    }
+    if (p.kept) {
+        memcpy(p.kept, const_cast<const uint32_t *>(p.screen), p.bytes);
+        bzero(const_cast<uint32_t *>(p.screen), p.bytes);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    static uint32_t told;
+    if (++told <= 4) IOLog("Surface backlight: the display sleeps: the panel's pulse %s, its picture %s (%u times)\n", p.pulse ? "off" : "NOT off", p.kept ? "black" : "left as it is", told);
+}
+void panelBack()
+{
+    Panel &p = gPanel;
+    bool drawn = false;
+    if (p.kept) {
+        for (uint64_t at = 0; at < p.bytes / 4 && !drawn; at += 509) drawn = p.screen[at] != 0;                   // a prime: every column and row is met
+        if (!drawn) memcpy(const_cast<uint32_t *>(p.screen), p.kept, p.bytes);
+        else for (uint64_t at = 0; at < p.bytes / 4; ++at) if (!p.screen[at]) p.screen[at] = p.kept[at];
+        __asm__ volatile("dsb sy" ::: "memory");
+        IOFreeData(p.kept, p.bytes);
+    }
+    if (p.map) p.map->release();
+    const int lit = surface_backlight_set(&gLight, gLight.value);
+    static uint32_t told;
+    if (++told <= 4) IOLog("Surface backlight: the display is awake: the panel's picture %s, its pulse %u of %u (%d) (%u times)\n", !p.kept ? "was left as it is" : drawn ? "is a new one of macOS's" : "is back",
+                           gLight.value, gLight.most, lit, told);
+    p = Panel{};
 }
 
 void ask(uint32_t width, Asker who)
@@ -259,17 +307,25 @@ void body(void *, wait_result_t)
     if (gLevel >= 3) publish();
     for (;;) {
         IOLockLock(gLock);
-        while (!(gPending >> 63)) IOLockSleep(gLock, &gPending, THREAD_UNINT);
+        while (!(gPending >> 63) && !gPanel.out) IOLockSleep(gLock, &gPending, THREAD_UNINT);
         const uint64_t taken = gPending;
         gPending = 0;
         IOLockUnlock(gLock);
-        const int result = surface_backlight_set(&gLight, uint32_t(taken & 0xffff));
+        if (gPanel.out && !surface_sleep_display_dark()) panelBack();      // whoever put the light on again: macOS, a key, a wake of the system
+        if (!(taken >> 63)) {                                   // dark, and nothing asked: looked at ten times a second
+            IOSleep(100);
+            continue;
+        }
+        // Dark already: macOS's requests on the way (its light would be on again before a brightness above nothing) light nothing.
+        const int result = gPanel.out ? SURFACE_BACKLIGHT_OK : surface_backlight_set(&gLight, uint32_t(taken & 0xffff));
         __atomic_store_n(&gShown, gLight.value, __ATOMIC_RELEASE);
         const uint32_t n = __atomic_add_fetch(&gAsked, 1, __ATOMIC_RELAXED);
         if (n <= 8 || !(n & (n - 1)) || (result && (gLight.failures <= 8 || !(gLight.failures & (gLight.failures - 1)))))
             IOLog("Surface backlight: request %u, by %s: width %u, now %u of %u, result %d (status %x); set %u, failed %u, asked to go dark %u\n", n,
                   kAskers[taken >> 16 & 1], unsigned(taken & 0xffff), gLight.value, gLight.most, result, gBus.status, gLight.sets, gLight.failures,
                   __atomic_load_n(&gDark, __ATOMIC_RELAXED));
+        // macOS asks for nothing (surface_sleep_light has noted it before this request) or for another brightness while it is dark.
+        if (!gPanel.out && surface_sleep_display_dark()) panelOut();
     }
 }
 }  // namespace

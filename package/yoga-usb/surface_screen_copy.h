@@ -32,6 +32,9 @@ struct Job {
     uint32_t srcWidth, srcHeight;
     uint32_t *work;             // working lines: kWorkWords words for each thread that may take part, thread 0's first
     const uint32_t *column;     // for each column of the picture, its place in a frame's row in 1/256 pixels (columns())
+    // Rows from..to (to not included) of the picture alone; to 0: all of them. src is always where the frame's first row would be: a
+    // frame too large to be mapped in one piece is copied in parts, with only the rows below mapped (sourceRows()).
+    uint32_t from, to;
 };
 
 constexpr uint32_t kWorkWords = 3u * surfaceScale::kMost;      // two converted rows of the frame and their blend
@@ -42,6 +45,19 @@ inline bool fitted(const Job &j) { return j.srcWidth && j.srcHeight && (j.srcWid
 inline void columns(uint32_t *column, uint32_t srcWidth, uint32_t width)
 {
     for (uint32_t x = 0; x < width; ++x) column[x] = surfaceScale::position(x, srcWidth, width);
+}
+
+// The rows of the frame that rows from..to of the picture are made of: the first, and how many.
+inline void sourceRows(const Job &j, uint32_t from, uint32_t to, uint32_t *first, uint32_t *count)
+{
+    if (!fitted(j)) {
+        *first = from;
+        *count = to - from;
+        return;
+    }
+    const uint32_t end = surfaceScale::position(to - 1u, j.srcHeight, j.height);
+    *first = surfaceScale::position(from, j.srcHeight, j.height) >> 8;
+    *count = (end >> 8) + ((end & 255u) ? 1u : 0u) + 1u - *first;
 }
 
 // One row of a frame as the buffer's pixels.
@@ -74,10 +90,9 @@ inline void convert(const Job &j, const uint8_t *line, uint32_t *out, uint32_t w
 inline void fit(const Job &j, unsigned who, uint32_t from, uint32_t to)
 {
     const uint32_t pixel = j.half ? 8u : 4u;
-    const uint32_t first = surfaceScale::position(from, j.srcHeight, j.height) >> 8;
-    const uint32_t end = surfaceScale::position(to - 1u, j.srcHeight, j.height);
-    const uint32_t last = (end >> 8) + ((end & 255u) ? 1u : 0u);
-    const uint64_t bytes = static_cast<uint64_t>(last - first) * j.srcStride + static_cast<uint64_t>(j.srcWidth) * pixel;
+    uint32_t first = 0, count = 0;
+    sourceRows(j, from, to, &first, &count);
+    const uint64_t bytes = static_cast<uint64_t>(count - 1u) * j.srcStride + static_cast<uint64_t>(j.srcWidth) * pixel;
     flush_dcache64(static_cast<addr64_t>(reinterpret_cast<uintptr_t>(j.src + first * j.srcStride)), static_cast<unsigned>(bytes), 0);
     uint32_t *const mine = j.work + static_cast<size_t>(who) * kWorkWords;
     uint32_t *const kept[2] = {mine, mine + surfaceScale::kMost}, *const line = mine + 2u * surfaceScale::kMost;
@@ -137,8 +152,8 @@ inline bool claim(Crew &c, unsigned who, Job *job, uint32_t *from, uint32_t *to)
     if (who > c.allowed || c.next >= c.slices) return false;
     const uint32_t slice = c.next++;
     *job = c.job;
-    *from = slice * c.each;
-    *to = slice + 1u == c.slices ? c.job.height : *from + c.each;
+    *from = c.job.from + slice * c.each;
+    *to = slice + 1u == c.slices ? c.job.to : *from + c.each;
     if (who < 8u) ++c.took[who];
     return true;
 }
@@ -150,8 +165,10 @@ inline void run(Crew &c, const Job &job, uint32_t allowed)
     uint32_t from = 0, to = 0;
     IOLockLock(c.lock);
     c.job = job;
-    c.each = job.height / 24u > 16u ? job.height / 24u : 16u;
-    c.slices = (job.height + c.each - 1u) / c.each;
+    if (!c.job.to) c.job.to = job.height;
+    const uint32_t all = c.job.to - c.job.from;
+    c.each = all / 24u > 16u ? all / 24u : 16u;
+    c.slices = (all + c.each - 1u) / c.each;
     c.next = 0;
     c.left = c.slices;
     c.allowed = allowed < c.helpers ? allowed : c.helpers;

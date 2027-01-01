@@ -111,7 +111,7 @@ int main()
                             memcpy(want.data() + y * dstStride + x * 4, out, 4);
                         }
                     }
-                    const Job job = {src.data(), dst.data(), srcStride, dstStride, size.width, size.height, isHalf, isHalf ? half.data() : kind == 2 ? byte.data() : nullptr, 0, 0, nullptr, nullptr};
+                    const Job job = {src.data(), dst.data(), srcStride, dstStride, size.width, size.height, isHalf, isHalf ? half.data() : kind == 2 ? byte.data() : nullptr, 0, 0, nullptr, nullptr, 0, 0};
                     uint32_t before[8];
                     pthread_mutex_lock(&lock.mutex);
                     memcpy(before, crew.took, sizeof(before));
@@ -149,7 +149,7 @@ int main()
     const struct { uint32_t srcWidth, srcHeight, width, height, srcPad, dstPad; unsigned times; } fits[] = {
         {5120, 2880, 3840, 2160, 0, 0, 1}, {4608, 2592, 3840, 2160, 64, 0, 1}, {1920, 1080, 3840, 2160, 0, 0, 1}, {640, 360, 480, 270, 12, 8, 12},
         {333, 77, 200, 50, 4, 4, 12}, {100, 40, 100, 30, 0, 0, 12}, {64, 64, 128, 128, 0, 4, 12}, {9, 3, 7, 1, 0, 0, 12}, {8192, 20, 4096, 17, 0, 0, 3}};
-    unsigned fitJobs = 0;
+    unsigned fitJobs = 0, partJobs = 0;
     std::vector<uint32_t> work((kHelpers + 1) * static_cast<size_t>(kWorkWords) + 2), column(surfaceScale::kMost + 2);
     surfaceScale::Lines *lines = static_cast<surfaceScale::Lines *>(calloc(1, sizeof(surfaceScale::Lines)));
     assert(lines);
@@ -191,7 +191,7 @@ int main()
                     work.front() = work.back() = column.front() = column.back() = 0x5eed5eed;   // nothing is written before or behind the working lines
                     columns(column.data() + 1, size.srcWidth, size.width);
                     const Job job = {src.data(), dst.data(), srcStride, dstStride, size.width, size.height, isHalf, isHalf ? half.data() : kind == 2 ? byte.data() : nullptr,
-                                     size.srcWidth, size.srcHeight, work.data() + 1, column.data() + 1};
+                                     size.srcWidth, size.srcHeight, work.data() + 1, column.data() + 1, 0, 0};
                     assert(fitted(job));
                     cleared = 0;
                     run(crew, job, allowed);
@@ -200,6 +200,31 @@ int main()
                     pthread_mutex_lock(&lock.mutex);
                     assert(!crew.left && !crew.slices);
                     pthread_mutex_unlock(&lock.mutex);
+                    // The same picture in parts, as of a frame too large to be mapped whole: each part is given a copy of nothing but the
+                    // rows sourceRows names, at the very end of its memory, so a row too many would be read from outside it.
+                    if (size.height >= 48) {
+                        memset(dst.data(), 0xa5, dst.size());
+                        const unsigned parts = 3;
+                        for (unsigned part = 0; part < parts; ++part) {
+                            Job some = job;
+                            some.from = size.height / parts * part;
+                            some.to = part + 1 == parts ? size.height : size.height / parts * (part + 1);
+                            uint32_t first = 0, count = 0;
+                            sourceRows(some, some.from, some.to, &first, &count);
+                            assert(count && first + count <= size.srcHeight && (part || !first) && (part + 1 < parts || first + count == size.srcHeight));
+                            const size_t at = static_cast<size_t>(srcStride * first), bytes = static_cast<size_t>(srcStride * (count - 1u) + static_cast<uint64_t>(size.srcWidth) * pixel);
+                            std::vector<uint8_t> window(src.begin() + static_cast<ptrdiff_t>(at), src.begin() + static_cast<ptrdiff_t>(at + bytes));
+                            window.shrink_to_fit();
+                            srcFrom = window.data();
+                            srcTo = window.data() + window.size();
+                            some.src = reinterpret_cast<const uint8_t *>(reinterpret_cast<uintptr_t>(window.data()) - at);
+                            run(crew, some, allowed);
+                            ++partJobs;
+                        }
+                        srcFrom = src.data();
+                        srcTo = src.data() + src.size();
+                        assert(!memcmp(dst.data(), want.data(), dst.size()));
+                    }
                     ++fitJobs;
                 }
             }
@@ -208,10 +233,10 @@ int main()
     free(lines);
     // A frame of the picture's own size with the sizes named is the plain copy.
     {
-        const Job same = {nullptr, nullptr, 0, 0, 3840, 2160, true, nullptr, 3840, 2160, nullptr, nullptr};
+        const Job same = {nullptr, nullptr, 0, 0, 3840, 2160, true, nullptr, 3840, 2160, nullptr, nullptr, 0, 0};
         assert(!fitted(same));
     }
-    assert(helped && fitJobs);                              // the helpers did take part
+    assert(helped && fitJobs && partJobs);                              // the helpers did take part
     IOLockLock(&lock);
     crew.quit = true;
     IOLockWakeup(&lock, &crew.next, false);

@@ -37,6 +37,14 @@ ROOT = {
     'app_image_sha256': 'dce4486e4d8e380b32fff4500e10c60cd97ede2dccfa8a5e2b63f7a85d31a326',
 }
 
+# Apple's own drivers for what is plugged into USB and is no disk, camera or input device (2027-01-01, build 41acc4f on the device: the owner's
+# display gave its camera, and neither its speakers nor its microphone: the driver for USB sound was not in the image, and there is no
+# second collection on this system to load one from). With these seven the image has eleven more, their own dependencies with them
+# (IOAudioFamily, usb.cdc, usb.networking, usb.serial): sound, and the network plugs of docks. None of them needs a name this kernel lacks.
+# onepluspad-2pro-macos (github.com/yzddmr6, 1.0.0, 4c19514f) keeps the sound driver in its collection too (kernel/config/desktop-kc-keep.txt).
+USB = ['com.apple.driver.AppleUSBAudio', 'com.apple.driver.usb.cdc.ncm', 'com.apple.driver.usb.cdc.ecm', 'com.apple.driver.usb.cdc.acm',
+       'com.apple.driver.usb.realtek8153patcher', 'com.apple.driver.usb.ethernet.asix', 'com.apple.driver.usb.AppleUSBHostiOSDevice']
+
 
 def swap(text, old, new, times):
     if text.count(old) != times:
@@ -56,7 +64,11 @@ def convert(text):
     for key, value in ROOT.items():
         if key != 'os_volume_uuid':
             text = swap(text, was['root'][key], value, 1)
+    first = '"!com.apple.driver.AppleOnboardSerial"'
+    text = swap(text, first, ', '.join(f'"{name}"' for name in USB) + ', ' + first, 1)
     now = tomllib.loads(text)
+    if sorted(now['kernel']['prelink']['roots']) != sorted(was['kernel']['prelink']['roots'] + USB) or len(set(now['kernel']['prelink']['roots'])) != len(now['kernel']['prelink']['roots']):
+        raise SystemExit('the drivers for USB sound and network are not in the image once each: the framework\'s list has changed')
     if now['root'] != ROOT or (now['ipsw']['version'], now['ipsw']['build']) != (VERSION, BUILD):
         raise SystemExit('the converted description does not read back as written')
     return text

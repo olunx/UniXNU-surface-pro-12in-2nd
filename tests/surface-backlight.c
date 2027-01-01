@@ -169,6 +169,9 @@ int main(void)
     assert(surface_backlight_set(&light, 3000) == SURFACE_BACKLIGHT_MISMATCH && light.value == 2000 && light.failures == 3);
     forgetful = 0;
     assert(surface_backlight_set(&light, 3000) == 0 && light.value == 3000);
+    /* The panel dark for the display's own sleep: no pulse, the brightness remembered, and the next one set lights it again. */
+    assert(surface_backlight_out(&light) == 0 && light.value == 3000 && !chip[0xe8][0x44] && !chip[0xe8][0x45]);
+    assert(surface_backlight_set(&light, light.value) == 0 && chip[0xe8][0x44] == (3000 & 255) && chip[0xe8][0x45] == 3000 >> 8);
 
     /* What it must leave alone. */
     machine(); owner[9] = 1;                                /* only another side may write */

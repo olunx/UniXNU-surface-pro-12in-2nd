@@ -2032,7 +2032,11 @@ bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_d
         return false;
     }
     if (p.lanes) down(n, true);
-    draw(m.width, m.height, 0, 2);
+    // The bars prove a way that has not run yet: the display's sums say whether they arrive, which takes some seconds. On four lanes at
+    // 5.4 Gbit/s that is done (builds 85d1f10 to 41acc4f, every plug): black from the start, and macOS gets the display at once.
+    const bool proven = plan.lanes == 4 && surface_dp_rate_of(p.abilities.rate) == 540 && two;
+    if (proven) bzero(const_cast<uint32_t *>(g->canvas), static_cast<size_t>(bytes * buffers));
+    else draw(m.width, m.height, 0, 2);
     p.memory.address = static_cast<uint32_t>(dpu::kSpare);
     p.memory.stride = static_cast<uint32_t>(m.width) * 4;
     p.memory.pair = two;
@@ -2058,7 +2062,11 @@ bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_d
     // The owner's display gives no sums for the first seconds of a link's first picture: one look after three and a half
     // seconds, and one more two seconds on when it had none.
     Seen seen = {};
-    for (unsigned look = 0; look < 2 && !seen.there; ++look) {
+    if (proven) {                                           // black gives no sums worth a look: the link, the unit and the frames' rate are looked at
+        uint8_t status[6] = {};
+        seen.holds = get(io, p, 0x202, status, 6) && surface_dp_equalized(status, p.width);
+    }
+    for (unsigned look = 0; look < 2 && !seen.there && !proven; ++look) {
         IOSleep(look ? 2000 : 3000);
         seen = memLook(n, look);
         if (!seen.holds) break;
@@ -2068,13 +2076,13 @@ bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_d
     const bool wrong = seen.there && !seen.equal && !seen.turned;
     const bool runs = seen.holds && !p.faults && !fault && pace * 100ull >= p.refresh * 95ull && pace * 100ull <= p.refresh * 105ull && !wrong;
     IOLog("Surface DP: port %u: the screen's picture: %u.%03u frames a second of %u.%03u; the link %s; unit faults %x; the display's sums %s: %s\n", n, pace / 1000, pace % 1000,
-          p.refresh / 1000, p.refresh % 1000, seen.holds ? "holds" : "does NOT hold", fault, !seen.there ? "were not there" : wrong ? "are NOT the picture's" : "are the picture's",
+          p.refresh / 1000, p.refresh % 1000, seen.holds ? "holds" : "does NOT hold", fault, proven ? "are not waited for" : !seen.there ? "were not there" : wrong ? "are NOT the picture's" : "are the picture's",
           runs ? "runs" : "does NOT run");
     if (!runs) {
         down(n, true);
         return false;
     }
-    bzero(const_cast<uint32_t *>(g->canvas), static_cast<size_t>(bytes * buffers));
+    if (!proven) bzero(const_cast<uint32_t *>(g->canvas), static_cast<size_t>(bytes * buffers));
     surface_dp_screen &is = g->screen.is;
     bzero(&is, sizeof(is));
     is.picture = m;
@@ -2595,7 +2603,8 @@ extern "C" void surface_dp_screen_power(int on)
 
 extern "C" void surface_dp_probe(void)
 {
-    const unsigned wanted = surfaceSwitch("dp");
+    // Without a word: all of it, in every start (2027-01-01, after builds 85d1f10 to 41acc4f on the device); surface-dp=0 is none of it.
+    const unsigned wanted = surfaceSwitch("dp", 5);
     if (!wanted) return;
     surface_dp_stage = wanted > 5 ? 5 : static_cast<int>(wanted);
     surface_dp_try = static_cast<int>(surfaceSwitch("dptry", 0));

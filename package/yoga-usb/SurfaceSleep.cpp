@@ -807,6 +807,8 @@ extern "C" void surface_sleep_light(int on)
     else { lightOff(); gDisplayDark = gLightDue; }
     if (was != (gLightDue != 0) && ++told[how] <= 4) IOLog("Surface sleep: panel light %s for the display's own sleep (%u times)\n", how == 2 ? "on again, by a key, the pad or a touch," : how ? "on again" : "out", told[how]);
 }
+// For the backlight's worker (SurfaceBacklight.cpp): the panel is to be dark because the display itself sleeps.
+extern "C" uint32_t surface_sleep_display_dark(void) { return gDisplayDark; }
 extern "C" uint32_t surface_sleep_phase(void) { return !gSleeping ? (gDisplayDark ? 3 : 0) : gDark ? 2 : 1; }
 extern "C" uint32_t surface_sleep_count(void) { return gSleeps; }
 // The line counts only where it is what the device tree says: a plain input (function 0, not driven).

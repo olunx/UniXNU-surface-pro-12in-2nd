@@ -52,5 +52,8 @@ for recipe in ('tools/build-local.sh', '.github/workflows/stage1-kernel.yml'):
     assert 0 < lines.index('./unixnu fetch\n') < lines.index('--pointers\n') < lines.index('./unixnu build prelink'), recipe
 if len(sys.argv) > 1:
     source = (Path(sys.argv[1]) / 'profiles/os' / profile['OLD'] / 'profile.toml').read_text()
-    assert tomllib.loads(profile['convert'](source))['payload']['adt']['root_match_volume_uuid'] == profile['ROOT']['os_volume_uuid']
+    made = tomllib.loads(profile['convert'](source))
+    assert made['payload']['adt']['root_match_volume_uuid'] == profile['ROOT']['os_volume_uuid']
+    # Apple's driver for USB sound (a display's speakers and microphone) is in the image, and what would bring the rest of an Apple machine stays out.
+    assert set(profile['USB']) <= set(made['kernel']['prelink']['roots']) and {'!com.apple.driver.AppleOnboardSerial', '!com.apple.driver.AppleSMC', '!com.apple.driver.AppleSEPManager'} <= set(made['kernel']['prelink']['roots'])
 print(f'PASS: one system everywhere: macOS {profile["VERSION"]} ({profile["BUILD"]}); a disk with another one is refused')

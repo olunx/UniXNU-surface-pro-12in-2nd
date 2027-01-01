@@ -1149,7 +1149,8 @@ int main()
     allOff(true);
 
     // 15. Stage 5: the display is a second screen of macOS. The service is made at the start; a display that comes gets the preferred
-    //     picture from memory at once (no small picture first), with the bars long enough for the display's sums, then black; macOS
+    //     picture from memory at once (no small picture first), black from the start (four lanes at 5.4 Gbit/s are proven on
+    //     the device: no bars and no wait for the display's sums, which the other ways of this stage have, the docks below); macOS
     //     is told, with nobody's lock held, and gets the picture, the display's name and size and its identity blocks as they are.
     //     A frame goes into the buffer that is not read, and the pipes are told of it: three writes, both pipes the same address
     //     inside the picture's memory (the model fails any other), the path's word naming the two pipes and nothing else.
@@ -1164,8 +1165,9 @@ int main()
         handle(1, true);
         Port &p = g->port[1];
         const surface_dp_screen &is = client.is;
-        assert(p.lit && p.fed && p.piped && p.paired && fromMemory() && memoryRight() && whole() && client.came == 1 && !client.went && now_ms - from < 6000 && spareMaps == 1 && !wrongMaps);
-        assert(said("a screen for macOS: 3840 x 2160 on two mixers, 2 buffer(s) of 33177600 bytes") && said(": EQUAL; count") && said("the display's sums are the picture's: runs"));
+        assert(p.lit && p.fed && p.piped && p.paired && fromMemory() && memoryRight() && whole() && client.came == 1 && !client.went && now_ms - from < 2500 && spareMaps == 1 && !wrongMaps);
+        assert(said("a screen for macOS: 3840 x 2160 on two mixers, 2 buffer(s) of 33177600 bytes") && !said(": EQUAL; count") && said("the display's sums are not waited for: runs"));
+        for (size_t k = 0; k < 2u * 33177600u; k += 4093) assert(!ram[k]);        // both buffers: nothing of an earlier start, no bars
         assert(said("macOS is told of the display (2 of its 2 identity blocks)") && !said("a picture from memory: the small picture") && !said("does NOT") && !dpcd[0x270]);
         assert(is.picture.width == 3840 && is.picture.height == 2160 && is.picture.h_blank == 80 && is.picture.pixel_khz == 529190 && is.stride == 15360 && is.buffers == 2);
         assert(is.picture.refresh_mhz > 59900 && is.picture.refresh_mhz < 60100 && !strcmp(is.maker, "APP") && is.width_cm == 60 && is.height_cm == 34 && is.edid_bytes == 256 && !memcmp(is.edid, edid, 256));
@@ -1253,6 +1255,7 @@ int main()
         assert(client.came == 1 && g->screen.up && p.lit && p.width == 2 && p.rate == (fast ? 810u : 540u) && client.is.picture.width == (fast ? 3840 : 2560) && client.is.picture.height == (fast ? 2160 : 1440));
         assert(whole() && fromMemory() && g->screen.pair == fast && p.sourceKhz == 675000);
         if (fast) assert(said("tried first: 3840 x 2160") && said("measured: at 8.10 Gbit/s the PHY's output for the pixel clock is 675000 kHz, 1/2 of Linux's number"));
+        assert(said(": EQUAL; count") && said("the display's sums are the picture's: runs"));
         if (dock == 2) assert(said("tried first: 3840 x 2160") && said("2560 x 1440 at 59.950 Hz is the best picture they carry"));
         surface_dp_screen_power(0);
         screenPower(1);

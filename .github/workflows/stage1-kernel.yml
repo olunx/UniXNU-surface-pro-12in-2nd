@@ -199,7 +199,8 @@ jobs:
           with open(sys.argv[1]) as stream:
               report = json.load(stream)
           needed = {'com.apple.iokit.IOStorageFamily', 'com.apple.filesystems.apfs',
-                    'com.apple.iokit.IOSurface', 'com.apple.iokit.IOMobileGraphicsFamily'}
+                    'com.apple.iokit.IOSurface', 'com.apple.iokit.IOMobileGraphicsFamily',
+                    'com.apple.driver.AppleUSBAudio', 'com.apple.iokit.IOAudioFamily'}
           if (not report.get('mapping_complete') or report.get('missing') or report.get('stubbed')
               or not needed.issubset(report['closure'])):
               raise SystemExit('Incomplete System/Data fileset prelink')

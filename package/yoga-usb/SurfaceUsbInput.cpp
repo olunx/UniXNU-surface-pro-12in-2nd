@@ -417,7 +417,7 @@ void worker(void *, wait_result_t)
     gState = 1;
     IOLog("Surface input: USB controller %u taken for input devices\n", gIndex);
     tryLanes();
-    gAppleByItself = surfaceSwitch("ua", surfaceSwitch("dp") >= 5u ? 1u : 0u) == 1u;
+    gAppleByItself = surfaceSwitch("ua", surfaceSwitch("dp", 5) >= 5u ? 1u : 0u) == 1u;
     if (gAppleByItself) {
         clock_interval_to_deadline(30, NSEC_PER_SEC, &gAppleDue);
         IOLog("Surface input: the port goes to macOS's own USB driver by itself in half a minute (sudo sysctl kern.surface_usb_apple=0 takes it back)\n");

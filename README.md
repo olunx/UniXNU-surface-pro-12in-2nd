@@ -12,13 +12,13 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2026-12-31: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness and automatic rotation all work. What passed is in the everyday entry now (run on `ff69f2d`). Next: the system on the internal disk beside Windows, whose read-only checks have passed and which waits for the owner's word; the external display's first two steps have passed (`fc58fa2`), the third (lighting it) has the link up to the display (`c1fcf88`) and a test picture with colours arriving frame after frame (`67522b4`); on `1cd2d8c` the display switches its backlight on and shows no picture (what arrives differs at every frame, most likely a pixel clock at half of what was assumed), on `82584c4` the external display shows a picture ✅ (the controller's own chequered test picture, sharp and whole at 2560 x 1440 and 3840 x 2160; not the macOS desktop yet), and the fourth (a second screen for macOS) is not written. Pulling a display's cable no longer logs the desktop out (`166b8a6`). Wi‑Fi joins by itself after a start (`e594385`). Bluetooth works again (`9a64e02`; builds `9366261` to `e594385` had none in macOS, and so no AirDrop). After that: USB 3, hardware video decoding and battery life; 90 Hz did not come in six rounds and is set aside.
+**2027-01-01: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness, automatic rotation and an external display all work. Next: the external display in the everyday entry, once more on the machine; then the system on the internal disk beside Windows, whose read-only checks passed, at the owner's word. After that macOS's playback on the hardware decoder, and battery life; 90 Hz did not come in six rounds and is set aside.
 
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
-| Last build run on the machine | `5070e15` (2027-01-01). What is marked 🧪 is written and has not run on the machine |
-| Branches | The code of `main` is `5070e15`, the last build run on the machine; what `dev` has after it is marked 🧪 and has not been built |
+| Last build run on the machine | `41acc4f` (2027-01-01). What is marked 🧪 is written and has not run on the machine |
+| Branches | The code of `main` is `41acc4f`, the last build run on the machine; what `dev` has after it is marked 🧪 and has not been built |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -37,7 +37,7 @@ Read these three parts first; the rest is reference:
 | GPU | ✅ | Metal acceleration on the desktop (translated to Vulkan); a hung GPU is restarted within 3 seconds |
 | System disk | ✅ | An external USB disk or stick, at USB 3 speed |
 | Internal disk | 🟡 | Read only so far: it reads, and the two partitions the owner made for this port are found; never written, not the system disk |
-| USB | 🟡 | USB 2 disks, mice and docks work; a USB 3 device plugged in while running gets USB 2 speed only. Handed to macOS's own USB driver by a command, the port without the system disk brought a stick up at USB 3 (5 Gbit/s), read and written (run on `2dcf9b2`), and a sleep while it is handed over is fine (`a042203`); not the default yet |
+| USB | 🟡 | USB 2 disks, mice and docks work. The port without the system disk runs under macOS's own USB driver: USB 3 devices at 5 Gbit/s, sleep and plugging pass; Apple's drivers for USB sound and network adapters are in, not yet on the machine 🧪 |
 | Keyboard cover, touchpad | ✅ | Typing, tap, drag, two-finger scroll |
 | Touch screen | ✅ | Up to 8 fingers: scroll, zoom, switch desktops |
 | Battery | ✅ | Charge and charging state in the menu bar |
@@ -49,8 +49,8 @@ Read these three parts first; the rest is reference:
 | Cameras | ✅ | Preview and recording work in QuickTime and Photo Booth, both the right way up; in the start that draws with native Metal Photo Booth opens too (run on `2dcf9b2`); the white strip at its bottom is Photo Booth's own row of the pictures taken before, not a fault |
 | Volume buttons | ✅ | Volume up and volume down work |
 | Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. In every entry since `ff69f2d` (turning and automatic brightness were right in that build's everyday entry) |
-| External display | 🟡 | Two of four steps pass (run on `fc58fa2` and `166b8a6`): the display is seen as it is plugged in, and its abilities and identity are read (Studio Display, 4 lanes, 3840 x 2160 at 60 Hz). The third (light it) ran to its end on `c1fcf88`: the PLL locks, the link trains at the first try, the display itself reports that it receives a picture, and its screen stays dark. `67522b4` showed that what is sent is not black (the display's own sums over a frame prove a picture with colours arrives, frame after frame), on `1cd2d8c` the display switches its backlight on and shows no picture: what arrives is different at every frame and comes at 30 frames a second. Laid beside the built-in screen's setting, the likeliest cause is a pixel clock at half of what was assumed; **On `82584c4` the external display shows a picture ✅**: the controller's own chequered test picture on the Studio Display, sharp and whole at 2560 x 1440 and at 3840 x 2160 (60 Hz). Two things were found on the way: at 5.4 Gbit/s this chip's PHY gives the pixel clock 675 MHz, not the 1350 MHz Linux has; and link training needs to be given time. The fourth (a second screen for macOS) has three parts: the first passed on `8f9c9e2` ✅, the picture comes from the display processor (the way the built-in screen's does, through blocks that screen does not use), one colour at 60 frames a second with the built-in screen undisturbed; the second passed on `47be918` ✅: colour bars held in memory are shown at 3840 x 2160 and 60 frames a second, and the display's own sums prove that every pixel arrives as written; the third passed on `85d1f10` ✅: macOS takes the Studio Display as a second screen and extends the desktop onto it at 3840 x 2160, 13 minutes without losing the link or an error. The pale colours are found and the default is right now (macOS draws this screen in half-float frames that are already encoded, and they were brightened once more; the owner confirmed it with the switch). Pulling the cable and plugging it in again works too (`6c6289b`). A frame is now copied by four threads, 10 to 12 ms instead of 22 to 26 (`71230b7` on the machine; the owner: smoother than before). A start with the display plugged in works too (`5070e15`: both USB ports are asked which has the system disk, 0.12 s more), and the screen comes up by itself |
-| Hardware video decoding | 🟡 | The video unit starts and decodes a built-in picture right; playback is still decoded by the processor |
+| External display | ✅ | A second screen of macOS (Apple Studio Display, 3840×2160 at 60 Hz, in the USB-C port without the system disk): colours, pulling and plugging, sleeping and waking and its camera pass; its speakers and microphone and the largest size wait for the machine 🧪 |
+| Hardware video decoding | 🟡 | The video unit decodes H.264, H.265, VP9 and AV1 right (up to 4K, ten bits too); macOS's playback is not handed to it yet and is still decoded by the processor |
 | 90 Hz | 🟡 | The panel can do it, but six runs and more than twenty timings did not bring a picture at 90 Hz; set aside, the trial switch stays |
 
 ### System features
@@ -102,7 +102,7 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2027-01-01 (`5070e15`, which ran); what is not in the everyday entry yet is in the start without a key only |
+| `main` | The main line: what is done is merged here. Last merged on 2027-01-01 (`41acc4f`, which ran); what is not in the everyday entry yet is in the start without a key only |
 
 There are these two branches and no others.
 
@@ -149,7 +149,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Running it and getting logs.** Steps 3 to 6 of the next part. The log of every start stays on the disk (the last 64), and `--dump-log` exports them all.
 
-**What is next.** The internal disk (at the owner's word); the external display's first two steps on the machine again; the USB ports with macOS's own driver by default; the external display's last two steps; the second half of hardware video decoding; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
+**What is next.** One more run with the external display in the everyday entry; the internal disk (at the owner's word); both USB ports with macOS's own driver; macOS's playback on the hardware decoder; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
 
 ## If you want to run it on your own machine
 
