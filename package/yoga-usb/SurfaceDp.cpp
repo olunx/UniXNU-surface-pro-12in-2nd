@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// An external display on a USB-C port of the Surface Pro 12-inch 2nd Edition: the first three of four stages (branch optim, 2026-12-24;
-// the third 2026-12-31).
+// An external display on a USB-C port of the Surface Pro 12-inch 2nd Edition: three stages and the first part of the fourth (branch
+// optim, 2026-12-24; the third 2026-12-31, on the device 2027-01-01; the fourth's first part 2027-01-01).
 //
 //   1  Listen. The ports are run by the power firmware on the SoC's control processor. This opens the message link to it, switches
 //      its reports on and acknowledges each: which way round a plug is, and whether the lanes carry USB 3, DisplayPort or both
@@ -16,11 +16,19 @@
 //      Studio Display reports a picture, switches its backlight on and shows none; what arrives changes from frame to frame and
 //      comes at half the pace. So now it is measured how fast the controller really sends, and up to five ways of sending are set
 //      up one after the other ("what arrives, and how fast", below); the first that gives a whole picture stays.
-//   4  (not written) A second picture from the display processor, and macOS told of a second display.
+//      Build 82584c4 (2027-01-01): the owner's display shows the chequered picture, sharp and whole, photographed. What was wrong:
+//      at 5.4 Gbit/s this PHY gives the display clock block 675 MHz, half of Linux's number, and this display needs about 100 ms to
+//      line the lanes up, more than the standard's six looks. Both are in the code now, and a display gets the picture known to
+//      work at once; the five ways with their measuring are for a link rate not measured yet and for kern.surface_dp_try=9.
+//   4  A picture from the display processor, and macOS told of a second display. Written so far, and not run on the device: the
+//      first part. A second path of the display processor, of blocks the built-in screen does not use, feeds the controller a
+//      picture of one colour ("stage 4, first part", below), and the I/O memory unit is read to learn what a picture from memory
+//      needs. Not written: the picture from memory, and macOS's second display.
 //
 // surface-dp=N (or dp:N in surface-on) chooses how far it goes at the start, 0 is off and nothing here runs;
 // sudo sysctl kern.surface_dp=N changes it while the system runs (below 2: reports are still logged and acknowledged, no display is asked).
-// surface-dptry=N or sudo sysctl kern.surface_dp_try=N: 0 the five ways in turn, 1 to 5 that one alone after the measuring one (set up again at once).
+// surface-dptry=N or sudo sysctl kern.surface_dp_try=N: 0 the picture that is known to work, at once; 1 to 5 one of the five ways alone; 9 the
+// five in turn with the measuring (set up again at once).
 //
 // What is not touched, ever: the port the system disk is on (its PHY carries the disk); the built-in panel's controller, clocks and
 // interrupt enables (the two controllers here are the USB-C ports' own, mdss_dp0 and mdss_dp1 of Linux glymur.dtsi; the panel is on
@@ -36,6 +44,8 @@
 #include "SurfaceSwitch.h"
 #include "SurfaceUsb3.h"
 #include "SurfaceDpTu.h"
+#include "SurfaceDpuTables.h"
+#include "SurfaceLookTables.h"
 #include "surface_dp_aux.h"
 #include "surface_dp_link.h"
 #include "surface_dp_sink.h"
@@ -135,11 +145,14 @@ struct Port {
     uint32_t rate;                      // of the trained link
     uint32_t sourceKhz, sourceRate;     // the PHY's pixel clock output as measured here at that link rate (0: not measured, Linux's number is used)
     uint32_t refresh;                   // of the picture now sent, in thousandths of a hertz
+    bool fed;                           // stage 4: the picture comes from the display processor's second path
     unsigned width;                     // its lanes
     unsigned reversed;                  // the plug's way round when the display was asked
 };
 struct Dp {
     Window smem, mutex, bell, dispcc, controller[SURFACE_TYPEC_PORTS];
+    Window dpu;                         // stage 4: the display processor (mdss_mdp), mapped when first used
+    bool looked4;                       // stage 4: the I/O memory unit has been looked at once
     QcomSmem memory;
     QcomSmemPartition shared;
     QcomGlink link;
@@ -619,6 +632,8 @@ void rest(unsigned n)
     IOSleep(20);
 }
 
+void starve(unsigned n);
+
 // All of stage 3 off again, in Linux's order (msm_dp_ctrl_off_link): the picture, what the controller sends, the controller's reset, its
 // clocks, the PLL. stay: the display is still there and is asked again. Powering the PLL down takes the PHY's side-channel circuit
 // down with it (Linux: "aux channel down, reinit phy" in msm_dp_ctrl_deinitialize_mainlink), so both halves of the side channel are
@@ -630,6 +645,7 @@ void down(unsigned n, bool stay)
     const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
     uint32_t faults = 0;
     if (!p.lanes && !p.linkClocks && !p.pixelClock) return;
+    if (p.pixelClock && p.fed) starve(n);
     if (p.pixelClock && p.linkClocks) {
         d.write(kPicture + 0x60, 0, &p.faults);             // the test picture, its switch, the picture block's timing
         d.write(kPicture + 0x00, 0, &p.faults);
@@ -659,12 +675,13 @@ void down(unsigned n, bool stay)
         if (stay) again = surface_usb3_dp_aux(n, p.reversed, 4, &cold);
     }
     IOLog("Surface DP: port %u: picture, link and lanes off (%u clock and %u controller accesses failed so far; the PHY's side channel again: %d)\n", n, faults, p.faults, again);
-    p.lanes = p.linkClocks = p.pixelClock = p.lit = false;
+    p.lanes = p.linkClocks = p.pixelClock = p.lit = p.fed = false;
 }
 
 // One setting set up from the PLL to the picture. 1 when the controller says it sends the picture; what the display says of it is
 // the caller's to ask. On 0 whatever was switched on is still on: down() follows.
-bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_picture &m, bool wide, bool halved)
+bool feed(unsigned n, const surface_dp_picture &m, bool wide);
+bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_picture &m, bool wide, bool halved, bool fed)
 {
     Port &p = g->port[n];
     const Window &c = g->dispcc, &d = g->controller[n];
@@ -682,7 +699,7 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
 
     IOLog("Surface DP: port %u: a picture of %u x %u at %u.%03u Hz, pixel clock %u kHz (blank %u/%u, front %u/%u, sync %u/%u)%s%s; the link: up to %u lanes at %u.%02u Gbit/s\n", n,
           m.width, m.height, m.refresh_mhz / 1000, m.refresh_mhz % 1000, m.pixel_khz, m.h_blank, m.v_blank, m.h_front, m.v_front, m.h_sync, m.v_sync,
-          wide ? ", two pixels a clock tick" : "", halved ? ", the generator counts half the widths" : "", lanes, highest / 100, highest % 100);
+          wide ? ", two pixels a clock tick" : "", fed ? ", from the display processor" : halved ? ", the generator counts half the widths" : "", lanes, highest / 100, highest % 100);
     if (!highest || !surface_dp_fits(m.pixel_khz, rate, lanes)) {
         IOLog("Surface DP: port %u: the link cannot carry this picture: not tried\n", n);
         return false;
@@ -766,7 +783,13 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
     SURFACE_DP_STEP(n, 3, "the pixel clock, divided from the PHY's PLL");
     // The PHY's output the divider works on: Linux's number for this link rate, or what pace() measured here. The stream's clock words
     // say how fast the picture is against the link, whatever the divider had to be set to for it: Linux's number on both sides.
-    const uint32_t nominal = surface_usb3_dp_pixel_source(rate), source = p.sourceKhz && p.sourceRate == rate ? p.sourceKhz : nominal;
+    // At 5.4 Gbit/s it has been measured on this machine and the picture stands with it (build 82584c4, photographed): half.
+    const uint32_t nominal = surface_usb3_dp_pixel_source(rate);
+    if (!(p.sourceKhz && p.sourceRate == rate) && rate == 540 && surface_dp_try != 9) {      // 9: it is measured anew
+        p.sourceKhz = nominal / 2;
+        p.sourceRate = rate;
+    }
+    const uint32_t source = p.sourceKhz && p.sourceRate == rate ? p.sourceKhz : nominal;
     const uint32_t tick = wide ? m.pixel_khz / 2 : m.pixel_khz;
     if (!source || tick > source) {
         IOLog("Surface DP: port %u: a pixel clock of %u kHz cannot be had from the PHY's %u kHz: not tried\n", n, tick, source);
@@ -833,22 +856,31 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
     d.write(kBoundary, unit[1], &p.faults);
     d.write(kUnit, unit[0], &p.faults);
     d.write(kBoundary2, unit[2], &p.faults);
-    // The picture block's own timing and its chequered pattern, 8 bits a colour, red green blue.
-    d.write(kPicture + 0x18, own.hsync_ctl, &p.faults);
-    d.write(kPicture + 0x1c, own.vsync_period, &p.faults);
-    d.write(kPicture + 0x24, own.vsync_pulse, &p.faults);
-    d.write(kPicture + 0x20, 0, &p.faults);
-    d.write(kPicture + 0x28, 0, &p.faults);
-    d.write(kPicture + 0x4c, own.display_hctl, &p.faults);
-    d.write(kPicture + 0x50, 0, &p.faults);
-    d.write(kPicture + 0x2c, own.v_start, &p.faults);
-    d.write(kPicture + 0x34, own.v_end, &p.faults);
-    for (uint32_t at = 0x30; at <= 0x48; at += 4) if (at != 0x34) d.write(kPicture + at, 0, &p.faults);
-    d.write(kPicture + 0x58, 0, &p.faults);
-    d.write(kPicture + 0x60, 0x100, &p.faults);
-    d.write(kPicture + 0x64, 0x5, &p.faults);
-    d.write(kPicture + 0x00, 1, &p.faults);
-    d.write(kPicture + 0x10, 1, &p.faults);
+    if (fed) {
+        // The picture comes from the display processor: the picture block's own generator and timing stay off, and the second path
+        // is set up and running before the controller is told to send.
+        d.write(kPicture + 0x60, 0, &p.faults);
+        d.write(kPicture + 0x00, 0, &p.faults);
+        d.write(kPicture + 0x10, 0, &p.faults);
+        if (!feed(n, m, wide)) return false;
+    } else {
+        // The picture block's own timing and its chequered pattern, 8 bits a colour, red green blue.
+        d.write(kPicture + 0x18, own.hsync_ctl, &p.faults);
+        d.write(kPicture + 0x1c, own.vsync_period, &p.faults);
+        d.write(kPicture + 0x24, own.vsync_pulse, &p.faults);
+        d.write(kPicture + 0x20, 0, &p.faults);
+        d.write(kPicture + 0x28, 0, &p.faults);
+        d.write(kPicture + 0x4c, own.display_hctl, &p.faults);
+        d.write(kPicture + 0x50, 0, &p.faults);
+        d.write(kPicture + 0x2c, own.v_start, &p.faults);
+        d.write(kPicture + 0x34, own.v_end, &p.faults);
+        for (uint32_t at = 0x30; at <= 0x48; at += 4) if (at != 0x34) d.write(kPicture + at, 0, &p.faults);
+        d.write(kPicture + 0x58, 0, &p.faults);
+        d.write(kPicture + 0x60, 0x100, &p.faults);
+        d.write(kPicture + 0x64, 0x5, &p.faults);
+        d.write(kPicture + 0x00, 1, &p.faults);
+        d.write(kPicture + 0x10, 1, &p.faults);
+    }
     p.refresh = m.refresh_mhz;
     d.write(kState, 0x80, &p.faults);                       // send the picture
     bool sends = false;
@@ -1017,7 +1049,9 @@ uint32_t counted(unsigned n)
 }
 
 // Does a whole picture arrive? The display's sums of a frame at four looks: a picture that stands still gives the same sums each
-// time while the display's count of frames goes on.
+// time. This display's count of summed frames does not go on then (build 82584c4: it stood at 22 for a minute under a picture the
+// owner photographed) and runs only while what arrives changes; and for some seconds after a link's first training it sums
+// nothing, which reads as the same nothing four times. So: the same sums, and not nothing.
 bool steady(unsigned n, unsigned way)
 {
     Port &p = g->port[n];
@@ -1025,6 +1059,7 @@ bool steady(unsigned n, unsigned way)
     const uint8_t on = 1;
     uint8_t sum[4][6] = {}, count[4] = {};
     char text[4][2 * 6 + 1] = {};
+    static const uint8_t kNothing[6] = {};
     bool read = put(io, p, 0x270, &on, 1), same = true, counts = false;
     IOSleep(100);
     for (unsigned k = 0; k < 4; ++k) {
@@ -1034,10 +1069,267 @@ bool steady(unsigned n, unsigned way)
         same = same && !memcmp(sum[k], sum[0], 6);
         counts = counts || ((count[k] ^ count[0]) & 15);
     }
-    const bool still = read && same && counts;
-    IOLog("Surface DP: port %u: way %u: the display's sums of four frames: %s %s %s %s, its counts %x %x %x %x: %s\n", n, way, text[0], text[1], text[2], text[3], count[0], count[1], count[2],
-          count[3], !read ? "NOT read" : still ? "they stand still: a whole picture arrives" : !counts ? "it counts no frames" : "they change from frame to frame: what arrives is not the picture");
+    const bool still = read && same && memcmp(sum[0], kNothing, 6);
+    IOLog("Surface DP: port %u: way %u: the display's sums of four frames: %s %s %s %s, its counts %x %x %x %x%s: %s\n", n, way, text[0], text[1], text[2], text[3], count[0], count[1], count[2],
+          count[3], counts ? " (running)" : "", !read ? "NOT read" : still ? "they stand still: a whole picture arrives" : same ? "it has summed nothing yet" :
+          "they change from frame to frame: what arrives is not the picture");
     return still;
+}
+
+// ---- stage 4, first part: the picture from the display processor (2027-01-01) ---------------------------------------------------------
+// Stage 3's picture is the controller's own. What macOS would show has to come the way the built-in screen's picture comes: from
+// the display processor (mdss_mdp), through one of its timing interfaces into the DisplayPort controller. The built-in screen's path
+// is the firmware's and stays as it is (control path 0, pipe 0, the interface of controller 3; SurfaceLook.cpp read it). A second
+// path is set up beside it from blocks the firmware does not use: control path 2, mixer 2 with its ping-pong 2, and the interface
+// of this port's controller. Only those three blocks are written, and only after they are found unused; the pipes, the other
+// paths and mixers, the built-in screen's interface and the processor's top registers are not written.
+// This part shows no memory yet: a mixer with no pipe gives its border colour, which is a whole picture of one colour, and that is
+// enough to say whether the path works. A picture from memory needs the I/O memory unit's answer first (look4(), read only): the
+// display block's stream is sent to a translating context the firmware made (the unit's entry for stream 1de0, boot 52's list),
+// and what that context lets the processor read beside the firmware's own picture is what the next part has to know.
+// The order and the registers are Linux's (dpu_encoder_phys_vid.c: drm_mode_to_intf_timing_params,
+// dpu_encoder_phys_vid_setup_timing_engine; dpu_hw_intf.c: dpu_hw_intf_setup_timing_engine, dpu_hw_intf_bind_pingpong_blk;
+// dpu_hw_ctl.c: dpu_hw_ctl_intf_cfg_v1, the flush words; dpu_hw_lm.c, the mixers of this generation; SurfaceDpuTables.h has the
+// numbers) and the OPPO Pad Mini port's (Opd2515DpuProbe.cpp and Opd2515DpWide.h at ea27bde, BSD-2-Clause-Patent: the same steps on
+// that chip's control path 1). The interface's timing for DisplayPort, with the front porches counted into the back ones and the
+// widths halved for two pixels a tick, gives for the built-in panel's picture exactly the words the firmware has in that panel's
+// interface (hsync 49a0008, across 4990050, down d3fc..1b245b: SurfaceLook's lines of build 4b142ad), which is the check made on
+// this machine.
+namespace dpu = surfaceDpu;
+constexpr unsigned kPath = 2, kLayer = 2;
+
+// The picture's timing as the processor's interface counts it. wide: two pixels a clock tick.
+struct Fed { uint32_t hsync, period, pulse, across, down_from, down_to, data, polarity, size; };
+Fed fedTiming(const surface_dp_picture &m, bool wide)
+{
+    uint32_t width = m.width, sync = m.h_sync, front = m.h_front, back = m.h_blank - m.h_front - m.h_sync;
+    uint32_t vfront = m.v_front, vback = m.v_blank - m.v_front - m.v_sync;
+    if (wide) {
+        back = (back + front) / 2;
+        front = 0;
+        vback += vfront;
+        vfront = 0;
+        width /= 2;
+        sync /= 2;
+    }
+    const uint32_t line = sync + back + width + front, lines = m.v_sync + vback + m.height + vfront, start = back + sync;
+    Fed f = {};
+    f.hsync = line << 16 | sync;
+    f.period = lines * line;
+    f.pulse = m.v_sync * line;
+    f.across = (start + width - 1) << 16 | start;
+    f.down_from = (m.v_sync + vback) * line + start;
+    f.down_to = (lines - vfront) * line - 1 - front;
+    f.data = f.across;
+    f.polarity = (m.v_positive ? 0u : 2u) | (m.h_positive ? 0u : 1u);
+    f.size = static_cast<uint32_t>(m.height) << 16 | m.width;
+    return f;
+}
+
+// The mixer's border colour, ten bits a component, and the word that makes the path take it at the next frame.
+void colour(unsigned n, uint32_t first, uint32_t second, uint32_t third)
+{
+    Port &p = g->port[n];
+    const Window &u = g->dpu;
+    u.write(dpu::kMixer[kLayer] + dpu::kLmBorderColor0V12, (first & 0x3ff) | (second & 0x3ff) << 16, &p.faults);
+    u.write(dpu::kMixer[kLayer] + dpu::kLmBorderColor1V12, third & 0x3ff, &p.faults);
+    u.write(dpu::kCtl[kPath] + dpu::kCtlFlush, dpu::kCtlFlushMaskCtl | 1u << dpu::kMixerFlush[kLayer], &p.faults);
+}
+
+// The second path set up and its interface started. Called from light() with the link trained and the pixel clock running, before
+// the controller is told to send. 0: not done, and nothing of the processor was written.
+bool feed(unsigned n, const surface_dp_picture &m, bool wide)
+{
+    Port &p = g->port[n];
+    const Window &u = g->dpu;
+    if (n != 1 || !u.at || m.width > dpu::kMixerWidth || m.interlaced) {
+        IOLog("Surface DP: port %u: the display processor is not used for this picture (%u wide, one mixer makes %u)\n", n, m.width, dpu::kMixerWidth);
+        return false;
+    }
+    const uint32_t ctl = dpu::kCtl[kPath], lm = dpu::kMixer[kLayer], in = dpu::kInterface1, mine = 1u << dpu::kInterface1Number, layer = 1u << dpu::kMixerActive[kLayer];
+    uint32_t faults = 0, elsewhere = 0;
+    const uint32_t found[6] = {u.read(ctl + dpu::kCtlIntfActive, &faults), u.read(ctl + dpu::kCtlLayerActive, &faults), u.read(ctl + dpu::kCtlPipeActive, &faults),
+                               u.read(ctl + dpu::kCtlFetchPipeActive, &faults), u.read(in + dpu::kIntfTimingEngineEn, &faults), u.read(in + dpu::kIntfMux, &faults)};
+    for (unsigned k = 0; k < sizeof(dpu::kCtl) / sizeof(dpu::kCtl[0]); ++k) {
+        if (k == kPath) continue;
+        if ((u.read(dpu::kCtl[k] + dpu::kCtlIntfActive, &faults) & mine) || (u.read(dpu::kCtl[k] + dpu::kCtlLayerActive, &faults) & layer)) elsewhere |= 1u << k;
+    }
+    IOLog("Surface DP: port %u: the display processor's second path as found: path %u interfaces %x mixers %x pipes %x/%x; interface %u on=%x mux=%x; used by other paths %x (%u not read)\n",
+          n, kPath, found[0], found[1], found[2], found[3], dpu::kInterface1Number, found[4], found[5], elsewhere, faults);
+    if (faults || found[0] || found[1] || found[2] || found[3] || (found[4] & 1) || elsewhere) {
+        IOLog("Surface DP: port %u: the second path is not free: the display processor is left alone\n", n);
+        return false;
+    }
+    SURFACE_DP_STEP(n, 5, "the display processor's second path: interface, control path, mixer");
+    const Fed f = fedTiming(m, wide);
+    // The interface's timing, in Linux's order.
+    const uint32_t config = u.read(in + dpu::kIntfConfig, &p.faults) | dpu::kIntfCfgActiveHEn | dpu::kIntfCfgActiveVEn;
+    u.write(in + dpu::kIntfHsyncCtl, f.hsync, &p.faults);
+    u.write(in + dpu::kIntfVsyncPeriodF0, f.period, &p.faults);
+    u.write(in + dpu::kIntfVsyncPulseWidthF0, f.pulse, &p.faults);
+    u.write(in + dpu::kIntfDisplayHctl, f.across, &p.faults);
+    u.write(in + dpu::kIntfDisplayVStartF0, f.down_from, &p.faults);
+    u.write(in + dpu::kIntfDisplayVEndF0, f.down_to, &p.faults);
+    u.write(in + dpu::kIntfActiveHctl, f.across, &p.faults);
+    u.write(in + dpu::kIntfActiveVStartF0, f.down_from, &p.faults);
+    u.write(in + dpu::kIntfActiveVEndF0, f.down_from + m.height * (f.hsync >> 16) - 1, &p.faults);
+    u.write(in + dpu::kIntfBorderColor, 0, &p.faults);
+    u.write(in + dpu::kIntfUnderflowColor, 0xff, &p.faults);
+    u.write(in + dpu::kIntfHsyncSkew, 0, &p.faults);
+    u.write(in + dpu::kIntfPolarityCtl, f.polarity, &p.faults);
+    u.write(in + dpu::kIntfFrameLineCountEn, 3, &p.faults);
+    u.write(in + dpu::kIntfConfig, config, &p.faults);
+    u.write(in + dpu::kIntfPanelFormat, 0x213f, &p.faults);                 // 8 bits a colour, red green blue
+    u.write(in + dpu::kIntfConfig2, dpu::kIntfCfg2DataHctlEn | (wide ? dpu::kIntfCfg2DatabusWiden : 0), &p.faults);
+    u.write(in + dpu::kIntfDisplayDataHctl, f.data, &p.faults);
+    u.write(in + dpu::kIntfActiveDataHctl, 0, &p.faults);
+    // The control path: this interface, this mixer, no pipe. Then which ping-pong feeds the interface.
+    u.write(ctl + dpu::kCtlTop, dpu::kCtlDefaultGroupId << 28, &p.faults);
+    u.write(ctl + dpu::kCtlIntfActive, mine, &p.faults);
+    u.write(ctl + dpu::kCtlMerge3DActive, 0, &p.faults);
+    u.write(in + dpu::kIntfMux, (found[5] & ~0xfu) | dpu::kMixerPingPong[kLayer], &p.faults);
+    // The mixer: the picture's size, nothing staged, and its border colour as the picture.
+    u.write(lm + dpu::kLmOutSize, f.size, &p.faults);
+    u.write(lm + dpu::kLmOpMode, u.read(lm + dpu::kLmOpMode, &p.faults) & ~(1u << 31), &p.faults);
+    u.write(lm + dpu::kLmBgSrcSelV12, dpu::kLmBgSrcSelV12ResetValue, &p.faults);
+    for (const uint32_t stage : dpu::kMixerStage) u.write(lm + stage + dpu::kLmBlend0FgSrcSelV12, dpu::kLmBgSrcSelV12ResetValue, &p.faults);
+    u.write(lm + dpu::kLmBorderColor0V12, 0x3ff, &p.faults);
+    u.write(lm + dpu::kLmBorderColor1V12, 0, &p.faults);
+    u.write(ctl + dpu::kCtlLayerActive, layer, &p.faults);
+    u.write(ctl + dpu::kCtlPipeActive, 0, &p.faults);
+    // All of it taken at once, and the interface started.
+    u.write(ctl + dpu::kCtlIntfFlush, mine, &p.faults);
+    u.write(ctl + dpu::kCtlFlush, 1u << dpu::kIntfIdx | dpu::kCtlFlushMaskCtl | 1u << dpu::kMixerFlush[kLayer], &p.faults);
+    u.write(in + dpu::kIntfTimingEngineEn, 1, &p.faults);
+    p.fed = true;
+    IOSleep(40);
+    IOLog("Surface DP: port %u: the display processor feeds the controller: interface %u hsync %x period %x across %x down %x..%x config %x/%x mux %x on %x status %x; path %u top %x interfaces %x "
+          "mixers %x, left to take %x; mixer %u size %x (%u accesses failed)\n", n, dpu::kInterface1Number, f.hsync, f.period, f.across, f.down_from, f.down_to,
+          u.read(in + dpu::kIntfConfig, &p.faults), u.read(in + dpu::kIntfConfig2, &p.faults), u.read(in + dpu::kIntfMux, &p.faults), u.read(in + dpu::kIntfTimingEngineEn, &p.faults),
+          u.read(in + dpu::kIntfStatus, &p.faults), kPath, u.read(ctl + dpu::kCtlTop, &p.faults), u.read(ctl + dpu::kCtlIntfActive, &p.faults), u.read(ctl + dpu::kCtlLayerActive, &p.faults),
+          u.read(ctl + dpu::kCtlFlush, &p.faults), kLayer, u.read(lm + dpu::kLmOutSize, &p.faults), p.faults);
+    return !p.faults;
+}
+
+// The second path taken away again, while the pixel clock still runs: the interface stopped, then the path's words back to nothing.
+void starve(unsigned n)
+{
+    Port &p = g->port[n];
+    const Window &u = g->dpu;
+    const uint32_t ctl = dpu::kCtl[kPath], in = dpu::kInterface1;
+    if (!p.fed || !u.at) return;
+    u.write(in + dpu::kIntfTimingEngineEn, 0, &p.faults);
+    IOSleep(40);
+    u.write(in + dpu::kIntfMux, u.read(in + dpu::kIntfMux, &p.faults) | 0xf, &p.faults);
+    u.write(ctl + dpu::kCtlIntfActive, 0, &p.faults);
+    u.write(ctl + dpu::kCtlLayerActive, 0, &p.faults);
+    u.write(ctl + dpu::kCtlIntfFlush, 1u << dpu::kInterface1Number, &p.faults);
+    u.write(ctl + dpu::kCtlFlush, 1u << dpu::kIntfIdx | dpu::kCtlFlushMaskCtl | 1u << dpu::kMixerFlush[kLayer], &p.faults);
+    p.fed = false;
+    IOLog("Surface DP: port %u: the display processor's second path is taken away (interface on %x, path interfaces %x mixers %x)\n", n, u.read(in + dpu::kIntfTimingEngineEn, &p.faults),
+          u.read(ctl + dpu::kCtlIntfActive, &p.faults), u.read(ctl + dpu::kCtlLayerActive, &p.faults));
+}
+
+// How fast the interface ends frames: its own count, half a second apart. Thousandths of a hertz.
+uint32_t fedPace(unsigned n)
+{
+    Port &p = g->port[n];
+    const Window &u = g->dpu;
+    const uint64_t began = microseconds();
+    const uint32_t before = u.read(dpu::kInterface1 + dpu::kIntfFrameCount, &p.faults);
+    IOSleep(500);
+    const uint32_t after = u.read(dpu::kInterface1 + dpu::kIntfFrameCount, &p.faults);
+    const uint64_t took = microseconds() - began;
+    return took ? static_cast<uint32_t>(static_cast<uint64_t>(after - before) * 1000000000ull / took) : 0;
+}
+
+// One 64-bit word of memory at a physical address, read only: for the tables of the I/O memory unit's context.
+bool peek(uint64_t physical, uint64_t *value)
+{
+    IODeviceMemory *memory = IODeviceMemory::withRange(physical & ~0xfffull, 0x1000);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapReadOnly) : nullptr;
+    if (memory) memory->release();
+    if (!map) return false;
+    const volatile uint32_t *at = reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress() + (physical & 0xff8));
+    uint32_t low = 0, high = 0;
+    uint64_t esr = 0;
+    const bool read = yoga_safe_mmio_rd32(const_cast<volatile uint32_t *>(at), &low, &esr) && yoga_safe_mmio_rd32(const_cast<volatile uint32_t *>(at + 1), &high, &esr);
+    map->release();
+    *value = static_cast<uint64_t>(high) << 32 | low;
+    return read;
+}
+
+// Read only, once a start: what the I/O memory unit does with the display block's stream, and what the context it is sent to lets the
+// processor read at the address the built-in screen's pipe reads its picture from. Nothing is written, in the unit or anywhere.
+void look4()
+{
+    const Window &u = g->dpu;
+    if (g->looked4 || !u.at) return;
+    g->looked4 = true;
+    uint32_t faults = 0;
+    const uint32_t picture = u.read(surfaceLook::kPipes[0] + surfaceLook::kPipeAddress, &faults), stride = u.read(surfaceLook::kPipes[0] + surfaceLook::kPipeStride, &faults);
+    for (unsigned k = 0; k < sizeof(dpu::kCtl) / sizeof(dpu::kCtl[0]); ++k) {
+        const uint32_t c = dpu::kCtl[k];
+        IOLog("Surface DP: the display processor's path %u: top %x interfaces %x mixers %x pipes %x/%x merge %x\n", k, u.read(c + dpu::kCtlTop, &faults), u.read(c + dpu::kCtlIntfActive, &faults),
+              u.read(c + dpu::kCtlLayerActive, &faults), u.read(c + dpu::kCtlPipeActive, &faults), u.read(c + dpu::kCtlFetchPipeActive, &faults), u.read(c + dpu::kCtlMerge3DActive, &faults));
+    }
+    {
+        // The second path's other blocks as they stand: its mixer, the ping-pong after it and that one's merge block. The merge block
+        // is not written by this driver (Linux writes it to nothing for one mixer): it is only said here what it holds.
+        const uint32_t lm = dpu::kMixer[kLayer], pp = dpu::kPingPong[dpu::kMixerPingPong[kLayer]], merge = dpu::kMerge[dpu::kPingPongMerge[dpu::kMixerPingPong[kLayer]]];
+        IOLog("Surface DP: the display processor's mixer %u: mode %x size %x source %x colour %x %x; ping-pong %u: %x %x %x %x; its merge block: %x %x %x (%u not read)\n", kLayer,
+              u.read(lm + dpu::kLmOpMode, &faults), u.read(lm + dpu::kLmOutSize, &faults), u.read(lm + dpu::kLmBgSrcSelV12, &faults), u.read(lm + dpu::kLmBorderColor0V12, &faults),
+              u.read(lm + dpu::kLmBorderColor1V12, &faults), dpu::kMixerPingPong[kLayer], u.read(pp + 0x0, &faults), u.read(pp + 0x4, &faults), u.read(pp + 0x8, &faults), u.read(pp + 0xc, &faults),
+              u.read(merge + 0x0, &faults), u.read(merge + 0x4, &faults), u.read(merge + 0x8, &faults), faults);
+    }
+    Window unit;
+    if (!unit.open(dpu::kUnit, 0x10000)) return;
+    const uint32_t id0 = unit.read(0x20, &faults), id1 = unit.read(0x24, &faults), entries = id0 & 0xff;
+    const uint32_t page = id1 >> 31 ? 0x10000 : 0x1000, pages = 2u << (id1 >> 28 & 7), banks = id1 & 0xff;
+    int found = -1;
+    uint32_t match = 0, action = 0;
+    for (uint32_t k = 0; k < entries && found < 0; ++k) {
+        const uint32_t m = unit.read(0x800 + 4 * k, &faults);
+        if (m == 0xffffffffu || !(m >> 31) || (((m & 0x7fff) ^ dpu::kStream) & ~(m >> 16 & 0x7fff) & 0x7fff)) continue;
+        found = static_cast<int>(k);
+        match = m;
+        action = unit.read(0xc00 + 4 * k, &faults);
+    }
+    unit.map->release();
+    const uint32_t kind = action >> 16 & 3, bank = action & 0xff;
+    IOLog("Surface DP: the I/O memory unit: id %x %x (pages of %x, %u of them before the contexts, %u contexts); the display's stream %x: entry %d (%x) action %x: %s %u; the built-in "
+          "screen's pipe reads its picture at %x, %u bytes a line (%u not read)\n", id0, id1, page, pages, banks, dpu::kStream, found, match, action,
+          found < 0 ? "no entry" : kind == 0 ? "sent to context" : kind == 1 ? "let through" : "refused", bank, picture, stride, faults);
+    if (found < 0 || kind != 0 || bank >= banks || faults) return;
+    Window second;                                                          // the unit's second page: what kind each context is
+    uint32_t kindOf = 0, wide64 = 0;
+    if (second.open(dpu::kUnit + page, 0x1000)) {
+        kindOf = second.read(4 * bank, &faults);
+        wide64 = second.read(0x800 + 4 * bank, &faults);
+        second.map->release();
+    }
+    Window context;
+    if (!context.open(dpu::kUnit + static_cast<uint64_t>(pages + bank) * page, page)) return;
+    const uint32_t control = context.read(0x0, &faults), tcr2 = context.read(0x10, &faults), tcr = context.read(0x30, &faults), fault = context.read(0x58, &faults);
+    const uint64_t table = static_cast<uint64_t>(context.read(0x24, &faults)) << 32 | context.read(0x20, &faults);
+    context.map->release();
+    IOLog("Surface DP: the I/O memory unit: context %u: kind %x %x, control %x, table at %llx, its setup %x %x, fault state %x (%u not read)\n", bank, kindOf, wide64, control, table, tcr, tcr2,
+          fault, faults);
+    // The walk below is for 64-bit tables of 4 KiB pages, and for the 32-bit kind with long entries, which has the same entries.
+    if (faults || ((wide64 & 1) ? (tcr >> 14 & 3) != 0 : !(tcr >> 31))) return;
+    const unsigned bits = (wide64 & 1) ? 64 - (tcr & 0x3f) : 32 - (tcr & 7);
+    if (bits < 25 || bits > 48) return;
+    uint64_t at = table & 0x0000fffffffff000ull;
+    for (unsigned level = bits > 39 ? 0 : bits > 30 ? 1 : 2; level <= 3; ++level) {
+        const unsigned shift = 39 - 9 * level;
+        const uint64_t index = (static_cast<uint64_t>(picture) >> shift) & (level == (bits > 39 ? 0u : bits > 30 ? 1u : 2u) ? (1ull << (bits - shift)) - 1 : 0x1ff);
+        uint64_t word = 0;
+        const bool read = peek(at + 8 * index, &word);
+        IOLog("Surface DP: the I/O memory unit: context %u, for address %x: level %u table at %llx, entry %llu: %llx%s\n", bank, picture, level, at, index, word,
+              !read ? " (NOT read)" : !(word & 1) ? ": nothing there" : level == 3 || !(word & 2) ? ": memory" : ": a table");
+        if (!read || !(word & 1) || level == 3 || !(word & 2)) break;
+        at = word & 0x0000fffffffff000ull;
+    }
 }
 
 struct Way { const surface_dp_picture *picture; bool wide, halved; const char *name; };
@@ -1048,7 +1340,7 @@ int look(unsigned n, const struct surface_typec_plan &plan, const Way &w, unsign
     Port &p = g->port[n];
     *q = {};
     IOLog("Surface DP: port %u: way %u: %s\n", n, number, w.name);
-    p.lit = light(n, plan, *w.picture, w.wide, w.halved);
+    p.lit = light(n, plan, *w.picture, w.wide, w.halved, false);
     if (!p.lit) return kNotSent;
     (void)received(n, 1000);
     *q = pace(n, 800);
@@ -1057,6 +1349,65 @@ int look(unsigned n, const struct surface_typec_plan &plan, const Way &w, unsign
           "the display counts %u.%03u a second\n", n, number, q->frames, q->mhz / 1000, q->mhz % 1000, p.refresh / 1000, p.refresh % 1000, q->gap, q->before, q->after, q->display / 1000,
           q->display % 1000);
     return steady(n, number) ? kStill : kChanging;
+}
+
+// The display processor's picture shown in both ways the controller can take it, with colours the eye can tell apart: one pixel a
+// tick with the mixer's three components one after the other, then two pixels a tick with all of them, a quarter of them, and all
+// again. Four seconds a colour. Of each way the log has how fast the interface ends frames (its own count), what is left of the
+// word that made the path take the settings, and what the display says. 1: one of them stays. 0: neither came, all of it is down.
+bool fedShow(unsigned n, const struct surface_typec_plan &plan, const surface_dp_picture &small)
+{
+    Port &p = g->port[n];
+    const Window &u = g->dpu;
+    if (!g->dpu.at && !g->dpu.open(surfaceLook::kDpu, 0x93000)) {
+        IOLog("Surface DP: port %u: the display processor could not be mapped\n", n);
+        return false;
+    }
+    look4();
+    const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+    const uint8_t on = 1;
+    static const uint16_t kColours[2][3][3] = {{{0x3ff, 0, 0}, {0, 0x3ff, 0}, {0, 0, 0x3ff}}, {{0x3ff, 0x3ff, 0x3ff}, {0x100, 0x100, 0x100}, {0x3ff, 0x3ff, 0x3ff}}};
+    bool good[2] = {};
+    for (unsigned wide = 0; wide < 2; ++wide) {
+        if (wide) down(n, true);
+        IOLog("Surface DP: port %u: the display processor's picture, %s\n", n, wide ? "two pixels a clock tick" : "one pixel a clock tick");
+        p.lit = light(n, plan, small, wide, wide, true);
+        if (!p.lit) continue;
+        (void)received(n, 1000);
+        (void)put(io, p, 0x270, &on, 1);                            // the display sums frames from here on
+        const uint32_t pace = fedPace(n);
+        bool holds = true;
+        for (unsigned c = 0; c < 3; ++c) {
+            colour(n, kColours[wide][c][0], kColours[wide][c][1], kColours[wide][c][2]);
+            IOSleep(4000);
+            holds = sums(n, "the display processor's colour", c + 1) && holds;
+            IOLog("Surface DP: port %u: colour %u: the interface has ended %u frames, is at line %u, status %x; left to take %x\n", n, c + 1,
+                  u.read(dpu::kInterface1 + dpu::kIntfFrameCount, &p.faults), u.read(dpu::kInterface1 + dpu::kIntfLineCount, &p.faults), u.read(dpu::kInterface1 + dpu::kIntfStatus, &p.faults),
+                  u.read(dpu::kCtl[kPath] + dpu::kCtlFlush, &p.faults));
+        }
+        good[wide] = holds && !p.faults && pace * 100ull >= p.refresh * 95ull && pace * 100ull <= p.refresh * 105ull;
+        IOLog("Surface DP: port %u: the display processor's picture, %s: the interface ends %u.%03u frames a second, the picture's rate is %u.%03u; the link %s: %s\n", n,
+              wide ? "two pixels a tick" : "one pixel a tick", pace / 1000, pace % 1000, p.refresh / 1000, p.refresh % 1000, holds ? "holds" : "does NOT hold", good[wide] ? "runs" : "does NOT run");
+    }
+    const int stays = good[0] ? 0 : good[1] ? 1 : -1;
+    if (stays != 1 || !p.lit) {
+        down(n, true);
+        if (stays < 0) {
+            IOLog("Surface DP: port %u: the display processor's picture ran in neither way: back to the controller's own\n", n);
+            return false;
+        }
+        p.lit = light(n, plan, small, stays, stays, true);
+        if (!p.lit) {
+            down(n, true);
+            return false;
+        }
+        (void)received(n, 1000);
+    }
+    IOLog("Surface DP: port %u: the display processor's picture stays, %s\n", n, stays ? "two pixels a tick" : "one pixel a tick");
+    (void)steady(n, 6 + static_cast<unsigned>(stays));
+    blocks(n ? "port 1" : "port 0", g->controller[n], true, true, &p.faults);
+    registers(n, 0x200);
+    return true;
 }
 
 void show(unsigned n, const struct surface_typec_plan &plan)
@@ -1087,9 +1438,33 @@ void show(unsigned n, const struct surface_typec_plan &plan)
                              {&p.picture[0], false, false, "the preferred picture, one pixel a tick"},
                              {&p.picture[0], true, false, "the preferred picture, two pixels a tick, the generator counting whole widths"}};
     const unsigned only = surface_dp_try >= 1 && surface_dp_try <= kWays ? static_cast<unsigned>(surface_dp_try) : 0;
+    p.watched = 0;
+    if (!only && surface_dp_try != 9) {
+        // What a plugged-in display gets without being asked for anything else. Stage 4: the display processor's picture. Stage 3, or
+        // when that did not come: the controller's own in the way known to work, at once (the preferred picture with two pixels a
+        // tick; the small one with one pixel a tick when the link cannot carry that).
+        if (surface_dp_stage >= 4 && fedShow(n, plan, small)) return;
+        unsigned stays = 2;
+        p.lit = light(n, plan, *ways[1].picture, true, true, false);
+        if (!p.lit) {
+            down(n, true);
+            stays = 1;
+            p.lit = light(n, plan, small, false, false, false);
+        }
+        if (p.lit && p.sourceKhz && p.sourceRate == p.rate) {
+            (void)received(n, 1000);
+            IOLog("Surface DP: port %u: way %u stays: the controller's own picture, as it is known to work (kern.surface_dp_try=9: the five ways in turn, with the measuring)\n", n, stays);
+            (void)steady(n, stays);
+            registers(n, 0x200);
+            return;
+        }
+        // No picture, or a link rate at which the PHY's output for the pixel clock has not been measured on this machine: the five
+        // ways in turn, which measure it.
+        IOLog("Surface DP: port %u: %s: the five ways in turn, with the measuring\n", n, p.lit ? "the PHY's output for the pixel clock is not known at this link rate" : "the known picture did not come up");
+        down(n, true);
+    }
     int came[kWays] = {kNotSent, kNotSent, kNotSent, kNotSent, kNotSent};
     Pace q;
-    p.watched = 0;
 
     // Each way in turn. Until it is known what the PHY's output for the pixel clock really is, every way is also a measurement: the
     // frames a second are the clock over the frame's size in clock ticks, whatever the way (with two pixels a tick and whole widths a
@@ -1292,7 +1667,7 @@ extern "C" void surface_dp_probe(void)
 {
     const unsigned wanted = surfaceSwitch("dp");
     if (!wanted) return;
-    surface_dp_stage = wanted > 3 ? 3 : static_cast<int>(wanted);
+    surface_dp_stage = wanted > 4 ? 4 : static_cast<int>(wanted);
     surface_dp_try = static_cast<int>(surfaceSwitch("dptry", 0));
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
