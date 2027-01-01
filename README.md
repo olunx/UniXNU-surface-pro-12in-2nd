@@ -12,13 +12,13 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2027-01-01: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness, automatic rotation and an external display all work. Next: the external display in the everyday entry, once more on the machine; then the system on the internal disk beside Windows, whose read-only checks passed, at the owner's word. After that macOS's playback on the hardware decoder, and battery life; 90 Hz did not come in six rounds and is set aside.
+**2027-01-01: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness, automatic rotation and an external display all work. Next: the system on the internal disk beside Windows, whose read-only checks passed, at the owner's word. After that macOS's playback on the hardware decoder, and battery life; 90 Hz did not come in six rounds and is set aside.
 
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
-| Last build run on the machine | `41acc4f` (2027-01-01). What is marked 🧪 is written and has not run on the machine |
-| Branches | The code of `main` is `41acc4f`, the last build run on the machine; what `dev` has after it is marked 🧪 and has not been built |
+| Last build run on the machine | `150476c` (2027-01-01). What is marked 🧪 is written and has not run on the machine |
+| Branches | The code of `main` is `150476c`, the last build run on the machine; what `dev` has after it is marked 🧪 and has not been built |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -37,7 +37,7 @@ Read these three parts first; the rest is reference:
 | GPU | ✅ | Metal acceleration on the desktop (translated to Vulkan); a hung GPU is restarted within 3 seconds |
 | System disk | ✅ | An external USB disk or stick, at USB 3 speed |
 | Internal disk | 🟡 | Read only so far: it reads, and the two partitions the owner made for this port are found; never written, not the system disk |
-| USB | 🟡 | USB 2 disks, mice and docks work. The port without the system disk runs under macOS's own USB driver: USB 3 devices at 5 Gbit/s, sleep and plugging pass; Apple's drivers for USB sound and network adapters are in, not yet on the machine 🧪 |
+| USB | 🟡 | USB 2 disks, mice and docks work. The port without the system disk runs under macOS's own USB driver: USB 3 devices at 5 Gbit/s, sleep and plugging pass; USB sound works; Apple's drivers for USB network adapters are in too, untried |
 | Keyboard cover, touchpad | ✅ | Typing, tap, drag, two-finger scroll |
 | Touch screen | ✅ | Up to 8 fingers: scroll, zoom, switch desktops |
 | Battery | ✅ | Charge and charging state in the menu bar |
@@ -49,7 +49,7 @@ Read these three parts first; the rest is reference:
 | Cameras | ✅ | Preview and recording work in QuickTime and Photo Booth, both the right way up; in the start that draws with native Metal Photo Booth opens too (run on `2dcf9b2`); the white strip at its bottom is Photo Booth's own row of the pictures taken before, not a fault |
 | Volume buttons | ✅ | Volume up and volume down work |
 | Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. In every entry since `ff69f2d` (turning and automatic brightness were right in that build's everyday entry) |
-| External display | ✅ | A second screen of macOS (Apple Studio Display, 3840×2160 at 60 Hz, in the USB-C port without the system disk): colours, pulling and plugging, sleeping and waking and its camera pass; its speakers and microphone and the largest size wait for the machine 🧪 |
+| External display | ✅ | A second screen of macOS (Apple Studio Display, 3840×2160 at 60 Hz, in the USB-C port without the system disk): colours, pulling and plugging, larger sizes, its camera, speakers and microphone pass, in every entry; going out at once as the cover is closed waits for the machine 🧪 |
 | Hardware video decoding | 🟡 | The video unit decodes H.264, H.265, VP9 and AV1 right (up to 4K, ten bits too); macOS's playback is not handed to it yet and is still decoded by the processor |
 | 90 Hz | 🟡 | The panel can do it, but six runs and more than twenty timings did not bring a picture at 90 Hz; set aside, the trial switch stays |
 
@@ -102,7 +102,7 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2027-01-01 (`41acc4f`, which ran); what is not in the everyday entry yet is in the start without a key only |
+| `main` | The main line: what is done is merged here. Last merged on 2027-01-01 (`150476c`, which ran); what is not in the everyday entry yet is in the start without a key only |
 
 There are these two branches and no others.
 
@@ -149,7 +149,7 @@ python3 <UniXNU directory>/scripts/porting-record.py check --device .   # does t
 
 **Running it and getting logs.** Steps 3 to 6 of the next part. The log of every start stays on the disk (the last 64), and `--dump-log` exports them all.
 
-**What is next.** One more run with the external display in the everyday entry; the internal disk (at the owner's word); both USB ports with macOS's own driver; macOS's playback on the hardware decoder; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
+**What is next.** The internal disk (at the owner's word); both USB ports with macOS's own driver; macOS's playback on the hardware decoder; the red lock; the chip's deep sleep. The order and where each stands: [detailed status](docs/status.md#what-is-next).
 
 ## If you want to run it on your own machine
 

@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert 'surfaceSwitch("sens", 1) == 1u' in source['SurfaceAudio.cpp'] and '!surfaceSwitch("sens", 1)' in source['SurfaceAudio.cpp'] and 'surfaceSwitch("sens")' not in source['SurfaceAudio.cpp']
     assert 'surfaceSwitch("dp", 5)' in (root / 'package/yoga-usb/SurfaceDp.cpp').read_text() and 'surfaceSwitch("ua", surfaceSwitch("dp", 5) >= 5u ? 1u : 0u)' in source['SurfaceUsbInput.cpp']
     assert not any('surfaceSwitch("dp")' in f.read_text() for f in (root / 'package/yoga-usb').glob('*.cpp'))
-    assert 'surface_screen_sizes < 0 ? !PE_parse_boot_argn("surface-entry"' in (root / 'package/yoga-usb/SurfaceExternalDisplay.cpp').read_text()
+    assert 'int surface_screen_sizes = 1;' in (root / 'package/yoga-usb/surface_optim_ctl.c').read_text()
     assert 'surfaceSwitch("ss", 1) == 1u' in source['SurfaceUsbInput.cpp'] and 'surfaceSwitch("5gx", 1) == 1u' in source['SurfaceModem.cpp']
     assert source['SurfaceSleep.cpp'].count('surface_switch_get("nap", 1u)') == 2 and 'surface_switch_get("vol", 1u)' in source['SurfaceSleep.cpp'] and '"nap", 0u' not in source['SurfaceSleep.cpp']
     assert 'surface_switch_get("wifi6", 1) != 0u' in (root / 'scripts/surface-wifi-net.py').read_text()

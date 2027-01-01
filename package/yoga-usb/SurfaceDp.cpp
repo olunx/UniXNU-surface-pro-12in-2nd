@@ -81,6 +81,7 @@ extern "C" {
 #define IOLog(words, ...) do { if (0) (IOLog)(words, ##__VA_ARGS__); static char surface_words_[] __attribute__((section("__DATA,__data"))) = words; (IOLog)(surface_words_, ##__VA_ARGS__); } while (0)
 bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
+uint32_t surface_sleep_display_dark(void);                 // SurfaceSleep.cpp: the built-in panel is dark because the display itself sleeps
 unsigned surface_usb_disk_controller(void);                // YogaUsbTransport.cpp: the system disk's port, or 2 while it is not known
 extern int surface_dp_stage;                               // surface_optim_ctl.c: kern.surface_dp
 extern int surface_dp_try;                                 // kern.surface_dp_try
@@ -198,6 +199,12 @@ Dp *g;
 IOLock *gScreenLock;
 surface_dp_screen_watcher gWatcher;
 void *gWatcherCtx;
+// The display's own sleep (pmset displaysleepnow, the system on its way to sleep). macOS tells the family of it ("request_power_change ...
+// powerstate 0") and the class of the second screen never hears: no power state came in any of builds 41acc4f and 150476c, the screen got
+// a black picture and stayed lit (the display's sums 0, its link in step; the owner: "the screen did not go out" with the cover closed).
+// What is heard is the built-in panel's brightness of nothing (SurfaceSleep.cpp), at the same moment: the second screen follows that, once
+// it has held for three looks, and comes back with it. gDarkLooks: how many looks it has held. gRelit: tries after one that did not light.
+unsigned gDarkLooks, gRelit;
 volatile int gScreenAwake = 1;          // what macOS last asked of its screen (surface_dp_screen_power): the thread follows it
 
 void ring(void *) { g->bell.write(QCOM_IPCC_SEND, qcom_ipcc_id(kBell, QCOM_IPCC_SIGNAL_GLINK_QMP)); }
@@ -787,7 +794,9 @@ bool light(unsigned n, const struct surface_typec_plan &plan, const surface_dp_p
         IOLog("Surface DP: port %u: the link cannot carry this picture: not tried\n", n);
         return false;
     }
-    if (!put(io, p, 0x600, &wake, 1)) IOLog("Surface DP: port %u: the display could not be told to wake\n", n);
+    bool woken = false;                                     // one that sleeps may not answer at once: up to half a second
+    for (unsigned asked = 0; asked < 10 && !(woken = put(io, p, 0x600, &wake, 1)); ++asked) IOSleep(50);
+    if (!woken) IOLog("Surface DP: port %u: the display could not be told to wake\n", n);
     IOSleep(2);
 
     for (unsigned round = 1; round <= 4; ++round) {
@@ -2130,18 +2139,23 @@ bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_d
 void screenPower(unsigned n)
 {
     Port &p = g->port[n];
-    const bool wanted = __atomic_load_n(&gScreenAwake, __ATOMIC_ACQUIRE) != 0;
+    const bool wanted = __atomic_load_n(&gScreenAwake, __ATOMIC_ACQUIRE) != 0 && gDarkLooks < 3;
     if (!g->screen.up || g->screen.port != n || wanted == !g->screen.dark) return;
     if (!wanted) {
         IOLockLock(gScreenLock);
         g->screen.dark = true;                              // from here on no buffer change is written to the pipes
         IOLockUnlock(gScreenLock);
+        // Told to sleep (SET_POWER, D3, as Linux does before it takes a link down), so that its light goes out at once and not when it
+        // has given up waiting for a picture.
+        const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+        const uint8_t rest = 2;
+        const bool told = put(io, p, 0x600, &rest, 1);
         g->screen.keeping = true;
         down(n, true);
         g->screen.keeping = false;
         p.lit = false;
         ++g->screen.naps;
-        IOLog("Surface DP: port %u: macOS switches its screen off: the picture and the link are down, the display stays macOS's (time %u)\n", n, g->screen.naps);
+        IOLog("Surface DP: port %u: macOS switches its screen off: the picture and the link are down, the display told to sleep %d, it stays macOS's (time %u)\n", n, told, g->screen.naps);
         return;
     }
     const struct surface_typec_plan plan = g->screen.plan;  // the lanes as they were when it was lit: a sleeping display may say nothing of itself
@@ -2168,8 +2182,11 @@ void screenPower(unsigned n)
         down(n, false);
         surface_usb3_dp_off(n);
         p.asked = p.known = false;
+        // Nobody pulled the cable, so no report may come: it is looked at again from the start, as a display just plugged in, three times.
+        p.again = ++gRelit <= 3;
         return;
     }
+    gRelit = 0;
     (void)received(n, 1000);
     // The buffer macOS names now (it may have named another while the link came up), and from here on its changes are written again.
     IOLockLock(gScreenLock);
@@ -2525,6 +2542,7 @@ void body(void *, wait_result_t)
             (void)sums(n, "staying, look", p.watched);
         }
         // While macOS has the screen: what it does with it, every ten seconds for three minutes, then every minute.
+        gDarkLooks = !surface_sleep_display_dark() ? 0 : gDarkLooks < 3 ? gDarkLooks + 1 : 3;
         if (g->screen.up) screenPower(g->screen.port);
         if (g->screen.up && !g->screen.dark && turns % 100 == 0 && (g->screen.looks < 18 || turns % 600 == 0) && g->screen.looks < 240) screenLook();
         if (turns == 600 || turns == 1800)                  // a minute and three minutes on: whether anything came at all

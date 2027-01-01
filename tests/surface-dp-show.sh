@@ -6,7 +6,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd); sheng=$1/package; work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 usb="$root/package/yoga-usb"
 sed -e '/^#include </d' -e '/^#include "SurfaceSwitch.h"/d' -e '/^#include "Qcom/d' -e 's/__asm__ volatile("dsb sy" ::: "memory");//' \
-    -e 's/ __attribute__((section("__DATA,__data")))//' -e '/^bool yoga_safe_mmio_/d' -e '/^unsigned surface_usb_disk_controller/d' \
+    -e 's/ __attribute__((section("__DATA,__data")))//' -e '/^bool yoga_safe_mmio_/d' -e '/^unsigned surface_usb_disk_controller/d' -e '/^uint32_t surface_sleep_display_dark/d' \
     -e '/^extern int surface_dp_/d' "$usb/SurfaceDp.cpp" > "$work/dp.h"
 ! grep -n '__asm__' "$work/dp.h"
 for c in surface_dp_aux surface_dp_sink surface_dp_link surface_typec; do ${CC:-cc} -std=gnu11 -g -Wall -Wextra -c "$usb/$c.c" -o "$work/$c.o"; done

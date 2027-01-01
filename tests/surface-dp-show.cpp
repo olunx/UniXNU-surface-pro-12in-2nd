@@ -76,6 +76,8 @@ extern "C" {
 #include "QcomScm.h"
 #include "QcomSmem.h"
 int surface_dp_stage, surface_dp_try;
+static uint32_t panelDark;
+static uint32_t surface_sleep_display_dark(void) { return panelDark; }
 unsigned surface_usb_disk_controller(void) { return 0; }   // the system disk is on port 0
 // The message link is not what this test is about: everything sent goes out, nothing comes.
 static unsigned acknowledged;
@@ -1194,7 +1196,7 @@ int main()
         // still be named; nothing is written to the display processor for it and nothing is waited for.
         surface_dp_screen_power(0);
         screenPower(1);
-        assert(g->screen.up && g->screen.dark && !p.lit && !regs[kIn4] && client.came == 1 && !client.went && said("macOS switches its screen off: the picture and the link are down"));
+        assert(g->screen.up && g->screen.dark && !p.lit && dpcd[0x600] == 2 && !regs[kIn4] && client.came == 1 && !client.went && said("macOS switches its screen off: the picture and the link are down"));
         const unsigned dark = model.dpuWrites;
         const uint32_t tick = surface_dp_screen_frames();
         assert(surface_dp_screen_show(1) == 1 && model.dpuWrites == dark && surface_dp_screen_taken() == 1 && surface_dp_screen_frames() != tick && surface_dp_screen_buffer(1) == back);
@@ -1208,13 +1210,21 @@ int main()
         // On again: lit from the buffer named last, with the lanes as they were, and macOS still has its display.
         surface_dp_screen_power(1);
         screenPower(1);
-        assert(!g->screen.dark && p.lit && regs[kIn4] == 1 && regs[kPipe1 + 0x14] == 0x8d900000 + 33177600 && regs[kPipe2 + 0x14] == regs[kPipe1 + 0x14] && memoryRight() && fromMemory() && whole());
+        assert(!g->screen.dark && p.lit && dpcd[0x600] == 1 && regs[kIn4] == 1 && regs[kPipe1 + 0x14] == 0x8d900000 + 33177600 && regs[kPipe2 + 0x14] == regs[kPipe1 + 0x14] && memoryRight() && fromMemory() && whole());
         assert(client.came == 1 && !client.went && g->screen.up && said("macOS switches its screen on: lit again from buffer 1") && surface_dp_screen_show(0) == 1 && regs[kPipe1 + 0x14] == 0x8d900000);
+        // The same by the built-in panel's darkness, which is how the machine says it: after three looks, and back at the first without it.
+        for (gDarkLooks = 0; gDarkLooks < 2; ++gDarkLooks) { screenPower(1); assert(!g->screen.dark && p.lit); }
+        gDarkLooks = 3;
+        screenPower(1);
+        assert(g->screen.up && g->screen.dark && !p.lit && !regs[kIn4] && !client.went && surface_dp_screen_show(1) == 1 && surface_dp_screen_taken() == 1);
+        gDarkLooks = 0;
+        screenPower(1);
+        assert(!g->screen.dark && p.lit && whole() && !client.went && regs[kPipe1 + 0x14] == 0x8d900000 + 33177600 && surface_dp_screen_show(0) == 1);
         // The display goes: macOS is told first, while the picture still runs (the watcher looks), and then can ask nothing more.
         lines.clear();
         unplug();
         assert(client.went == 1 && client.ranAtGoing && !client.gotAtGoing && !g->screen.up && !surface_dp_screen_buffer(0) && !surface_dp_screen_show(0) && surface_dp_screen_taken() == 1);
-        assert(said("macOS is told that its screen's display is going (buffers it asked for 4, accesses failed 0)") &&
+        assert(said("macOS is told that its screen's display is going (buffers it asked for 6, accesses failed 0)") &&
                lines.find("its screen's display is going") < lines.find("the display processor's second path is taken away"));
     }
     allOff(true);
@@ -1230,6 +1240,15 @@ int main()
     screenPower(1);
     assert(client.came == 1 && client.went == 1 && !g->screen.up && !g->screen.dark && !g->port[1].asked && !g->port[1].lit && said("does NOT light again: it is gone for macOS"));
     model.deadPll = false;
+    //     Nobody pulled the cable: it is looked at again from the start and is macOS's screen again.
+    assert(g->port[1].again && gRelit == 1);
+    handle(1, false);
+    assert(client.came == 2 && g->screen.up && g->port[1].lit && !g->port[1].again && whole());
+    surface_dp_screen_power(0);
+    screenPower(1);
+    surface_dp_screen_power(1);
+    screenPower(1);
+    assert(g->port[1].lit && !gRelit);
     unplug();
     allOff(true);
     begin();

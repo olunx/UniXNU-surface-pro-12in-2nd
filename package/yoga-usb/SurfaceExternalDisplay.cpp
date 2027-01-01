@@ -202,7 +202,7 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
     uint32_t activeTimingID;
     uint32_t activeWidth;               // what macOS is told and draws at: the picture's size, or the chosen one of `modes`
     uint32_t activeHeight;
-    // kern.surface_screen_sizes (2027-01-01; 4608 x 2592 ran on build 41acc4f): the sizes macOS may choose between, the first the one it
+    // kern.surface_screen_sizes (2027-01-01; 4608 x 2592 ran on build 41acc4f, 5120 x 2880 on 150476c): the sizes macOS may choose between, the first the one it
     // starts with. More than one: macOS draws at the chosen size and the copy fits the frame onto the display's picture
     // (surface_screen_copy.h). The largest comes first, because on the built-in screen a size above the start's could not be
     // switched to (SurfaceScale.h). One: the picture's own, as before.
@@ -343,10 +343,7 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
         auto offer = [&](uint32_t mw, uint32_t mh) {
             if (modeCount < 4u) { modes[modeCount][0] = mw; modes[modeCount][1] = mh; ++modeCount; }
         };
-        // Nothing said: on offer in the start under test, not in an entry of the menu (surface-entry=) until the largest has run too.
-        char entry[16];
-        const bool larger = surface_screen_sizes < 0 ? !PE_parse_boot_argn("surface-entry", entry, sizeof(entry)) : surface_screen_sizes == 1;
-        if (larger && w >= 1920u && h >= 1080u) {
+        if (surface_screen_sizes == 1 && w >= 1920u && h >= 1080u) {
             static const uint32_t scale[][2] = {{4, 3}, {6, 5}};
             for (const auto &k : scale) {
                 const uint32_t mw = w / k[1] * k[0], mh = h / k[1] * k[0];
