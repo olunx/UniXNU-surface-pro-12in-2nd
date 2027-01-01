@@ -131,6 +131,8 @@ inline bool extIsHalf(uint32_t fmt, uint32_t planes)
 
 // The 8-bit code of every positive half-float. tone 0: the value is linear light and gets the sRGB curve (what the panel's class
 // does with the built-in screen's frames); 1: the value is encoded already; 2: as 1, shown as the linear light the code stands for.
+// 1 is what this screen's frames are (the owner on the Studio Display, 2027-01-01, macOS's colour profile "Studio Display": 0 too
+// pale, 1 right, 2 wrong), and what kern.surface_screen_tone starts with.
 uint8_t *extHalfTable(unsigned tone)
 {
     if (tone > 2) tone = 0;
