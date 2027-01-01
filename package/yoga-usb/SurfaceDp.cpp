@@ -1952,8 +1952,8 @@ void screenLook()
     IOLog("Surface DP: screen, look %u: last copy %u us, longest %u; waits for the GPU %u; interface frame %u, to take %x, ran dry %u, unit faults %x, failed %u\n", g->screen.looks, c[13],
           c[14], c[15], u.read(dpu::kInterface1 + dpu::kIntfFrameCount, &faults), u.read(dpu::kCtl[kPath] + dpu::kCtlFlush, &faults),
           u.read(dpu::kTopStatus, &faults) >> dpu::kInterface1Underrun & 1, unitFaults(), g->screen.faults + faults);
-    IOLog("Surface DP: screen, look %u: format %x, %u plane(s), %u bytes a line, tone %u; the middle pixel %08x %08x is shown as %08x; of the copy %u us to clear the cache\n",
-          g->screen.looks, c[16], c[23], c[22], c[21], c[17], c[18], c[19], c[20]);
+    IOLog("Surface DP: screen, look %u: format %x, %u plane(s), %u bytes a line, tone %u, %u helper(s); the middle pixel %08x %08x is shown as %08x; slices by the frame's thread %u\n",
+          g->screen.looks, c[16], c[23], c[22], c[21] & 15, c[21] >> 4, c[17], c[18], c[19], c[20]);
 }
 
 bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_dp_picture &small)

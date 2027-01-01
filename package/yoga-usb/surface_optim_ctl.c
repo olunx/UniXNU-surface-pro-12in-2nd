@@ -20,6 +20,8 @@
  *                                                2027-01-01: with 0 the Studio Display is too pale, with 1 right, with 2 wrong); 0 they
  *                                                are taken as linear light, as the built-in screen's are; 2 as 1 and shown as the linear
  *                                                light the codes stand for. It shows with the screen's next frame.
+ *     sudo sysctl kern.surface_screen_crew=N     how many helper threads put the external screen's frame into its buffer beside the thread
+ *                                                that has it (surface_screen_copy.h): 3 at the start, 0 to 3; 0 is one thread, as before.
  *     sudo sysctl kern.surface_inner=1           look at the internal disk's partition table once and log where this port may write
  *                                                (SurfaceUfs.cpp, surface_inner.c). It reads only.
  *     sudo sysctl kern.surface_inner=2           plan putting this system onto the internal disk: what goes where, does it fit. Reads only.
@@ -79,6 +81,7 @@ int surface_volume_swap = 0;
 int surface_dp_stage = 0;
 int surface_dp_try = 0;
 int surface_screen_tone = 1;
+int surface_screen_crew = 3;
 int surface_camera_way = 0;
 int surface_camera_pattern = 0;
 int surface_camera_mirror = 0;
@@ -255,6 +258,7 @@ SYSCTL_INT(_kern, OID_AUTO, surface_touch_fingers, CTLFLAG_RW | CTLFLAG_LOCKED, 
 SYSCTL_INT(_kern, OID_AUTO, surface_dp, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_dp_stage, 0, "External display: 1 log the ports' reports, 2 ask the display, 3 the test picture, 4 a picture from memory through the display processor, 5 a second screen of macOS");
 SYSCTL_INT(_kern, OID_AUTO, surface_dp_try, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_dp_try, 0, "External display, the test picture: 0 the known one, 1 to 5 that way alone, 8 no memory picture, 9 five in turn");
 SYSCTL_INT(_kern, OID_AUTO, surface_screen_tone, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_screen_tone, 0, "External screen, how its frames are taken: 1 half-float as already encoded (default), 0 as linear light, 2 shown as linear light");
+SYSCTL_INT(_kern, OID_AUTO, surface_screen_crew, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_screen_crew, 0, "External screen: helper threads for a frame's copy, 0 to 3");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_inner, "I", "The internal disk: 1 look, 2 plan (both read only), 3 install, 4 update, 9 install anew (shut)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_logs_copy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_logs, "I", "The internal disk's logs onto the USB system disk (1)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner_percent, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_inner_far, "I", "The copy onto the internal disk, percent");

@@ -28,6 +28,7 @@ void surface_screen_stats(uint32_t out[24]) { for (unsigned i = 0; i < 24; ++i) 
 
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOUserClient.h>
@@ -77,7 +78,10 @@ OSObject *native_legacy_ioav_color(uint32_t standardType, uint32_t depth, uint32
 bool native_adreno_fences(uint32_t *submitted, uint32_t *retired);
 bool surface_display_waits(void);
 extern int surface_screen_tone;                            // surface_optim_ctl.c: kern.surface_screen_tone
+extern int surface_screen_crew;                            // and kern.surface_screen_crew
 }
+
+#include "surface_screen_copy.h"
 
 IOReturn surfaceScreenSendAsyncResult(io_user_reference_t *reference, IOReturn result, io_user_reference_t *args, UInt32 count, IOOptionBits options)
     __asm("__ZN12IOUserClient28sendAsyncResult64WithOptionsEPyiS0_jj");
@@ -92,10 +96,20 @@ constexpr uint64_t kExtTimingBase = 2000;
 // [0] a display is there [1] width [2] height [3] Hz [4] timing id [5] frames taken [6] frames refused [7] the last reason [8] buffers
 // shown [9] frames ended [10] frame clocks told [11] plug changes [12] buffers not taken in 100 ms [13] the last copy in microseconds
 // [14] the longest [15] waits for the GPU [16] the frames' format [17] [18] the middle pixel as macOS gave it (a half-float pixel's
-// red and green, then blue and alpha) [19] as it was put into the buffer [20] of the last copy, the microseconds spent on throwing
-// the cache's copy away [21] kern.surface_screen_tone as used [22] the frame's bytes a line [23] its planes
+// red and green, then blue and alpha) [19] as it was put into the buffer [20] was: of the last copy, the microseconds spent on throwing
+// the cache's copy away: since the helpers, the slices of all frames that the thread with the frame did itself [21]
+// kern.surface_screen_tone as used, and in the next four bits the helpers that could take part [22] the frame's bytes a line [23] its planes
 volatile uint32_t gStats[24];
 uint8_t *volatile gHalfLut[3] = {};
+// The helpers that put a frame into its buffer with the thread that has it (surface_screen_copy.h). Started once, with the screen.
+constexpr unsigned kHelpers = 3;
+surfaceScreenCopy::Crew gCrew;
+
+void crewThread(void *who, wait_result_t)
+{
+    surfaceScreenCopy::help(gCrew, static_cast<unsigned>(reinterpret_cast<uintptr_t>(who)));       // does not come back
+    thread_terminate(current_thread());
+}
 
 // An 8-bit code of the sRGB curve as the linear light it stands for, again in 8 bits (kern.surface_screen_tone=2).
 const uint8_t kDecode[256] = {
@@ -153,30 +167,6 @@ uint8_t *extHalfTable(unsigned tone)
         return expected;
     }
     return made;
-}
-
-bool extConvertHalfToBgra(void *dst, uint64_t dstLen, uint64_t dstStride, const void *src, uint64_t srcLen, uint64_t srcStride, uint32_t w, uint32_t h, unsigned tone)
-{
-    const uint8_t *tbl = extHalfTable(tone);
-    if (!tbl || !w || !h) return false;
-    if (dstStride < static_cast<uint64_t>(w) * 4u || srcStride < static_cast<uint64_t>(w) * 8u) return false;
-    if (dstStride * (h - 1u) + static_cast<uint64_t>(w) * 4u > dstLen) return false;
-    if (srcStride * (h - 1u) + static_cast<uint64_t>(w) * 8u > srcLen) return false;
-    for (uint32_t y = 0; y < h; ++y) {
-        const uint64_t *in = reinterpret_cast<const uint64_t *>(static_cast<const uint8_t *>(src) + srcStride * y);
-        uint32_t *out = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(dst) + dstStride * y);
-        for (uint32_t x = 0; x < w; ++x) {
-            const uint64_t p = in[x];
-            const uint32_t r = static_cast<uint32_t>(p) & 0xffffu;
-            const uint32_t g = static_cast<uint32_t>(p >> 16) & 0xffffu;
-            const uint32_t b = static_cast<uint32_t>(p >> 32) & 0xffffu;
-            const uint32_t rv = (r & 0x8000u) ? 0u : tbl[r];
-            const uint32_t gv = (g & 0x8000u) ? 0u : tbl[g];
-            const uint32_t bv = (b & 0x8000u) ? 0u : tbl[b];
-            out[x] = 0xff000000u | (rv << 16) | (gv << 8) | bv;
-        }
-    }
-    return true;
 }
 
 __attribute__((noreturn, noinline, used))
@@ -674,36 +664,28 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
                   static_cast<int>(fmt >> 16 & 0x7f), static_cast<int>(fmt >> 8 & 0x7f), static_cast<int>(fmt & 0x7f), planes, srcStride, native_legacy_surface_width(surface),
                   native_legacy_surface_height(surface), allocBytes);
         }
+        const unsigned helpers = surface_screen_crew > 0 ? (surface_screen_crew < static_cast<int>(kHelpers) ? static_cast<unsigned>(surface_screen_crew) : kHelpers) : 0;
+        const uint32_t pixel = half ? 8u : 4u;
+        const uint8_t *table = half ? extHalfTable(tone) : tone == 2 ? kDecode : nullptr;
         const uint64_t began = mach_absolute_time();
-        uint64_t flushed = began;
         IOMemoryMap *view = memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
-        if (view && view->getVirtualAddress() && view->getLength() >= allocBytes) {
+        if (view && view->getVirtualAddress() && view->getLength() >= allocBytes && (!half || table) && activeWidth && activeHeight &&
+            srcStride >= static_cast<uint64_t>(activeWidth) * pixel && screen.stride >= rowBytes &&
+            srcStride * (activeHeight - 1u) + static_cast<uint64_t>(activeWidth) * pixel <= view->getLength() &&
+            static_cast<uint64_t>(screen.stride) * (activeHeight - 1u) + rowBytes <= room) {
             const uint8_t *src = reinterpret_cast<const uint8_t *>(view->getVirtualAddress());
-            const uint64_t middle = static_cast<uint64_t>(activeHeight / 2u) * srcStride + static_cast<uint64_t>(activeWidth / 2u) * (half ? 8u : 4u);
-            flush_dcache64(static_cast<addr64_t>(view->getVirtualAddress()), static_cast<unsigned>(view->getLength()), 0);
-            flushed = mach_absolute_time();
-            if (half) {
-                ok = extConvertHalfToBgra(dst, room, screen.stride, src, view->getLength(), srcStride, activeWidth, activeHeight, tone);
-            } else if (srcStride >= rowBytes && screen.stride >= rowBytes && srcStride * (activeHeight - 1u) + rowBytes <= view->getLength()) {
-                if (tone == 2) {                            // every colour of every pixel through the table: slow, and only to find out
-                    for (uint32_t y = 0; y < activeHeight; ++y) {
-                        const uint32_t *in = reinterpret_cast<const uint32_t *>(src + y * srcStride);
-                        uint32_t *out = reinterpret_cast<uint32_t *>(dst + static_cast<uint64_t>(y) * screen.stride);
-                        for (uint32_t x = 0; x < activeWidth; ++x) {
-                            const uint32_t p = in[x];
-                            out[x] = 0xff000000u | static_cast<uint32_t>(kDecode[p >> 16 & 0xffu]) << 16 | static_cast<uint32_t>(kDecode[p >> 8 & 0xffu]) << 8 | kDecode[p & 0xffu];
-                        }
-                    }
-                } else if (srcStride == screen.stride) {
-                    memcpy(dst, src, static_cast<size_t>(srcStride) * (activeHeight - 1u) + rowBytes);
-                } else {
-                    for (uint32_t y = 0; y < activeHeight; ++y) memcpy(dst + static_cast<uint64_t>(y) * screen.stride, src + y * srcStride, rowBytes);
-                }
-                ok = true;
+            const uint64_t middle = static_cast<uint64_t>(activeHeight / 2u) * srcStride + static_cast<uint64_t>(activeWidth / 2u) * pixel;
+            const surfaceScreenCopy::Job job = {src, dst, srcStride, screen.stride, activeWidth, activeHeight, half, table};
+            if (helpers && gCrew.lock && gCrew.helpers) {
+                // The frame in slices of rows, by this thread and the helpers: each clears the cache for its rows and converts them.
+                surfaceScreenCopy::run(gCrew, job, helpers);
+            } else {
+                surfaceScreenCopy::rows(job, 0, activeHeight);                  // one thread, as before
             }
-            if (ok && middle + 8u <= view->getLength()) {   // the middle pixel, as given and as shown, for the log
+            ok = true;
+            if (middle + 8u <= view->getLength()) {         // the middle pixel, as given and as shown, for the log
                 uint32_t given[2] = {}, shownAs = 0;
-                memcpy(given, src + middle, half ? 8u : 4u);
+                memcpy(given, src + middle, pixel);
                 memcpy(&shownAs, dst + static_cast<uint64_t>(activeHeight / 2u) * screen.stride + static_cast<uint64_t>(activeWidth / 2u) * 4u, 4);
                 gStats[17] = given[0];
                 gStats[18] = given[1];
@@ -712,12 +694,11 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
         }
         OSSafeReleaseNULL(view);
         gStats[16] = fmt;
-        gStats[21] = tone;
+        gStats[21] = tone | (gCrew.lock && gCrew.helpers ? helpers : 0u) << 4;
         gStats[22] = static_cast<uint32_t>(srcStride);
         gStats[23] = planes;
         uint64_t ns = 0;
-        absolutetime_to_nanoseconds(flushed - began, &ns);
-        gStats[20] = static_cast<uint32_t>(ns / 1000u);
+        gStats[20] = gCrew.took[0];                         // slices this thread did itself, of all frames
         absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
         const uint32_t micros = static_cast<uint32_t>(ns / 1000u);
         gStats[13] = micros;
@@ -944,11 +925,20 @@ public:
             if (latchTimer) loop->addEventSource(latchTimer);
         }
 
+        // The helpers for a frame's copy (kern.surface_screen_crew says how many of them take part). They are never ended.
+        if (!gCrew.lock) gCrew.lock = IOLockAlloc();
+        while (gCrew.lock && gCrew.helpers < kHelpers) {
+            thread_t made = nullptr;
+            if (kernel_thread_start(crewThread, reinterpret_cast<void *>(static_cast<uintptr_t>(gCrew.helpers + 1u)), &made) != KERN_SUCCESS || !made) break;
+            thread_deallocate(made);
+            ++gCrew.helpers;
+        }
+
         surface_dp_screen_watch(&SurfaceExternalDisplay::dpHotplugCallback, this);
         surface_dp_screen scratch;
         if (surface_dp_screen_get(&scratch)) dpHotplugCallback(1, this);
-        IOLog("Surface screen: started for macOS, without a display yet (power management %u, timers %u%u%u)\n", logicalPM ? 1u : 0u, vsyncTimer ? 1u : 0u, fenceTimer ? 1u : 0u,
-              latchTimer ? 1u : 0u);
+        IOLog("Surface screen: started for macOS, without a display yet (power management %u, timers %u%u%u, %u helpers for a frame's copy)\n", logicalPM ? 1u : 0u, vsyncTimer ? 1u : 0u,
+              fenceTimer ? 1u : 0u, latchTimer ? 1u : 0u, gCrew.helpers);
         return true;
     }
 

@@ -1172,7 +1172,7 @@ int main()
         screenLook();
         assert(said("screen, look 1: macOS's frames taken 5000, refused 6000 (last reason 7000), ended 9000; buffers shown 8000, not taken in time 12000; frame clocks 10000"));
         assert(said("last copy 13000 us, longest 14000; waits for the GPU 15000; interface frame ") && said(", to take 0, ran dry 0, unit faults 0, failed 0") && model.unitReads > unit);
-        assert(said("screen, look 1: format 3e80, 23000 plane(s), 22000 bytes a line, tone 21000; the middle pixel 00004268 00004650 is shown as 00004a38; of the copy 20000 us to clear the cache"));
+        assert(said("screen, look 1: format 3e80, 23000 plane(s), 22000 bytes a line, tone 8, 1312 helper(s); the middle pixel 00004268 00004650 is shown as 00004a38; slices by the frame's thread 20000"));
         // A report that changes nothing: the screen is left as it is, macOS is told nothing.
         const unsigned looks = model.dpuWrites;
         p.waiting = true;

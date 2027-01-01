@@ -1042,7 +1042,7 @@ except (Exception, SystemExit) as error:
 screen_out = out / 'screen'
 screen_out.mkdir(parents=True, exist_ok=True)
 screen_src = device / 'package/yoga-usb/SurfaceExternalDisplay.cpp'
-extra_sources += [screen_src, device / 'package/yoga-usb/surface_dp_screen.h', device / 'package/yoga-usb/surface_dp_sink.h']
+extra_sources += [screen_src, device / 'package/yoga-usb/surface_dp_screen.h', device / 'package/yoga-usb/surface_dp_sink.h', device / 'package/yoga-usb/surface_screen_copy.h']
 try:
     screen_obj = screen_out / 'SurfaceExternalDisplay.o'
     compile_cpp(screen_src, screen_obj, ('-I', str(out), '-I', str(gop.parent)))
