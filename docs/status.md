@@ -10,7 +10,7 @@ Where every item stands, and its switch or command. The [README](../README.md) h
 | --- | --- |
 | System | macOS 27.3.1 (26C91) |
 | Last build run on the machine | `150476c` (2027-01-01: one start without a key, one of the everyday entry) |
-| Branches | The code of `main` is `150476c`, the last build run on the machine. What `dev` has after it (marked 🧪 below) has not been built or run |
+| Branches | `main` and `dev` are the same now (2027-01-01, the owner's word): `150476c`, the last build run on the machine, and two small changes that have not run yet, marked 🧪 below |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written |
 
