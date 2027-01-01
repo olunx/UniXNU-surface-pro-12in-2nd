@@ -560,7 +560,7 @@ extern "C" int surface_screen_attach(void)
     if (client.built) surface_dp_screen_watch(watcher, &client);
     return client.built ? 0 : 1;
 }
-extern "C" void surface_screen_stats(uint32_t out[16]) { for (unsigned k = 0; k < 16; ++k) out[k] = 1000 * k; }
+extern "C" void surface_screen_stats(uint32_t out[24]) { for (unsigned k = 0; k < 24; ++k) out[k] = 1000 * k; }
 
 static void timing(uint8_t *d, uint32_t khz, unsigned w, unsigned hb, unsigned h, unsigned vb, unsigned hf, unsigned hs, unsigned vf, unsigned vs, uint8_t flags)
 {
@@ -1172,6 +1172,7 @@ int main()
         screenLook();
         assert(said("screen, look 1: macOS's frames taken 5000, refused 6000 (last reason 7000), ended 9000; buffers shown 8000, not taken in time 12000; frame clocks 10000"));
         assert(said("last copy 13000 us, longest 14000; waits for the GPU 15000; interface frame ") && said(", to take 0, ran dry 0, unit faults 0, failed 0") && model.unitReads > unit);
+        assert(said("screen, look 1: format 3e80, 23000 plane(s), 22000 bytes a line, tone 21000; the middle pixel 00004268 00004650 is shown as 00004a38; of the copy 20000 us to clear the cache"));
         // A report that changes nothing: the screen is left as it is, macOS is told nothing.
         const unsigned looks = model.dpuWrites;
         p.waiting = true;

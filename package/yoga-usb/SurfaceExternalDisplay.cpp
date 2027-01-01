@@ -20,7 +20,7 @@
 #include "surface_dp_screen.h"
 #if SURFACE_SCREEN_NONE                                     // the class did not build (scripts/build-yoga-display.py): no screen for macOS
 int surface_screen_attach(void) { return 1; }
-void surface_screen_stats(uint32_t out[16]) { for (unsigned i = 0; i < 16; ++i) out[i] = 0; }
+void surface_screen_stats(uint32_t out[24]) { for (unsigned i = 0; i < 24; ++i) out[i] = 0; }
 #else
 #include "NativeLegacyRequest.h"
 #include "OriginalLegacyFramebufferABI.h"
@@ -76,6 +76,7 @@ OSObject *native_legacy_ioav_color(uint32_t standardType, uint32_t depth, uint32
 // and whether a frame is to wait for it (the panel's class asks the same).
 bool native_adreno_fences(uint32_t *submitted, uint32_t *retired);
 bool surface_display_waits(void);
+extern int surface_screen_tone;                            // surface_optim_ctl.c: kern.surface_screen_tone
 }
 
 IOReturn surfaceScreenSendAsyncResult(io_user_reference_t *reference, IOReturn result, io_user_reference_t *args, UInt32 count, IOOptionBits options)
@@ -90,9 +91,23 @@ constexpr uint64_t kExtTimingBase = 2000;
 
 // [0] a display is there [1] width [2] height [3] Hz [4] timing id [5] frames taken [6] frames refused [7] the last reason [8] buffers
 // shown [9] frames ended [10] frame clocks told [11] plug changes [12] buffers not taken in 100 ms [13] the last copy in microseconds
-// [14] the longest [15] waits for the GPU
-volatile uint32_t gStats[16];
-uint8_t *volatile gHalfLut = nullptr;
+// [14] the longest [15] waits for the GPU [16] the frames' format [17] [18] the middle pixel as macOS gave it (a half-float pixel's
+// red and green, then blue and alpha) [19] as it was put into the buffer [20] of the last copy, the microseconds spent on throwing
+// the cache's copy away [21] kern.surface_screen_tone as used [22] the frame's bytes a line [23] its planes
+volatile uint32_t gStats[24];
+uint8_t *volatile gHalfLut[3] = {};
+
+// An 8-bit code of the sRGB curve as the linear light it stands for, again in 8 bits (kern.surface_screen_tone=2).
+const uint8_t kDecode[256] = {
+      0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   2,   2,   2,   2,   2,   2,   2,   2,   3,   3,   3,   3,   3,   3,
+      4,   4,   4,   4,   4,   5,   5,   5,   5,   6,   6,   6,   6,   7,   7,   7,   8,   8,   8,   8,   9,   9,   9,  10,  10,  10,  11,  11,  12,  12,  12,  13,
+     13,  13,  14,  14,  15,  15,  16,  16,  17,  17,  17,  18,  18,  19,  19,  20,  20,  21,  22,  22,  23,  23,  24,  24,  25,  25,  26,  27,  27,  28,  29,  29,
+     30,  30,  31,  32,  32,  33,  34,  35,  35,  36,  37,  37,  38,  39,  40,  41,  41,  42,  43,  44,  45,  45,  46,  47,  48,  49,  50,  51,  51,  52,  53,  54,
+     55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  76,  77,  78,  79,  80,  81,  82,  84,  85,  86,  87,  88,
+     90,  91,  92,  93,  95,  96,  97,  99, 100, 101, 103, 104, 105, 107, 108, 109, 111, 112, 114, 115, 116, 118, 119, 121, 122, 124, 125, 127, 128, 130, 131, 133,
+    134, 136, 138, 139, 141, 142, 144, 146, 147, 149, 151, 152, 154, 156, 157, 159, 161, 163, 164, 166, 168, 170, 171, 173, 175, 177, 179, 181, 183, 184, 186, 188,
+    190, 192, 194, 196, 198, 200, 202, 204, 206, 208, 210, 212, 214, 216, 218, 220, 222, 224, 226, 229, 231, 233, 235, 237, 239, 242, 244, 246, 248, 250, 253, 255,
+};
 
 inline void tally(unsigned which) { __atomic_fetch_add(&gStats[which], 1u, __ATOMIC_RELAXED); }
 
@@ -114,29 +129,33 @@ inline bool extIsHalf(uint32_t fmt, uint32_t planes)
     return fmt == 0x52476841u && planes == 0u;
 }
 
-uint8_t *extHalfTable()
+// The 8-bit code of every positive half-float. tone 0: the value is linear light and gets the sRGB curve (what the panel's class
+// does with the built-in screen's frames); 1: the value is encoded already; 2: as 1, shown as the linear light the code stands for.
+uint8_t *extHalfTable(unsigned tone)
 {
-    uint8_t *tbl = __atomic_load_n(&gHalfLut, __ATOMIC_ACQUIRE);
+    if (tone > 2) tone = 0;
+    uint8_t *tbl = __atomic_load_n(&gHalfLut[tone], __ATOMIC_ACQUIRE);
     if (tbl) return tbl;
     uint8_t *made = static_cast<uint8_t *>(IOMallocData(32768));
     if (!made) return nullptr;
-    const uint16_t *thresholds = native_half::kLinear;
+    const uint16_t *thresholds = tone ? native_half::kEncoded : native_half::kLinear;
     unsigned code = 0;
     for (unsigned bits = 0; bits < 32768u; ++bits) {
         while (code < 255u && bits >= thresholds[code]) ++code;
-        made[bits] = (bits >= 0x7c00u) ? (bits == 0x7c00u ? 255u : 0u) : static_cast<uint8_t>(code);
+        const uint8_t as = (bits >= 0x7c00u) ? (bits == 0x7c00u ? 255u : 0u) : static_cast<uint8_t>(code);
+        made[bits] = tone == 2 ? kDecode[as] : as;
     }
     uint8_t *expected = nullptr;
-    if (!__atomic_compare_exchange_n(&gHalfLut, &expected, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    if (!__atomic_compare_exchange_n(&gHalfLut[tone], &expected, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         IOFreeData(made, 32768);
         return expected;
     }
     return made;
 }
 
-bool extConvertHalfToBgra(void *dst, uint64_t dstLen, uint64_t dstStride, const void *src, uint64_t srcLen, uint64_t srcStride, uint32_t w, uint32_t h)
+bool extConvertHalfToBgra(void *dst, uint64_t dstLen, uint64_t dstStride, const void *src, uint64_t srcLen, uint64_t srcStride, uint32_t w, uint32_t h, unsigned tone)
 {
-    const uint8_t *tbl = extHalfTable();
+    const uint8_t *tbl = extHalfTable(tone);
     if (!tbl || !w || !h) return false;
     if (dstStride < static_cast<uint64_t>(w) * 4u || srcStride < static_cast<uint64_t>(w) * 8u) return false;
     if (dstStride * (h - 1u) + static_cast<uint64_t>(w) * 4u > dstLen) return false;
@@ -209,6 +228,8 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
     uint32_t fenceTarget;
     uint64_t fenceSince;
     bool fenceCaptured;
+
+    uint32_t lastFormat;                // of the last frame copied, for the log
 
     const OriginalLegacySwapRequest *latchRequest;
     uint64_t latchStart;
@@ -643,24 +664,58 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
         // The copy. The frame's memory is mapped with a cache; what the cache still has of an earlier frame at these addresses is
         // thrown away first, since the GPU writes past it (as the panel's class does).
         bool ok = false;
+        const bool half = extIsHalf(fmt, planes);
+        const unsigned tone = surface_screen_tone == 1 || surface_screen_tone == 2 ? static_cast<unsigned>(surface_screen_tone) : 0;
+        if (fmt != lastFormat) {
+            lastFormat = fmt;
+            IOLog("Surface screen: macOS draws the display in format %x (%c%c%c%c), %u plane(s), %llu bytes a line, %llu x %llu, %llu bytes in all\n", fmt, static_cast<int>(fmt >> 24 & 0x7f),
+                  static_cast<int>(fmt >> 16 & 0x7f), static_cast<int>(fmt >> 8 & 0x7f), static_cast<int>(fmt & 0x7f), planes, srcStride, native_legacy_surface_width(surface),
+                  native_legacy_surface_height(surface), allocBytes);
+        }
         const uint64_t began = mach_absolute_time();
+        uint64_t flushed = began;
         IOMemoryMap *view = memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
         if (view && view->getVirtualAddress() && view->getLength() >= allocBytes) {
             const uint8_t *src = reinterpret_cast<const uint8_t *>(view->getVirtualAddress());
+            const uint64_t middle = static_cast<uint64_t>(activeHeight / 2u) * srcStride + static_cast<uint64_t>(activeWidth / 2u) * (half ? 8u : 4u);
             flush_dcache64(static_cast<addr64_t>(view->getVirtualAddress()), static_cast<unsigned>(view->getLength()), 0);
-            if (extIsHalf(fmt, planes)) {
-                ok = extConvertHalfToBgra(dst, room, screen.stride, src, view->getLength(), srcStride, activeWidth, activeHeight);
+            flushed = mach_absolute_time();
+            if (half) {
+                ok = extConvertHalfToBgra(dst, room, screen.stride, src, view->getLength(), srcStride, activeWidth, activeHeight, tone);
             } else if (srcStride >= rowBytes && screen.stride >= rowBytes && srcStride * (activeHeight - 1u) + rowBytes <= view->getLength()) {
-                if (srcStride == screen.stride) {
+                if (tone == 2) {                            // every colour of every pixel through the table: slow, and only to find out
+                    for (uint32_t y = 0; y < activeHeight; ++y) {
+                        const uint32_t *in = reinterpret_cast<const uint32_t *>(src + y * srcStride);
+                        uint32_t *out = reinterpret_cast<uint32_t *>(dst + static_cast<uint64_t>(y) * screen.stride);
+                        for (uint32_t x = 0; x < activeWidth; ++x) {
+                            const uint32_t p = in[x];
+                            out[x] = 0xff000000u | static_cast<uint32_t>(kDecode[p >> 16 & 0xffu]) << 16 | static_cast<uint32_t>(kDecode[p >> 8 & 0xffu]) << 8 | kDecode[p & 0xffu];
+                        }
+                    }
+                } else if (srcStride == screen.stride) {
                     memcpy(dst, src, static_cast<size_t>(srcStride) * (activeHeight - 1u) + rowBytes);
                 } else {
                     for (uint32_t y = 0; y < activeHeight; ++y) memcpy(dst + static_cast<uint64_t>(y) * screen.stride, src + y * srcStride, rowBytes);
                 }
                 ok = true;
             }
+            if (ok && middle + 8u <= view->getLength()) {   // the middle pixel, as given and as shown, for the log
+                uint32_t given[2] = {}, shownAs = 0;
+                memcpy(given, src + middle, half ? 8u : 4u);
+                memcpy(&shownAs, dst + static_cast<uint64_t>(activeHeight / 2u) * screen.stride + static_cast<uint64_t>(activeWidth / 2u) * 4u, 4);
+                gStats[17] = given[0];
+                gStats[18] = given[1];
+                gStats[19] = shownAs;
+            }
         }
         OSSafeReleaseNULL(view);
+        gStats[16] = fmt;
+        gStats[21] = tone;
+        gStats[22] = static_cast<uint32_t>(srcStride);
+        gStats[23] = planes;
         uint64_t ns = 0;
+        absolutetime_to_nanoseconds(flushed - began, &ns);
+        gStats[20] = static_cast<uint32_t>(ns / 1000u);
         absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
         const uint32_t micros = static_cast<uint32_t>(ns / 1000u);
         gStats[13] = micros;
@@ -1241,9 +1296,9 @@ int surface_screen_attach(void)
     return rc;
 }
 
-void surface_screen_stats(uint32_t out[16])
+void surface_screen_stats(uint32_t out[24])
 {
-    for (unsigned i = 0; i < 16u; ++i) out[i] = gStats[i];
+    for (unsigned i = 0; i < 24u; ++i) out[i] = gStats[i];
 }
 }
 #endif

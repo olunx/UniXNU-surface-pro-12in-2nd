@@ -35,7 +35,7 @@ uint32_t surface_dp_screen_frames(void);                        /* the frames th
 
 /* SurfaceExternalDisplay.cpp */
 int surface_screen_attach(void);                /* 0: the screen's service is there (without a display yet); 1: this build has none; below 0: where it stopped */
-void surface_screen_stats(uint32_t out[16]);
+void surface_screen_stats(uint32_t out[24]);
 
 #ifdef __cplusplus
 }
