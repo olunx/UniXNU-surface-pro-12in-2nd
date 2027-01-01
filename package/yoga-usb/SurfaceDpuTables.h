@@ -6,6 +6,12 @@
 //   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.c sha256 78ab01769ad060cbac4db295d807e4d3aedfdb42d1aeaf331534b07a3bade95a
 //   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c sha256 d9c585e20e88d47a79911f15100eec2beaac0a5a6c202f6e80fa30e7fcf79909
 //   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.c sha256 41edab9c68ae61f34e999b919a381cfe78d400cbb2532c37b75e53bf8d82ba2b
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c sha256 0d71a8c897aae490f63cfc8306a9bf62157a6b3288dbf07e7da06e3a74e45c22
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_merge3d.c sha256 9d8a01034c5026d42c334e12f37c61bdb7f5b31f4b302165965e9063448429cb
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c sha256 53182dc2918efd6cd13c239e6819665b986893e3087fcdb4a4315fe49c82733f
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_mdss.h sha256 c66a80dde1a8cd1c5d8a3f09286ac7a94de0d6dc4e2f126297e9f9e4dd891ff3
+//   drivers/gpu/drm/msm/disp/dpu1/dpu_hwio.h sha256 89ca70aafd0558e2a1cd17bc8b090664d361671f8e73b166e4b588713b8dbc08
+//   drivers/clk/qcom/dispcc-glymur.c sha256 c7e7d089a26ea8229805d27fe137f294a3b2d6f5722d6a5543fd938c6d05c5f6
 //   drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c sha256 bfba5fb9089248f07e9e43b3dbc5a5a9c791ac24426efa1c237e053b033d8e21
 #pragma once
 #include <stdint.h>
@@ -81,6 +87,39 @@ constexpr uint32_t kIntfCfgActiveHEn = 0x20000000;      // INTF_CFG_ACTIVE_H_EN
 constexpr uint32_t kIntfCfgActiveVEn = 0x40000000;      // INTF_CFG_ACTIVE_V_EN
 constexpr uint32_t kIntfCfg2DatabusWiden = 0x1;      // INTF_CFG2_DATABUS_WIDEN
 constexpr uint32_t kIntfCfg2DataHctlEn = 0x10;      // INTF_CFG2_DATA_HCTL_EN
+// The picture pipes (sspp_0 and on, in the catalog's order): where, 1 for a VIG pipe and 0 for a DMA pipe, its number among its kind, its bit in
+// CTL_PIPE_ACTIVE and CTL_FETCH_PIPE_ACTIVE, its bit in CTL_FLUSH.
+constexpr uint32_t kPipe[10] = {0x4000, 0x6000, 0x8000, 0xa000, 0x24000, 0x26000, 0x28000, 0x2a000, 0x2c000, 0x2e000};
+constexpr uint8_t kPipeVig[10] = {0x1, 0x1, 0x1, 0x1, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0};
+constexpr uint8_t kPipeNumber[10] = {0x0, 0x1, 0x2, 0x3, 0x0, 0x1, 0x2, 0x3, 0x4, 0x5};
+constexpr uint8_t kPipeActive[10] = {0x10, 0x11, 0x12, 0x13, 0x0, 0x1, 0x2, 0x3, 0x4, 0x5};
+constexpr uint8_t kPipeFlush[10] = {0x0, 0x1, 0x2, 0x12, 0xb, 0xc, 0x18, 0x19, 0xd, 0xe};
+// A pipe's settings, each a register Linux's driver sets for a picture (dpu_hw_sspp.c), in the order of: SRC_SIZE, SRC_XY, OUT_SIZE, OUT_XY ...
+constexpr uint16_t kPipeSettings[33] = {0x0, 0x8, 0xc, 0x10, 0x24, 0x28, 0x30, 0x34, 0x38, 0x3c, 0x40, 0x44, 0x48, 0x60, 0x64, 0x68, 0x6c, 0x74, 0x78, 0xb4, 0x100, 0x104, 0x108, 0x110, 0x114, 0x118, 0x120, 0x124, 0x128, 0x130, 0x134, 0x150, 0x170};
+constexpr uint32_t kVigScaler = 0xa00, kVigColour = 0x1a00;      // a VIG pipe's scaler and colour conversion (_VIG_SBLK)
+constexpr uint32_t kSsppSrcSize = 0x0;      // SSPP_SRC_SIZE
+constexpr uint32_t kSsppSrcXy = 0x8;      // SSPP_SRC_XY
+constexpr uint32_t kSsppOutSize = 0xc;      // SSPP_OUT_SIZE
+constexpr uint32_t kSsppOutXy = 0x10;      // SSPP_OUT_XY
+constexpr uint32_t kSsppSrc0Addr = 0x14;      // SSPP_SRC0_ADDR
+constexpr uint32_t kSsppSrcYstride0 = 0x24;      // SSPP_SRC_YSTRIDE0
+constexpr uint32_t kSsppSrcFormat = 0x30;      // SSPP_SRC_FORMAT
+constexpr uint32_t kSsppSrcUnpackPattern = 0x34;      // SSPP_SRC_UNPACK_PATTERN
+constexpr uint32_t kSsppSrcOpMode = 0x38;      // SSPP_SRC_OP_MODE
+constexpr uint32_t kSsppSrcAddrSwStatus = 0x70;      // SSPP_SRC_ADDR_SW_STATUS
+constexpr uint32_t kSsppUbwcErrorStatus = 0x138;      // SSPP_UBWC_ERROR_STATUS
+constexpr uint32_t kSsppMultirectOpmode = 0x170;      // SSPP_MULTIRECT_OPMODE
+constexpr uint32_t kSsppVigCsc10OpMode = 0x0;      // SSPP_VIG_CSC_10_OP_MODE
+constexpr uint32_t kQseed3OpMode = 0x4;      // QSEED3_OP_MODE
+constexpr uint32_t kMerge3DMux = 0x0;      // MERGE_3D_MUX
+constexpr uint32_t kMerge3DMode = 0x4;      // MERGE_3D_MODE
+constexpr uint32_t kLmBlend0Op = 0x0;      // LM_BLEND0_OP
+constexpr uint32_t kLmBlend0ConstAlphaV12 = 0x8;      // LM_BLEND0_CONST_ALPHA_V12
+constexpr uint32_t kTopStatus = 0x14, kInterface1Underrun = 20;      // INTR_STATUS, and in it the bit that says this port's interface ran out of pixels (read only here)
+constexpr uint32_t kCoreClock = 0x8150, kCorePll = 0x0;      // in the display clock block: disp_cc_mdss_mdp_clk_src (a third of disp_cc_pll0 at every rate Linux has) and that PLL
+constexpr uint32_t kMergeSideBySide = 0x3;      // MERGE_3D_MODE for two mixers side by side (BLEND_3D_H_ROW_INT)
+// Memory the SoC's map keeps for the compute processor's firmware (glymur.dtsi, cdsp_mem), which nothing on this port loads.
+constexpr uint64_t kSpare = 0x8d900000, kSpareBytes = 0x4000000;
 // The display block's stream at the I/O memory unit (glymur.dtsi, mdss: iommus = <&apps_smmu 0x1de0 0x2>).
 constexpr uint64_t kUnit = 0x15000000;
 constexpr uint32_t kStream = 0x1de0, kStreamIgnored = 0x2;

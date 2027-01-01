@@ -20,15 +20,20 @@
 //      at 5.4 Gbit/s this PHY gives the display clock block 675 MHz, half of Linux's number, and this display needs about 100 ms to
 //      line the lanes up, more than the standard's six looks. Both are in the code now, and a display gets the picture known to
 //      work at once; the five ways with their measuring are for a link rate not measured yet and for kern.surface_dp_try=9.
-//   4  A picture from the display processor, and macOS told of a second display. Written so far, and not run on the device: the
-//      first part. A second path of the display processor, of blocks the built-in screen does not use, feeds the controller a
-//      picture of one colour ("stage 4, first part", below), and the I/O memory unit is read to learn what a picture from memory
-//      needs. Not written: the picture from memory, and macOS's second display.
+//   4  A picture from the display processor, and macOS told of a second display. In three parts.
+//      The first: a second path of the display processor, of blocks the built-in screen does not use, feeds the controller a
+//      picture of one colour ("stage 4, first part", below). On the device with build 8f9c9e2 (2027-01-01): the owner saw the
+//      colours in both ways, the interface ran at the picture's rate, the built-in screen was not disturbed.
+//      The second, written and not run on the device: a picture from memory ("stage 4, second part", below). The memory is a region
+//      below 4 GiB that is not the kernel's and that the I/O memory unit lets the display's stream reach as it stands (the unit is
+//      read, never written); a pipe the firmware does not use reads it, set as the firmware's own pipe is; the small picture on one
+//      mixer and the preferred one on two.
+//      The third, not written: macOS told of a second display whose picture that memory is.
 //
 // surface-dp=N (or dp:N in surface-on) chooses how far it goes at the start, 0 is off and nothing here runs;
 // sudo sysctl kern.surface_dp=N changes it while the system runs (below 2: reports are still logged and acknowledged, no display is asked).
-// surface-dptry=N or sudo sysctl kern.surface_dp_try=N: 0 the picture that is known to work, at once; 1 to 5 one of the five ways alone; 9 the
-// five in turn with the measuring (set up again at once).
+// surface-dptry=N or sudo sysctl kern.surface_dp_try=N: 0 the picture that is known to work, at once; 1 to 5 one of the five ways alone; 8 as
+// 0 without the picture from memory (stage 4's first part alone); 9 the five in turn with the measuring (set up again at once).
 //
 // What is not touched, ever: the port the system disk is on (its PHY carries the disk); the built-in panel's controller, clocks and
 // interrupt enables (the two controllers here are the USB-C ports' own, mdss_dp0 and mdss_dp1 of Linux glymur.dtsi; the panel is on
@@ -146,13 +151,21 @@ struct Port {
     uint32_t sourceKhz, sourceRate;     // the PHY's pixel clock output as measured here at that link rate (0: not measured, Linux's number is used)
     uint32_t refresh;                   // of the picture now sent, in thousandths of a hertz
     bool fed;                           // stage 4: the picture comes from the display processor's second path
+    bool piped, paired;                 // that path has a pipe reading memory; it has two mixers and their merge block
+    struct { uint32_t address, stride; bool on, pair; } memory;      // what the next picture of that path reads, when `on`
     unsigned width;                     // its lanes
     unsigned reversed;                  // the plug's way round when the display was asked
 };
 struct Dp {
     Window smem, mutex, bell, dispcc, controller[SURFACE_TYPEC_PORTS];
     Window dpu;                         // stage 4: the display processor (mdss_mdp), mapped when first used
-    bool looked4;                       // stage 4: the I/O memory unit has been looked at once
+    bool looked4;                       // stage 4: the display processor has been looked at once
+    int reach;                          // may the display block read the picture's memory? 0 not asked, 1 yes, -1 no
+    uint64_t contextAt[2];              // the unit's contexts for the display's stream, for their fault status
+    uint32_t faultsBefore;              // the faults the unit already held when it was first asked: not this picture's
+    volatile uint32_t *canvas;          // the picture's memory, mapped
+    bool canvasAsked, copied;           // the memory was tried once; the firmware's pipe was listed once
+    uint16_t expect[3];                 // the sums a display makes of the picture now in the memory: red, green, blue
     QcomSmem memory;
     QcomSmemPartition shared;
     QcomGlink link;
@@ -675,7 +688,7 @@ void down(unsigned n, bool stay)
         if (stay) again = surface_usb3_dp_aux(n, p.reversed, 4, &cold);
     }
     IOLog("Surface DP: port %u: picture, link and lanes off (%u clock and %u controller accesses failed so far; the PHY's side channel again: %d)\n", n, faults, p.faults, again);
-    p.lanes = p.linkClocks = p.pixelClock = p.lit = p.fed = false;
+    p.lanes = p.linkClocks = p.pixelClock = p.lit = p.fed = p.piped = p.paired = false;
 }
 
 // One setting set up from the PLL to the picture. 1 when the controller says it sends the picture; what the display says of it is
@@ -1097,6 +1110,9 @@ bool steady(unsigned n, unsigned way)
 // this machine.
 namespace dpu = surfaceDpu;
 constexpr unsigned kPath = 2, kLayer = 2;
+// The second part's (a picture from memory, below): sspp_0 is the firmware's pipe, sspp_1 is taken, and sspp_2 for the right half of a
+// picture on two mixers; mixer 3 is mixer 2's partner.
+constexpr unsigned kTheirPipe = 0, kPipeOurs = 1, kPipeRight = 2, kLayerRight = 3;
 
 // The picture's timing as the processor's interface counts it. wide: two pixels a clock tick.
 struct Fed { uint32_t hsync, period, pulse, across, down_from, down_to, data, polarity, size; };
@@ -1126,6 +1142,8 @@ Fed fedTiming(const surface_dp_picture &m, bool wide)
     return f;
 }
 
+bool pipe(unsigned n, const surface_dp_picture &m, bool pair);
+
 // The mixer's border colour, ten bits a component, and the word that makes the path take it at the next frame.
 void colour(unsigned n, uint32_t first, uint32_t second, uint32_t third)
 {
@@ -1142,24 +1160,33 @@ bool feed(unsigned n, const surface_dp_picture &m, bool wide)
 {
     Port &p = g->port[n];
     const Window &u = g->dpu;
-    if (n != 1 || !u.at || m.width > dpu::kMixerWidth || m.interlaced) {
+    const bool memory = p.memory.on, pair = memory && p.memory.pair;
+    if (n != 1 || !u.at || m.width > (pair ? 2 * dpu::kMixerWidth : dpu::kMixerWidth) || m.interlaced || (pair && !wide)) {
         IOLog("Surface DP: port %u: the display processor is not used for this picture (%u wide, one mixer makes %u)\n", n, m.width, dpu::kMixerWidth);
         return false;
     }
-    const uint32_t ctl = dpu::kCtl[kPath], lm = dpu::kMixer[kLayer], in = dpu::kInterface1, mine = 1u << dpu::kInterface1Number, layer = 1u << dpu::kMixerActive[kLayer];
+    const unsigned mergeOf = dpu::kPingPongMerge[dpu::kMixerPingPong[kLayer]];
+    const uint32_t ctl = dpu::kCtl[kPath], lm = dpu::kMixer[kLayer], in = dpu::kInterface1, mine = 1u << dpu::kInterface1Number,
+                   layer = 1u << dpu::kMixerActive[kLayer] | (pair ? 1u << dpu::kMixerActive[kLayerRight] : 0), taken = memory ? 1u << dpu::kPipeActive[kPipeOurs] | (pair ? 1u << dpu::kPipeActive[kPipeRight] : 0) : 0,
+                   merged = pair ? 1u << mergeOf : 0;
     uint32_t faults = 0, elsewhere = 0;
     const uint32_t found[6] = {u.read(ctl + dpu::kCtlIntfActive, &faults), u.read(ctl + dpu::kCtlLayerActive, &faults), u.read(ctl + dpu::kCtlPipeActive, &faults),
                                u.read(ctl + dpu::kCtlFetchPipeActive, &faults), u.read(in + dpu::kIntfTimingEngineEn, &faults), u.read(in + dpu::kIntfMux, &faults)};
     for (unsigned k = 0; k < sizeof(dpu::kCtl) / sizeof(dpu::kCtl[0]); ++k) {
         if (k == kPath) continue;
-        if ((u.read(dpu::kCtl[k] + dpu::kCtlIntfActive, &faults) & mine) || (u.read(dpu::kCtl[k] + dpu::kCtlLayerActive, &faults) & layer)) elsewhere |= 1u << k;
+        if ((u.read(dpu::kCtl[k] + dpu::kCtlIntfActive, &faults) & mine) || (u.read(dpu::kCtl[k] + dpu::kCtlLayerActive, &faults) & layer) ||
+            ((u.read(dpu::kCtl[k] + dpu::kCtlPipeActive, &faults) | u.read(dpu::kCtl[k] + dpu::kCtlFetchPipeActive, &faults)) & taken) ||
+            (u.read(dpu::kCtl[k] + dpu::kCtlMerge3DActive, &faults) & merged))
+            elsewhere |= 1u << k;
     }
     IOLog("Surface DP: port %u: the display processor's second path as found: path %u interfaces %x mixers %x pipes %x/%x; interface %u on=%x mux=%x; used by other paths %x (%u not read)\n",
           n, kPath, found[0], found[1], found[2], found[3], dpu::kInterface1Number, found[4], found[5], elsewhere, faults);
-    if (faults || found[0] || found[1] || found[2] || found[3] || (found[4] & 1) || elsewhere) {
+    if (faults || found[0] || found[1] || found[2] || found[3] || (found[4] & 1) || elsewhere || u.read(ctl + dpu::kCtlMerge3DActive, &faults)) {
         IOLog("Surface DP: port %u: the second path is not free: the display processor is left alone\n", n);
         return false;
     }
+    // A picture from memory: its pipe and mixers first, as the firmware's own are set; nothing of the path is on yet.
+    if (memory && !pipe(n, m, pair)) return false;
     SURFACE_DP_STEP(n, 5, "the display processor's second path: interface, control path, mixer");
     const Fed f = fedTiming(m, wide);
     // The interface's timing, in Linux's order.
@@ -1186,27 +1213,44 @@ bool feed(unsigned n, const surface_dp_picture &m, bool wide)
     // The control path: this interface, this mixer, no pipe. Then which ping-pong feeds the interface.
     u.write(ctl + dpu::kCtlTop, dpu::kCtlDefaultGroupId << 28, &p.faults);
     u.write(ctl + dpu::kCtlIntfActive, mine, &p.faults);
-    u.write(ctl + dpu::kCtlMerge3DActive, 0, &p.faults);
+    if (!memory) u.write(ctl + dpu::kCtlMerge3DActive, 0, &p.faults);
     u.write(in + dpu::kIntfMux, (found[5] & ~0xfu) | dpu::kMixerPingPong[kLayer], &p.faults);
-    // The mixer: the picture's size, nothing staged, and its border colour as the picture.
-    u.write(lm + dpu::kLmOutSize, f.size, &p.faults);
-    u.write(lm + dpu::kLmOpMode, u.read(lm + dpu::kLmOpMode, &p.faults) & ~(1u << 31), &p.faults);
-    u.write(lm + dpu::kLmBgSrcSelV12, dpu::kLmBgSrcSelV12ResetValue, &p.faults);
-    for (const uint32_t stage : dpu::kMixerStage) u.write(lm + stage + dpu::kLmBlend0FgSrcSelV12, dpu::kLmBgSrcSelV12ResetValue, &p.faults);
-    u.write(lm + dpu::kLmBorderColor0V12, 0x3ff, &p.faults);
-    u.write(lm + dpu::kLmBorderColor1V12, 0, &p.faults);
-    u.write(ctl + dpu::kCtlLayerActive, layer, &p.faults);
-    u.write(ctl + dpu::kCtlPipeActive, 0, &p.faults);
+    if (memory) {
+        // The pipe and the mixers are set (pipe()): the control path is told of them, and two mixers are joined by their merge block.
+        u.write(ctl + dpu::kCtlMerge3DActive, merged, &p.faults);
+        if (pair) {
+            u.write(dpu::kMerge[mergeOf] + dpu::kMerge3DMode, dpu::kMergeSideBySide, &p.faults);
+            u.write(ctl + dpu::kCtlMerge3DFlush, merged, &p.faults);
+        }
+        u.write(ctl + dpu::kCtlLayerActive, layer, &p.faults);
+        u.write(ctl + dpu::kCtlPipeActive, taken, &p.faults);
+        u.write(ctl + dpu::kCtlFetchPipeActive, taken, &p.faults);
+    } else {
+        // The mixer: the picture's size, nothing staged, and its border colour as the picture.
+        u.write(lm + dpu::kLmOutSize, f.size, &p.faults);
+        u.write(lm + dpu::kLmOpMode, u.read(lm + dpu::kLmOpMode, &p.faults) & ~(1u << 31), &p.faults);
+        u.write(lm + dpu::kLmBgSrcSelV12, dpu::kLmBgSrcSelV12ResetValue, &p.faults);
+        for (const uint32_t stage : dpu::kMixerStage) u.write(lm + stage + dpu::kLmBlend0FgSrcSelV12, dpu::kLmBgSrcSelV12ResetValue, &p.faults);
+        u.write(lm + dpu::kLmBorderColor0V12, 0x3ff, &p.faults);
+        u.write(lm + dpu::kLmBorderColor1V12, 0, &p.faults);
+        u.write(ctl + dpu::kCtlLayerActive, layer, &p.faults);
+        u.write(ctl + dpu::kCtlPipeActive, 0, &p.faults);
+    }
     // All of it taken at once, and the interface started.
     u.write(ctl + dpu::kCtlIntfFlush, mine, &p.faults);
-    u.write(ctl + dpu::kCtlFlush, 1u << dpu::kIntfIdx | dpu::kCtlFlushMaskCtl | 1u << dpu::kMixerFlush[kLayer], &p.faults);
+    u.write(ctl + dpu::kCtlFlush, 1u << dpu::kIntfIdx | dpu::kCtlFlushMaskCtl | 1u << dpu::kMixerFlush[kLayer] | (pair ? 1u << dpu::kMixerFlush[kLayerRight] | 1u << dpu::kMerge3DIdx : 0) |
+                                  (memory ? 1u << dpu::kPipeFlush[kPipeOurs] | (pair ? 1u << dpu::kPipeFlush[kPipeRight] : 0) : 0), &p.faults);
     u.write(in + dpu::kIntfTimingEngineEn, 1, &p.faults);
+    p.piped = memory;
+    p.paired = pair;
     p.fed = true;
     IOSleep(40);
-    IOLog("Surface DP: port %u: the display processor feeds the controller: interface %u hsync %x period %x across %x down %x..%x config %x/%x mux %x on %x status %x; path %u top %x interfaces %x "
-          "mixers %x, left to take %x; mixer %u size %x (%u accesses failed)\n", n, dpu::kInterface1Number, f.hsync, f.period, f.across, f.down_from, f.down_to,
-          u.read(in + dpu::kIntfConfig, &p.faults), u.read(in + dpu::kIntfConfig2, &p.faults), u.read(in + dpu::kIntfMux, &p.faults), u.read(in + dpu::kIntfTimingEngineEn, &p.faults),
-          u.read(in + dpu::kIntfStatus, &p.faults), kPath, u.read(ctl + dpu::kCtlTop, &p.faults), u.read(ctl + dpu::kCtlIntfActive, &p.faults), u.read(ctl + dpu::kCtlLayerActive, &p.faults),
+    // Two lines: the log keeps 255 characters of a message (build 8f9c9e2 lost the end of this one).
+    IOLog("Surface DP: port %u: the display processor feeds the controller: interface %u hsync %x period %x across %x down %x..%x config %x/%x mux %x on %x status %x\n", n, dpu::kInterface1Number,
+          f.hsync, f.period, f.across, f.down_from, f.down_to, u.read(in + dpu::kIntfConfig, &p.faults), u.read(in + dpu::kIntfConfig2, &p.faults), u.read(in + dpu::kIntfMux, &p.faults),
+          u.read(in + dpu::kIntfTimingEngineEn, &p.faults), u.read(in + dpu::kIntfStatus, &p.faults));
+    IOLog("Surface DP: port %u: its path %u: top %x interfaces %x mixers %x pipes %x merge %x, left to take %x; mixer %u size %x (%u accesses failed)\n", n, kPath, u.read(ctl + dpu::kCtlTop, &p.faults),
+          u.read(ctl + dpu::kCtlIntfActive, &p.faults), u.read(ctl + dpu::kCtlLayerActive, &p.faults), u.read(ctl + dpu::kCtlFetchPipeActive, &p.faults), u.read(ctl + dpu::kCtlMerge3DActive, &p.faults),
           u.read(ctl + dpu::kCtlFlush, &p.faults), kLayer, u.read(lm + dpu::kLmOutSize, &p.faults), p.faults);
     return !p.faults;
 }
@@ -1223,8 +1267,20 @@ void starve(unsigned n)
     u.write(in + dpu::kIntfMux, u.read(in + dpu::kIntfMux, &p.faults) | 0xf, &p.faults);
     u.write(ctl + dpu::kCtlIntfActive, 0, &p.faults);
     u.write(ctl + dpu::kCtlLayerActive, 0, &p.faults);
+    if (p.piped) {
+        u.write(ctl + dpu::kCtlPipeActive, 0, &p.faults);
+        u.write(ctl + dpu::kCtlFetchPipeActive, 0, &p.faults);
+    }
+    if (p.paired) {
+        const unsigned mergeOf = dpu::kPingPongMerge[dpu::kMixerPingPong[kLayer]];
+        u.write(ctl + dpu::kCtlMerge3DActive, 0, &p.faults);
+        u.write(dpu::kMerge[mergeOf] + dpu::kMerge3DMode, 0, &p.faults);
+        u.write(ctl + dpu::kCtlMerge3DFlush, 1u << mergeOf, &p.faults);
+    }
     u.write(ctl + dpu::kCtlIntfFlush, 1u << dpu::kInterface1Number, &p.faults);
-    u.write(ctl + dpu::kCtlFlush, 1u << dpu::kIntfIdx | dpu::kCtlFlushMaskCtl | 1u << dpu::kMixerFlush[kLayer], &p.faults);
+    u.write(ctl + dpu::kCtlFlush, 1u << dpu::kIntfIdx | dpu::kCtlFlushMaskCtl | 1u << dpu::kMixerFlush[kLayer] | (p.paired ? 1u << dpu::kMixerFlush[kLayerRight] | 1u << dpu::kMerge3DIdx : 0) |
+                                  (p.piped ? 1u << dpu::kPipeFlush[kPipeOurs] | (p.paired ? 1u << dpu::kPipeFlush[kPipeRight] : 0) : 0), &p.faults);
+    p.piped = p.paired = false;
     p.fed = false;
     IOLog("Surface DP: port %u: the display processor's second path is taken away (interface on %x, path interfaces %x mixers %x)\n", n, u.read(in + dpu::kIntfTimingEngineEn, &p.faults),
           u.read(ctl + dpu::kCtlIntfActive, &p.faults), u.read(ctl + dpu::kCtlLayerActive, &p.faults));
@@ -1243,35 +1299,27 @@ uint32_t fedPace(unsigned n)
     return took ? static_cast<uint32_t>(static_cast<uint64_t>(after - before) * 1000000000ull / took) : 0;
 }
 
-// One 64-bit word of memory at a physical address, read only: for the tables of the I/O memory unit's context.
-bool peek(uint64_t physical, uint64_t *value)
-{
-    IODeviceMemory *memory = IODeviceMemory::withRange(physical & ~0xfffull, 0x1000);
-    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapReadOnly) : nullptr;
-    if (memory) memory->release();
-    if (!map) return false;
-    const volatile uint32_t *at = reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress() + (physical & 0xff8));
-    uint32_t low = 0, high = 0;
-    uint64_t esr = 0;
-    const bool read = yoga_safe_mmio_rd32(const_cast<volatile uint32_t *>(at), &low, &esr) && yoga_safe_mmio_rd32(const_cast<volatile uint32_t *>(at + 1), &high, &esr);
-    map->release();
-    *value = static_cast<uint64_t>(high) << 32 | low;
-    return read;
-}
-
-// Read only, once a start: what the I/O memory unit does with the display block's stream, and what the context it is sent to lets the
-// processor read at the address the built-in screen's pipe reads its picture from. Nothing is written, in the unit or anywhere.
+// Read only, once a start: the display processor's control paths as the firmware left them, and the second path's other blocks.
+// (What the I/O memory unit does with the display block's stream is reach()'s, below: build 8f9c9e2 read it for the first time.)
 void look4()
 {
     const Window &u = g->dpu;
     if (g->looked4 || !u.at) return;
     g->looked4 = true;
     uint32_t faults = 0;
-    const uint32_t picture = u.read(surfaceLook::kPipes[0] + surfaceLook::kPipeAddress, &faults), stride = u.read(surfaceLook::kPipes[0] + surfaceLook::kPipeStride, &faults);
     for (unsigned k = 0; k < sizeof(dpu::kCtl) / sizeof(dpu::kCtl[0]); ++k) {
         const uint32_t c = dpu::kCtl[k];
         IOLog("Surface DP: the display processor's path %u: top %x interfaces %x mixers %x pipes %x/%x merge %x\n", k, u.read(c + dpu::kCtlTop, &faults), u.read(c + dpu::kCtlIntfActive, &faults),
               u.read(c + dpu::kCtlLayerActive, &faults), u.read(c + dpu::kCtlPipeActive, &faults), u.read(c + dpu::kCtlFetchPipeActive, &faults), u.read(c + dpu::kCtlMerge3DActive, &faults));
+    }
+    {
+        // The display processor's own clock, which every pipe and mixer works at: its source's two words and ten of its PLL. Linux
+        // divides it by three from that PLL at every rate it has, so the PLL's setting is the clock's; a pipe needs it faster than the
+        // pixels it reads in a second (Linux dpu_plane.c, _dpu_plane_calc_clk). It is the firmware's and is not set here.
+        const Window &c = g->dispcc;
+        char text[10 * 9 + 1];
+        words(text, c, dpu::kCorePll, 10, &faults);
+        IOLog("Surface DP: the display processor's clock: source %x %x; its PLL: %s (%u not read)\n", c.read(dpu::kCoreClock, &faults), c.read(dpu::kCoreClock + 4, &faults), text, faults);
     }
     {
         // The second path's other blocks as they stand: its mixer, the ping-pong after it and that one's merge block. The merge block
@@ -1282,54 +1330,414 @@ void look4()
               u.read(lm + dpu::kLmBorderColor1V12, &faults), dpu::kMixerPingPong[kLayer], u.read(pp + 0x0, &faults), u.read(pp + 0x4, &faults), u.read(pp + 0x8, &faults), u.read(pp + 0xc, &faults),
               u.read(merge + 0x0, &faults), u.read(merge + 0x4, &faults), u.read(merge + 0x8, &faults), faults);
     }
+}
+
+// ---- stage 4, second part: a picture from memory (2027-01-01) -------------------------------------------------------------------------
+// Build 8f9c9e2 on the device: the second path works. The owner saw the mixer's three components (green, blue, red) and white, grey,
+// white in both ways, the interface ended 59.96 and 59.88 frames a second, and the built-in screen was not disturbed. The same boot's
+// look at the I/O memory unit: the display block's stream (1de0) is sent to context 3, a first-stage context that is switched off
+// (control e0, no table), followed by a second stage in context 107 (kind 36b03). So the display processor's addresses are not
+// translated by a table of the firmware's at the first stage, and a pipe's address register has 32 bits: what it reads must lie
+// below 4 GiB, and this machine's kernel memory lies above (porting.toml, memory). The audio driver met the same and took memory
+// below 4 GiB that is not the kernel's (SurfaceAudio.cpp, round 76); writing a context of this unit restarted the machine there
+// (round 75), so the unit is not written here either.
+// The picture's memory is the region the SoC's map keeps for the compute processor's firmware (glymur.dtsi cdsp_mem, 64 MiB at
+// 8d900000), which nothing on this port loads. Before a pipe is pointed at it: every megabyte of it is written and read back with
+// the fault caught, and the unit is asked, read only, whether the stream reaches it: the entry for the stream, the first-stage
+// context (off, or the stream is left alone), and the second stage's table walked for the address the firmware's own picture is
+// read from (which must come out as itself: the check on the walk) and for the whole of the new picture.
+// The pipe is one the firmware does not use (sspp_1, a VIG pipe as the firmware's sspp_0 is). What a pipe and a mixer have to be
+// told for this panel's kind of picture is taken from the firmware's own: every setting Linux's driver writes for a picture
+// (dpu_hw_sspp.c, SurfaceDpuTables.h kPipeSettings) is copied from the firmware's pipe, with the size, the line's length and the
+// address the new picture's; the mixer's stages are copied from the firmware's mixer with the pipe's name changed. So the picture
+// is in the format the built-in screen's is in.
+// Pictures tried: the small one on one mixer with one pixel a tick; then the preferred one (3840 x 2160 on the owner's display) on
+// two mixers side by side, joined by their merge block, with two pixels a tick, which is how Linux makes a picture wider than one
+// mixer, each half read by a pipe of its own (sspp_1 and sspp_2; Linux takes two when the processor's clock is too slow for one
+// pipe to read the whole width, and that clock is the firmware's here: it is read and logged, not set). When the small one does not
+// come whole, the least picture the display names is tried, which asks least of that clock. Each shows colour bars with a white
+// line along all four edges, a grey ramp below and one, two or three squares (one: the small picture; two: the preferred; three:
+// the least), and after six seconds the bars in the opposite order, drawn by writing the memory alone.
+// Whether the picture on the display is the one in the memory does not rest on the owner's eyes: a display sums each frame (the
+// sums stage 3 used), and what it sums is known. In build 8f9c9e2 the owner's display gave 59b7 for a frame of 2560 x 1440 all ff
+// and 2315 for one all 40; of 480 ways to sum tried on a host exactly one gives both: CRC-16 with the polynomial 8005, begun at 0,
+// highest bit first, over every pixel of the frame in order, each colour's 8 bits followed by 8 zero bits. draw() works the three
+// sums of its own picture out as it writes it, and a look compares. Equal: every pixel arrived as written.
+constexpr uint32_t kFaultBits = 0xc00001feu;                            // a context's fault status: its faults, several at once, stalled
+
+// An entry of a table of the unit, read from memory. A table's page stays mapped while the walk is at its level.
+struct Tables {
+    IOMemoryMap *map[4] = {};
+    uint64_t page[4] = {};
+    bool entry(unsigned level, uint64_t physical, uint64_t *value)
+    {
+        const uint64_t want = physical & ~0xfffull;
+        if (!map[level] || page[level] != want) {
+            if (map[level]) map[level]->release();
+            IODeviceMemory *memory = IODeviceMemory::withRange(want, 0x1000);
+            map[level] = memory ? memory->map(kIOMapAnywhere | kIOMapReadOnly) : nullptr;
+            if (memory) memory->release();
+            page[level] = want;
+            if (!map[level]) return false;
+        }
+        volatile uint32_t *at = reinterpret_cast<volatile uint32_t *>(map[level]->getVirtualAddress() + (physical & 0xff8));
+        uint32_t low = 0, high = 0;
+        uint64_t esr = 0;
+        if (!yoga_safe_mmio_rd32(at, &low, &esr) || !yoga_safe_mmio_rd32(at + 1, &high, &esr)) return false;
+        *value = static_cast<uint64_t>(high) << 32 | low;
+        return true;
+    }
+    void close()
+    {
+        for (IOMemoryMap *&m : map) {
+            if (m) m->release();
+            m = nullptr;
+        }
+    }
+};
+
+// A second-stage table of 4 KiB pages: where it begins, how many address bits it takes, its first level.
+struct Stage2 { uint64_t table; unsigned bits, first; };
+// 1: the address may be read and *out is where that is; 0: it is not mapped for reading; -1: a table could not be read.
+int walk(Tables &t, const Stage2 &s, uint64_t address, uint64_t *out, unsigned *level, uint64_t *word)
+{
+    if (address >> s.bits) return 0;
+    uint64_t at = s.table;
+    for (unsigned l = s.first; l <= 3; ++l) {
+        const unsigned shift = 39 - 9 * l;
+        const uint64_t index = (address >> shift) & (l == s.first ? (1ull << (s.bits - shift)) - 1 : 0x1ff);
+        if (!t.entry(l, at + 8 * index, word)) return -1;
+        *level = l;
+        if (!(*word & 1)) return 0;
+        if (l < 3 && (*word & 2)) {
+            at = *word & 0x0000fffffffff000ull;
+            continue;
+        }
+        if (l == 0 || (l == 3 && !(*word & 2))) return 0;
+        const uint64_t within = (1ull << shift) - 1;
+        *out = (*word & 0x0000fffffffff000ull & ~within) | (address & within);
+        return (*word >> 6 & 1) ? 1 : 0;                                // the second stage's permission to read
+    }
+    return 0;
+}
+
+uint32_t unitHolds();
+
+// May the display block read the `bytes` at `from`, as the unit stands? Asked once; the unit is read and not written.
+bool reach(unsigned n, uint64_t from, uint64_t bytes)
+{
+    if (g->reach) return g->reach > 0;
+    g->reach = -1;
+    uint32_t faults = 0;
     Window unit;
-    if (!unit.open(dpu::kUnit, 0x10000)) return;
-    const uint32_t id0 = unit.read(0x20, &faults), id1 = unit.read(0x24, &faults), entries = id0 & 0xff;
+    if (!unit.open(dpu::kUnit, 0x10000)) return false;
+    const uint32_t control = unit.read(0, &faults), id0 = unit.read(0x20, &faults), id1 = unit.read(0x24, &faults), entries = id0 & 0xff, whole = unit.read(0x48, &faults);
     const uint32_t page = id1 >> 31 ? 0x10000 : 0x1000, pages = 2u << (id1 >> 28 & 7), banks = id1 & 0xff;
     int found = -1;
-    uint32_t match = 0, action = 0;
+    uint32_t action = 0;
     for (uint32_t k = 0; k < entries && found < 0; ++k) {
         const uint32_t m = unit.read(0x800 + 4 * k, &faults);
         if (m == 0xffffffffu || !(m >> 31) || (((m & 0x7fff) ^ dpu::kStream) & ~(m >> 16 & 0x7fff) & 0x7fff)) continue;
         found = static_cast<int>(k);
-        match = m;
         action = unit.read(0xc00 + 4 * k, &faults);
     }
     unit.map->release();
     const uint32_t kind = action >> 16 & 3, bank = action & 0xff;
-    IOLog("Surface DP: the I/O memory unit: id %x %x (pages of %x, %u of them before the contexts, %u contexts); the display's stream %x: entry %d (%x) action %x: %s %u; the built-in "
-          "screen's pipe reads its picture at %x, %u bytes a line (%u not read)\n", id0, id1, page, pages, banks, dpu::kStream, found, match, action,
-          found < 0 ? "no entry" : kind == 0 ? "sent to context" : kind == 1 ? "let through" : "refused", bank, picture, stride, faults);
-    if (found < 0 || kind != 0 || bank >= banks || faults) return;
-    Window second;                                                          // the unit's second page: what kind each context is
-    uint32_t kindOf = 0, wide64 = 0;
-    if (second.open(dpu::kUnit + page, 0x1000)) {
-        kindOf = second.read(4 * bank, &faults);
-        wide64 = second.read(0x800 + 4 * bank, &faults);
-        second.map->release();
+    if (faults || found < 0 || kind == 2 || (kind == 0 && bank >= banks)) {
+        IOLog("Surface DP: the I/O memory unit: control %x, the display's stream: entry %d action %x (%u not read): no picture from memory\n", control, found, action, faults);
+        return false;
     }
-    Window context;
-    if (!context.open(dpu::kUnit + static_cast<uint64_t>(pages + bank) * page, page)) return;
-    const uint32_t control = context.read(0x0, &faults), tcr2 = context.read(0x10, &faults), tcr = context.read(0x30, &faults), fault = context.read(0x58, &faults);
-    const uint64_t table = static_cast<uint64_t>(context.read(0x24, &faults)) << 32 | context.read(0x20, &faults);
+    if (kind == 1) {
+        IOLog("Surface DP: the I/O memory unit: the display's stream passes through as it is (entry %d, action %x)\n", found, action);
+        g->reach = 1;
+        g->faultsBefore = unitHolds();
+        return true;
+    }
+    // Sent to a context: what kind it is, whether it translates, and the second stage behind it.
+    SURFACE_DP_STEP(n, 7, "the I/O memory unit's contexts for the display's stream, read");
+    uint32_t kinds[2] = {}, sixty = 0, on[2] = {}, setup = 0;
+    uint64_t table = 0;
+    Window second, context;
+    if (!second.open(dpu::kUnit + page, 0x1000)) return false;
+    kinds[0] = second.read(4 * bank, &faults);
+    const uint32_t type = kinds[0] >> 16 & 3, behind = type == 3 ? kinds[0] >> 8 & 0xff : type == 0 ? bank : 0xffffffffu;
+    if (behind != 0xffffffffu && behind < banks) {
+        kinds[1] = second.read(4 * behind, &faults);
+        sixty = second.read(0x800 + 4 * behind, &faults);
+    }
+    second.map->release();
+    g->contextAt[0] = dpu::kUnit + static_cast<uint64_t>(pages + bank) * page;
+    if (!context.open(g->contextAt[0], 0x1000)) return false;
+    on[0] = context.read(0, &faults);
     context.map->release();
-    IOLog("Surface DP: the I/O memory unit: context %u: kind %x %x, control %x, table at %llx, its setup %x %x, fault state %x (%u not read)\n", bank, kindOf, wide64, control, table, tcr, tcr2,
-          fault, faults);
-    // The walk below is for 64-bit tables of 4 KiB pages, and for the 32-bit kind with long entries, which has the same entries.
-    if (faults || ((wide64 & 1) ? (tcr >> 14 & 3) != 0 : !(tcr >> 31))) return;
-    const unsigned bits = (wide64 & 1) ? 64 - (tcr & 0x3f) : 32 - (tcr & 7);
-    if (bits < 25 || bits > 48) return;
-    uint64_t at = table & 0x0000fffffffff000ull;
-    for (unsigned level = bits > 39 ? 0 : bits > 30 ? 1 : 2; level <= 3; ++level) {
-        const unsigned shift = 39 - 9 * level;
-        const uint64_t index = (static_cast<uint64_t>(picture) >> shift) & (level == (bits > 39 ? 0u : bits > 30 ? 1u : 2u) ? (1ull << (bits - shift)) - 1 : 0x1ff);
-        uint64_t word = 0;
-        const bool read = peek(at + 8 * index, &word);
-        IOLog("Surface DP: the I/O memory unit: context %u, for address %x: level %u table at %llx, entry %llu: %llx%s\n", bank, picture, level, at, index, word,
-              !read ? " (NOT read)" : !(word & 1) ? ": nothing there" : level == 3 || !(word & 2) ? ": memory" : ": a table");
-        if (!read || !(word & 1) || level == 3 || !(word & 2)) break;
-        at = word & 0x0000fffffffff000ull;
+    context.at = nullptr;
+    if (behind != 0xffffffffu && behind < banks && behind != bank) {
+        g->contextAt[1] = dpu::kUnit + static_cast<uint64_t>(pages + behind) * page;
+        if (!context.open(g->contextAt[1], 0x1000)) return false;
+        on[1] = context.read(0, &faults);
+        table = static_cast<uint64_t>(context.read(0x24, &faults)) << 32 | context.read(0x20, &faults);
+        setup = context.read(0x30, &faults);
+        context.map->release();
     }
+    IOLog("Surface DP: the I/O memory unit: the display's stream: entry %d, context %u (kind %x, control %x); behind it context %d (kind %x, 64-bit %x, control %x, table %llx, "
+          "setup %x); the unit's own faults %x (%u not read)\n", found, bank, kinds[0], on[0], behind == 0xffffffffu ? -1 : static_cast<int>(behind), kinds[1], sixty, on[1], table, setup,
+          whole, faults);
+    if (faults || type == 2 || (type != 0 && (on[0] & 1)) || (type == 3 && behind >= banks)) {
+        IOLog("Surface DP: the I/O memory unit: the stream is translated at the first stage, or stopped, or was not read: no picture from memory\n");
+        return false;
+    }
+    if (type == 1 || (type == 3 && !(on[1] & 1)) || (type == 0 && !(on[0] & 1))) {
+        IOLog("Surface DP: the I/O memory unit: no stage translates the display's stream: it reads memory at the addresses it is given\n");
+        g->reach = 1;
+        g->faultsBefore = unitHolds();
+        return true;
+    }
+    if (type == 0) return false;                                        // a second stage alone, and on: its registers were not read above
+    // The second stage's table. 64-bit tables of 4 KiB pages: the address bits and the first level from its setup word.
+    Stage2 s = {table & 0x0000fffffffff000ull, 64 - (setup & 0x3f), 2 - (setup >> 6 & 3)};
+    const unsigned top = 39 - 9 * s.first;
+    if (!(sixty & 1) || (setup >> 14 & 3) || (setup >> 6 & 3) > 2 || s.bits <= top || s.bits - top > 13 || s.bits > 48 || !s.table) {
+        IOLog("Surface DP: the I/O memory unit: the second stage's tables are of a kind this does not walk: no picture from memory\n");
+        return false;
+    }
+    SURFACE_DP_STEP(n, 8, "the second stage's table of the I/O memory unit, read from memory");
+    Tables t;
+    uint64_t out = 0, word = 0;
+    unsigned level = 0, steps = 0;
+    const uint64_t theirs = g->dpu.read(dpu::kPipe[kTheirPipe] + dpu::kSsppSrc0Addr, &faults);
+    const int known = walk(t, s, theirs, &out, &level, &word);
+    IOLog("Surface DP: the I/O memory unit: second stage, %u address bits from level %u: the firmware's picture at %llx: level %u entry %llx: %s %llx\n", s.bits, s.first, theirs, level, word,
+          known < 0 ? "NOT read" : known ? "read at" : "NOT mapped", out);
+    int all = known == 1 && out == theirs ? 1 : 0;
+    uint64_t at = from, first = 0;
+    unsigned firstLevel = 0;
+    for (; all == 1 && at < from + bytes; ++steps) {
+        all = walk(t, s, at, &out, &level, &word);
+        if (all == 1 && out != at) all = 0;
+        if (!steps) {
+            first = word;
+            firstLevel = level;
+        }
+        if (all == 1) at = (at | ((1ull << (39 - 9 * level)) - 1)) + 1;
+    }
+    t.close();
+    IOLog("Surface DP: the I/O memory unit: second stage, the new picture's %llu bytes at %llx: %u pieces, the first at level %u entry %llx: %s%s\n", bytes, from, steps, firstLevel, first,
+          all == 1 ? "all of it is read at its own address" : all ? "a table was NOT read" : "NOT all mapped one to one", all == 1 ? "" : ": no picture from memory");
+    if (all == 1) {
+        g->reach = 1;
+        g->faultsBefore = unitHolds();
+        IOLog("Surface DP: the I/O memory unit: faults held before any pipe of ours reads: %x\n", g->faultsBefore);
+    }
+    return all == 1;
+}
+
+// The faults the unit holds for the display's stream, its own and its two contexts', that it did not hold when reach() asked. 0: none.
+uint32_t unitHolds()
+{
+    uint32_t faults = 0, all = 0;
+    Window unit;
+    if (unit.open(dpu::kUnit, 0x1000)) {
+        all = unit.read(0x48, &faults);
+        unit.map->release();
+    }
+    for (const uint64_t at : g->contextAt) {
+        Window context;
+        if (!at || !context.open(at, 0x1000)) continue;
+        all |= context.read(0x58, &faults) & kFaultBits;
+        context.map->release();
+    }
+    return faults ? 0xffffffffu : all;
+}
+uint32_t unitFaults() { const uint32_t now = unitHolds(); return now == 0xffffffffu ? now : now & ~g->faultsBefore; }
+
+// The picture's memory, mapped once and for good: each megabyte's first word and the region's last, written and read back.
+bool canvasOpen(unsigned n)
+{
+    if (g->canvas) return true;
+    if (g->canvasAsked) return false;
+    g->canvasAsked = true;
+    SURFACE_DP_STEP(n, 9, "the picture's memory mapped, and 65 words of it written and read back");
+    IODeviceMemory *memory = IODeviceMemory::withRange(dpu::kSpare, dpu::kSpareBytes);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapWriteCombineCache) : nullptr;
+    if (memory) memory->release();
+    volatile uint32_t *at = map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
+    unsigned bad = 0, tried = 0;
+    const uint64_t megabytes = dpu::kSpareBytes >> 20;
+    for (uint64_t k = 0; at && k <= megabytes; ++k) {                   // each megabyte's first word, and the last word of all
+        const uint64_t word = k < megabytes ? k << 18 : dpu::kSpareBytes / 4 - 1;
+        const uint32_t sent = 0x5a000000u ^ static_cast<uint32_t>(word);
+        uint32_t back = 0;
+        uint64_t esr = 0;
+        ++tried;
+        if (!yoga_safe_mmio_wr32(at + word, sent, &esr) || !yoga_safe_mmio_rd32(at + word, &back, &esr) || back != sent) ++bad;
+    }
+    IOLog("Surface DP: the picture's memory: %llu MiB at %llx (kept by the SoC's map for the compute processor's firmware, which is never loaded): %s, %u places tried, %u did NOT hold\n",
+          static_cast<unsigned long long>(dpu::kSpareBytes >> 20), static_cast<unsigned long long>(dpu::kSpare), at ? "mapped" : "NOT mapped", tried, bad);
+    if (!at || bad) {
+        if (map) map->release();
+        return false;
+    }
+    g->canvas = at;
+    return true;
+}
+
+// One step of a display's sum of a frame: a colour's 8 bits and 8 zero bits, highest first, polynomial 8005.
+uint16_t summed(uint16_t sum, uint8_t colour)
+{
+    static uint16_t table[256];
+    static bool made;
+    if (!made) {
+        for (unsigned k = 0; k < 256; ++k) {
+            uint16_t c = static_cast<uint16_t>(k << 8);
+            for (unsigned b = 0; b < 8; ++b) c = static_cast<uint16_t>(c & 0x8000 ? (c << 1) ^ 0x8005 : c << 1);
+            table[k] = c;
+        }
+        made = true;
+    }
+    sum = static_cast<uint16_t>((sum << 8) ^ table[(sum >> 8) ^ colour]);
+    return static_cast<uint16_t>((sum << 8) ^ table[sum >> 8]);
+}
+
+// The test picture, written into the memory: colour bars (turn 1: in the opposite order), a white line along all four edges, a
+// ramp from black to white in the lowest quarter, and `marks` grey squares with a white rim in the middle of the bars. The sums a
+// display makes of it are worked out on the way (g->expect).
+void draw(uint32_t width, uint32_t height, unsigned turn, unsigned marks)
+{
+    static const uint32_t kBars[8] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000};
+    volatile uint32_t *to = g->canvas;
+    const uint32_t ramp = height * 3 / 4, side = height / 6, upper = ramp / 2 - side / 2;
+    uint16_t sum[3] = {};
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            uint32_t c;
+            if (x < 2 || y < 2 || x >= width - 2 || y >= height - 2) c = 0xffffff;
+            else if (y >= ramp) c = (x * 255 / (width - 1)) * 0x010101;
+            else c = kBars[turn ? 7 - x * 8 / width : x * 8 / width];
+            if (y >= upper && y < upper + side) {
+                for (unsigned k = 0; k < marks; ++k) {
+                    const uint32_t left = width * (2 * k + 1) / (2 * marks) - side / 2;
+                    if (x < left || x >= left + side) continue;
+                    c = x < left + 4 || y < upper + 4 || x >= left + side - 4 || y >= upper + side - 4 ? 0xffffff : 0x808080;
+                }
+            }
+            to[static_cast<uint64_t>(y) * width + x] = 0xff000000u | c;
+            sum[0] = summed(sum[0], static_cast<uint8_t>(c >> 16));
+            sum[1] = summed(sum[1], static_cast<uint8_t>(c >> 8));
+            sum[2] = summed(sum[2], static_cast<uint8_t>(c));
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (unsigned k = 0; k < 3; ++k) g->expect[k] = sum[k];
+}
+
+// Sixteen of a block's words from `first` on, those that are not nothing, as "place=word".
+void nonzero(const char *whose, uint32_t block, const uint16_t *places, unsigned count, uint32_t *faults)
+{
+    char text[24 * 14 + 1];
+    for (unsigned from = 0; from < count; from += 24) {
+        unsigned used = 0;
+        text[0] = 0;
+        for (unsigned k = from; k < count && k < from + 24; ++k) {
+            const uint32_t v = g->dpu.read(block + places[k], faults);
+            if (v) used += static_cast<unsigned>(snprintf(text + used, sizeof(text) - used, " %x=%x", places[k], v));
+        }
+        if (used) IOLog("Surface DP: %s:%s\n", whose, text);
+    }
+}
+
+// The firmware's path for the built-in screen, found by its interface: the one pipe and the one mixer this was written to copy.
+// -1: it is not of that shape. Else its mixer.
+int theirMixer(uint32_t *faults)
+{
+    const Window &u = g->dpu;
+    for (unsigned k = 0; k < sizeof(dpu::kCtl) / sizeof(dpu::kCtl[0]); ++k) {
+        const uint32_t c = dpu::kCtl[k];
+        if (!(u.read(c + dpu::kCtlIntfActive, faults) & 1u << dpu::kInterface3Number)) continue;
+        const uint32_t layers = u.read(c + dpu::kCtlLayerActive, faults), pipes = u.read(c + dpu::kCtlPipeActive, faults), fetched = u.read(c + dpu::kCtlFetchPipeActive, faults);
+        if (pipes != 1u << dpu::kPipeActive[kTheirPipe] || fetched != pipes) return -1;
+        for (unsigned m = 0; m < sizeof(dpu::kMixer) / sizeof(dpu::kMixer[0]); ++m)
+            if (layers == 1u << dpu::kMixerActive[m]) return m == kLayer || m == kLayerRight ? -1 : static_cast<int>(m);
+        return -1;
+    }
+    return -1;
+}
+
+// The pipe and the mixers for a picture from memory, set as the firmware's own are; for two mixers, a pipe for each half. Called
+// from feed() with the second path found free, before anything of the path is switched on. 0: the firmware's path is not what this
+// copies, and nothing was written.
+bool pipe(unsigned n, const surface_dp_picture &m, bool pair)
+{
+    Port &p = g->port[n];
+    const Window &u = g->dpu;
+    const uint32_t from = dpu::kPipe[kTheirPipe], theirName = static_cast<uint32_t>(dpu::kPipeVig[kTheirPipe]) << 6 | dpu::kPipeNumber[kTheirPipe],
+                   leftName = static_cast<uint32_t>(dpu::kPipeVig[kPipeOurs]) << 6 | dpu::kPipeNumber[kPipeOurs],
+                   rightName = static_cast<uint32_t>(dpu::kPipeVig[kPipeRight]) << 6 | dpu::kPipeNumber[kPipeRight], across = pair ? m.width / 2 : m.width,
+                   ours = static_cast<uint32_t>(m.height) << 16 | across;
+    uint32_t faults = 0;
+    const int mixer = theirMixer(&faults);
+    const uint32_t size = u.read(from + dpu::kSsppSrcSize, &faults), shown = u.read(from + dpu::kSsppOutSize, &faults);
+    // The firmware's mixer: its source word and its stages, seven words each, with the firmware's pipe named somewhere in them.
+    // The name is changed to the left pipe's; for two pipes the right one's goes into the place beside it, which Linux fills so
+    // (dpu_hw_lm.c _set_staged_sspp) and which has to say "none" (c0) in the firmware's word.
+    enum { kStages = sizeof(dpu::kMixerStage) / sizeof(dpu::kMixerStage[0]) };
+    uint32_t source = 0, stage[kStages][7] = {}, mode = 0;
+    unsigned named = 0, alone = 0;
+    const auto renamed = [&](uint32_t word) {
+        for (unsigned b = 0; b < 32; b += 8) {
+            if ((word >> b & 0xff) != theirName) continue;
+            word = (word & ~(0xffu << b)) | leftName << b;
+            ++named;
+            if (!pair) continue;
+            if (b < 24 && (word >> (b + 8) & 0xff) == 0xc0) word = (word & ~(0xffu << (b + 8))) | rightName << (b + 8);
+            else ++alone;
+        }
+        return word;
+    };
+    if (mixer >= 0) {
+        const uint32_t lm = dpu::kMixer[mixer];
+        mode = u.read(lm + dpu::kLmOpMode, &faults);
+        source = renamed(u.read(lm + dpu::kLmBgSrcSelV12, &faults));
+        for (unsigned k = 0; k < kStages; ++k)
+            for (unsigned w = 0; w < 7; ++w) stage[k][w] = u.read(lm + dpu::kMixerStage[k] + 4 * w, &faults);
+        for (unsigned k = 0; k < kStages; ++k) stage[k][1] = renamed(stage[k][1]);
+    }
+    IOLog("Surface DP: port %u: the firmware's picture: pipe %u size %x shown %x, mixer %d mode %x source %x, first stage %x %x %x; its pipe is named %u times in the mixer (%u not read)\n", n,
+          kTheirPipe, size, shown, mixer, mode, source, stage[0][0], stage[0][1], stage[0][2], named, faults);
+    if (!g->copied) {
+        g->copied = true;
+        nonzero("the firmware's pipe", from, dpu::kPipeSettings, sizeof(dpu::kPipeSettings) / sizeof(dpu::kPipeSettings[0]), &faults);
+        nonzero("the pipe taken, as found", dpu::kPipe[kPipeOurs], dpu::kPipeSettings, sizeof(dpu::kPipeSettings) / sizeof(dpu::kPipeSettings[0]), &faults);
+        nonzero("the pipe for a right half, as found", dpu::kPipe[kPipeRight], dpu::kPipeSettings, sizeof(dpu::kPipeSettings) / sizeof(dpu::kPipeSettings[0]), &faults);
+    }
+    if (faults || mixer < 0 || !named || alone || !size || size != shown || !dpu::kPipeVig[kTheirPipe] || !dpu::kPipeVig[kPipeOurs] || !dpu::kPipeVig[kPipeRight]) {
+        IOLog("Surface DP: port %u: the firmware's path is not one unscaled pipe on one mixer, named there%s: no picture from memory this way\n", n,
+              alone ? ", or has no free place beside its pipe" : "");
+        return false;
+    }
+    SURFACE_DP_STEP(n, 6, "a pipe of the display processor that reads the picture's memory, and its mixers");
+    for (unsigned side = 0; side < (pair ? 2u : 1u); ++side) {
+        const uint32_t to = dpu::kPipe[side ? kPipeRight : kPipeOurs], lm = dpu::kMixer[side ? kLayerRight : kLayer];
+        // The pipe: everything as the firmware's has it, but the size, the place, the line's length and the address.
+        for (const uint16_t place : dpu::kPipeSettings) {
+            uint32_t v = u.read(from + place, &p.faults);
+            if (place == dpu::kSsppSrcXy || place == dpu::kSsppOutXy) v = side ? across : 0;       // the right half begins half way across, in the memory and on the screen
+            else if (place == dpu::kSsppSrcYstride0) v = p.memory.stride;
+            else if (place == dpu::kSsppSrcSize || place == dpu::kSsppOutSize || v == size) v = ours;
+            u.write(to + place, v, &p.faults);
+        }
+        u.write(to + dpu::kSsppSrc0Addr, p.memory.address, &p.faults);
+        u.write(to + dpu::kVigScaler + dpu::kQseed3OpMode, u.read(from + dpu::kVigScaler + dpu::kQseed3OpMode, &p.faults), &p.faults);
+        u.write(to + dpu::kVigColour + dpu::kSsppVigCsc10OpMode, u.read(from + dpu::kVigColour + dpu::kSsppVigCsc10OpMode, &p.faults), &p.faults);
+        // The mixer: its half (or the whole) of the picture, the right one marked as the right one, the firmware's stages.
+        u.write(lm + dpu::kLmOutSize, ours, &p.faults);
+        u.write(lm + dpu::kLmOpMode, (mode & 0x3fffffffu) | (side ? 1u << 31 : 0), &p.faults);
+        u.write(lm + dpu::kLmBgSrcSelV12, source, &p.faults);
+        for (unsigned k = 0; k < kStages; ++k)
+            for (unsigned w = 0; w < 7; ++w) u.write(lm + dpu::kMixerStage[k] + 4 * w, stage[k][w], &p.faults);
+        u.write(lm + dpu::kLmBorderColor0V12, 0, &p.faults);
+        u.write(lm + dpu::kLmBorderColor1V12, 0, &p.faults);
+    }
+    return !p.faults;
 }
 
 struct Way { const surface_dp_picture *picture; bool wide, halved; const char *name; };
@@ -1349,6 +1757,139 @@ int look(unsigned n, const struct surface_typec_plan &plan, const Way &w, unsign
           "the display counts %u.%03u a second\n", n, number, q->frames, q->mhz / 1000, q->mhz % 1000, p.refresh / 1000, p.refresh % 1000, q->gap, q->before, q->after, q->display / 1000,
           q->display % 1000);
     return steady(n, number) ? kStill : kChanging;
+}
+
+// A look at a picture from memory while it stays: the display's sums against the picture's own, its status, the pipe's address as
+// the processor has it, the interface's count, the faults the unit holds, and whether the interface has run out of pixels (a bit the
+// processor keeps since its start: it says something only while it is 0).
+struct Seen { bool holds, there, equal, turned; };
+Seen memLook(unsigned n, unsigned turn)
+{
+    Port &p = g->port[n];
+    const Window &u = g->dpu;
+    const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+    uint8_t count = 0, status[6] = {}, sum[6] = {};
+    char text[2 * 6 + 1] = "";
+    const bool read = get(io, p, 0x246, &count, 1) && get(io, p, 0x240, sum, 6) && get(io, p, 0x202, status, 6);
+    hex(text, status, 6);
+    const uint16_t red = static_cast<uint16_t>(sum[1] << 8 | sum[0]), green = static_cast<uint16_t>(sum[3] << 8 | sum[2]), blue = static_cast<uint16_t>(sum[5] << 8 | sum[4]);
+    Seen seen = {read && surface_dp_equalized(status, p.width), read && (red || green || blue), false, false};
+    seen.equal = seen.there && red == g->expect[0] && green == g->expect[1] && blue == g->expect[2];
+    seen.turned = seen.there && !seen.equal && red == g->expect[2] && green == g->expect[1] && blue == g->expect[0];
+    IOLog("Surface DP: port %u: memory picture, look %u: the display's sums %04x %04x %04x, the picture's %04x %04x %04x: %s; count %x status %s%s\n", n, turn + 1, red, green, blue,
+          g->expect[0], g->expect[1], g->expect[2], !seen.there ? "none yet" : seen.equal ? "EQUAL" : seen.turned ? "equal with red and blue exchanged" : "NOT equal", count, text,
+          read ? "" : " (NOT read)");
+    IOLog("Surface DP: port %u: memory picture, look %u: pipe at %x of %x, errors %x; frame %u status %x; to take %x; unit faults %x; ran dry %u\n", n, turn + 1,
+          u.read(dpu::kPipe[kPipeOurs] + dpu::kSsppSrcAddrSwStatus, &p.faults), u.read(dpu::kPipe[kPipeOurs] + dpu::kSsppSrc0Addr, &p.faults),
+          u.read(dpu::kPipe[kPipeOurs] + dpu::kSsppUbwcErrorStatus, &p.faults), u.read(dpu::kInterface1 + dpu::kIntfFrameCount, &p.faults), u.read(dpu::kInterface1 + dpu::kIntfStatus, &p.faults),
+          u.read(dpu::kCtl[kPath] + dpu::kCtlFlush, &p.faults), unitFaults(), u.read(dpu::kTopStatus, &p.faults) >> dpu::kInterface1Underrun & 1);
+    return seen;
+}
+
+// One picture from memory, for twelve seconds: the bars, then the bars in the opposite order.
+struct Try { const surface_dp_picture *picture; bool pair; unsigned marks; const char *name; bool ran, proven; };
+void memTry(unsigned n, const struct surface_typec_plan &plan, Try &t)
+{
+    Port &p = g->port[n];
+    const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+    const surface_dp_picture &m = *t.picture;
+    const uint8_t on = 1;
+    if (p.lanes) down(n, true);
+    draw(m.width, m.height, 0, t.marks);
+    p.memory.address = static_cast<uint32_t>(dpu::kSpare);
+    p.memory.stride = static_cast<uint32_t>(m.width) * 4;
+    p.memory.pair = t.pair;
+    p.memory.on = true;
+    IOLog("Surface DP: port %u: a picture from memory: %s, %s\n", n, t.name, t.pair ? "two pixels a clock tick" : "one pixel a clock tick");
+    p.lit = light(n, plan, m, t.pair, t.pair, true);
+    p.memory.on = false;
+    if (!p.lit) return;
+    (void)received(n, 1000);
+    (void)put(io, p, 0x270, &on, 1);
+    const uint32_t pace = fedPace(n);
+    Seen seen[2] = {};
+    for (unsigned turn = 0; turn < 2; ++turn) {
+        if (turn) draw(m.width, m.height, 1, t.marks);
+        IOSleep(6000);
+        seen[turn] = memLook(n, turn);
+    }
+    const uint32_t fault = unitFaults();
+    // The display's sums: any look that has them and not the picture's speaks against this picture; one that has the picture's, with
+    // none against, proves it.
+    bool holds = true, there = false, wrong = false;
+    for (const Seen &look : seen) {
+        holds = holds && look.holds;
+        there = there || look.there;
+        wrong = wrong || (look.there && !look.equal && !look.turned);
+    }
+    t.ran = holds && !p.faults && !fault && pace * 100ull >= p.refresh * 95ull && pace * 100ull <= p.refresh * 105ull && !wrong;
+    t.proven = t.ran && there;
+    IOLog("Surface DP: port %u: a picture from memory, %s: %u.%03u frames a second of %u.%03u; the link %s; unit faults %x; the display's sums %s: %s\n", n, t.name, pace / 1000, pace % 1000,
+          p.refresh / 1000, p.refresh % 1000, holds ? "holds" : "does NOT hold", fault, !there ? "were not there" : wrong ? "are NOT the picture's" : "are the picture's",
+          t.proven ? "runs, and every pixel arrives as written" : t.ran ? "runs" : "does NOT run");
+}
+
+// A picture from memory: the small picture on one mixer; when that runs, the preferred picture on two mixers; when the small one is
+// not proven by the display's sums, the least picture the display names. The best that is proven stays (the preferred, the small,
+// the least), else the first that ran. 0: none ran, or the memory or the unit do not allow it, and everything of it is down.
+bool memShow(unsigned n, const struct surface_typec_plan &plan, const surface_dp_picture &small)
+{
+    Port &p = g->port[n];
+    if (!g->dpu.at && !g->dpu.open(surfaceLook::kDpu, 0x93000)) {
+        IOLog("Surface DP: port %u: the display processor could not be mapped\n", n);
+        return false;
+    }
+    look4();
+    const surface_dp_picture &large = p.picture[0];
+    const surface_dp_picture *least = nullptr;
+    for (unsigned k = 0; k < p.pictures; ++k) {
+        const surface_dp_picture &m = p.picture[k];
+        if (m.interlaced || m.width < 1024 || m.width > dpu::kMixerWidth || m.pixel_khz >= small.pixel_khz || (least && m.pixel_khz >= least->pixel_khz)) continue;
+        least = &m;
+    }
+    const bool two = !large.interlaced && large.width > dpu::kMixerWidth && large.width <= 2 * dpu::kMixerWidth && !(large.width & 3) &&
+                     static_cast<uint64_t>(large.width) * large.height * 4 <= dpu::kSpareBytes;
+    const uint64_t needs = static_cast<uint64_t>(small.width) * small.height * 4, most = two ? static_cast<uint64_t>(large.width) * large.height * 4 : needs;
+    if (small.width > dpu::kMixerWidth || needs > dpu::kSpareBytes || (dpu::kSpare + dpu::kSpareBytes) >> 32) return false;
+    if (!reach(n, dpu::kSpare, most > needs ? most : needs) || !canvasOpen(n)) {
+        IOLog("Surface DP: port %u: no picture from memory: the unit or the memory does not allow it\n", n);
+        return false;
+    }
+    Try tries[3] = {{&small, false, 1, "the small picture on one mixer", false, false}, {&large, true, 2, "the preferred picture on two mixers", false, false},
+                    {least, false, 3, "the least picture on one mixer", false, false}};
+    memTry(n, plan, tries[0]);
+    if (tries[0].ran && two) memTry(n, plan, tries[1]);
+    if (!tries[0].proven && least) memTry(n, plan, tries[2]);
+    static const unsigned kOrder[3] = {1, 0, 2};
+    int stays = -1, last = tries[2].picture && !tries[0].proven ? 2 : tries[0].ran && two ? 1 : 0;
+    for (const unsigned k : kOrder) if (stays < 0 && tries[k].proven) stays = static_cast<int>(k);
+    for (unsigned k = 0; k < 3; ++k) if (stays < 0 && tries[k].ran && k != 1) stays = static_cast<int>(k);
+    if (stays < 0) {
+        down(n, true);
+        IOLog("Surface DP: port %u: no picture from memory ran\n", n);
+        return false;
+    }
+    Try &t = tries[stays];
+    if (stays != last || !p.lit) {
+        down(n, true);
+        draw(t.picture->width, t.picture->height, 0, t.marks);
+        p.memory.pair = t.pair;
+        p.memory.stride = static_cast<uint32_t>(t.picture->width) * 4;
+        p.memory.on = true;
+        p.lit = light(n, plan, *t.picture, t.pair, t.pair, true);
+        p.memory.on = false;
+        if (!p.lit) {
+            down(n, true);
+            return false;
+        }
+        (void)received(n, 1000);
+    } else {
+        draw(t.picture->width, t.picture->height, 0, t.marks);
+    }
+    IOLog("Surface DP: port %u: the picture from memory stays: %s%s\n", n, t.name, t.proven ? ", proven by the display's sums" : "");
+    (void)steady(n, 8 + static_cast<unsigned>(stays));
+    registers(n, 0x200);
+    return true;
 }
 
 // The display processor's picture shown in both ways the controller can take it, with colours the eye can tell apart: one pixel a
@@ -1439,11 +1980,11 @@ void show(unsigned n, const struct surface_typec_plan &plan)
                              {&p.picture[0], true, false, "the preferred picture, two pixels a tick, the generator counting whole widths"}};
     const unsigned only = surface_dp_try >= 1 && surface_dp_try <= kWays ? static_cast<unsigned>(surface_dp_try) : 0;
     p.watched = 0;
-    if (!only && surface_dp_try != 9) {
+    if (!only && surface_dp_try != 9) {                     // 8: as 0, without the picture from memory
         // What a plugged-in display gets without being asked for anything else. Stage 4: the display processor's picture. Stage 3, or
         // when that did not come: the controller's own in the way known to work, at once (the preferred picture with two pixels a
         // tick; the small one with one pixel a tick when the link cannot carry that).
-        if (surface_dp_stage >= 4 && fedShow(n, plan, small)) return;
+        if (surface_dp_stage >= 4 && ((surface_dp_try != 8 && memShow(n, plan, small)) || fedShow(n, plan, small))) return;
         unsigned stays = 2;
         p.lit = light(n, plan, *ways[1].picture, true, true, false);
         if (!p.lit) {
@@ -1585,7 +2126,7 @@ void body(void *, wait_result_t)
         IOLog("Surface DP: registers or shared memory cannot be mapped: not started\n");
         thread_terminate(current_thread());
     }
-    g->walked = 0x1f;
+    g->walked = 0x3f;                   // kinds 0 to 5 ran on the device (5: the second path, build 8f9c9e2)
     census();
     SURFACE_DP_NEXT("the shared memory with the control processor: its table is read and two items are made for the link");
 
