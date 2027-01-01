@@ -484,12 +484,14 @@ bool yogaUsbStart(const char **reason)
     // carries the disk the firmware booted from. surface-usb-port=0|1 restricts the choice to one.
     unsigned only = kXhciCount;
     PE_parse_boot_argn("surface-usb-port", &only, sizeof(only));
-    IOMemoryMap *readable = nullptr;
-    // 2027-01-01: with the external display plugged in at the start both controllers have something on a root port (the display's own
-    // hub is a USB device), and the first one was taken for the disk's: the start ended in "initialization failed" when the disk was on
-    // the other. A second controller with something on it is kept now, and which of the two carries a disk is found by asking.
-    IOMemoryMap *second = nullptr;
-    unsigned secondController = kXhciCount, connectedOn = 0;
+    // 2027-01-01, a start with the external display plugged in (photographed twice, builds 6c6289b and 71230b7). What a root port shows
+    // at the hand-off does not say where the disk is: the disk on a fast link shows nothing (its port reads 0x24002c0, the link
+    // "inactive" and no device: every start from the D500 reads "connected=0" on both controllers, and the disk was found only
+    // because the first controller that can be read was taken), while the display's own hub on the other controller shows a device
+    // (0xe03). The first with something on a port was taken, so the hub was asked for a disk five times and the start ended. Now
+    // every controller that can be read is kept, and when the ports do not agree on one, each is asked for a disk.
+    IOMemoryMap *maps[kXhciCount] = {};
+    unsigned connectedOn = 0;
     // Every controller is looked at and reported, also after the disk's one is found: the other port's state (powered by the
     // firmware or not, a hub or device seen on it) decides how input devices can be reached. Reads only.
     for (unsigned index = 0; index < kXhciCount; ++index) {
@@ -531,30 +533,24 @@ bool yogaUsbStart(const char **reason)
                    portStatus[0], portStatus[1], portStatus[2], portStatus[3]);
         if (ok) usableControllers |= 1u << index;
         if (ok && connected) connectedOn |= 1u << index;
-        const bool wanted = fromInner != 1 && (only >= kXhciCount || index == only);
-        const bool candidate = wanted && !registers;
-        if (wanted && registers && diskController < kXhciCount && ok && connected && !second) {
-            second = map;
-            secondController = index;
-        } else if (!candidate) {
-            map->release();
-        } else if (ok && connected) {
-            registers = map;
-            diskController = index;
-        } else if (ok && !readable) {
-            readable = map;
-            spareController = index;
-        } else {
-            map->release();
-        }
+        if (fromInner != 1 && ok && (only >= kXhciCount || index == only)) maps[index] = map;
+        else map->release();
     }
     if (fromInner == 1) return innerStart(reason);          // both ports are free for other things
-    if (registers && readable) readable->release();
-    if (!registers) {
-        registers = readable;
-        diskController = spareController;
-        if (second) second->release();                      // cannot be: a second one is kept only after a first with something on it
-        second = nullptr;
+    // The first pick, as it always was: the first controller with something on a root port, else the first that can be read.
+    unsigned kept = 0;
+    for (unsigned index = 0; index < kXhciCount; ++index) {
+        if (!maps[index]) continue;
+        ++kept;
+        if (!registers && (connectedOn >> index & 1u)) {
+            registers = maps[index];
+            diskController = index;
+        }
+    }
+    for (unsigned index = 0; index < kXhciCount && !registers; ++index) {
+        if (!maps[index]) continue;
+        registers = maps[index];
+        diskController = spareController = index;
     }
     if (!registers) {
         *reason = "Surface USB: no usable xHCI controller";
@@ -582,40 +578,35 @@ bool yogaUsbStart(const char **reason)
     arenaBus = bus;
     surface_usb3_describe(0, "at hand-off");
     if (usableControllers & 2u) surface_usb3_describe(1, "at hand-off");
-    // Something on both controllers: each is started once the plain way (USB 2, nothing of a PHY changed) and asked for a disk; a hub
-    // or a mouse answers within a fraction of a second that it is none. The one with a disk is the disk's controller, and is started
-    // again below as it always was. With a disk on neither, the first stays and the tries below say what they find.
+    // Something shows on a port and there is more than one controller: each is started once the plain way (nothing of a PHY is
+    // changed) and asked for a disk, those with something on a port first: a hub or a mouse answers within a fraction of a second that
+    // it is none, a disk answers at once, and a controller with nothing takes three seconds to say so. The first with a disk is the
+    // disk's controller, and the disk stays started as that asking left it (the plain start is what a start from the D500 has always
+    // been). With a disk on none, the first pick stays and the tries below say what they find.
     unsigned asked = 0;
-    if (second) {
-        const int first = yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
-        const unsigned firstXhci = storage.controller.stats.init_step, firstStep = storage.step;
-        if (!first) xhci_stop(&storage.controller);
-        int other = -1;
-        unsigned otherXhci = 0, otherStep = 0;
-        if (first) {
-            other = yoga_usb_msc_start(&storage, second->getVirtualAddress(), memory, bus, kArenaBytes);
-            otherXhci = storage.controller.stats.init_step;
-            otherStep = storage.step;
-            if (!other) xhci_stop(&storage.controller);
+    bool answered = false;
+    if (connectedOn && kept > 1) {
+        unsigned found = kXhciCount;
+        for (unsigned pass = 0; pass < 2 && found == kXhciCount; ++pass) {
+            for (unsigned index = 0; index < kXhciCount && found == kXhciCount; ++index) {
+                if (!maps[index] || ((connectedOn >> index & 1u) != 0) != (pass == 0)) continue;
+                const int none = yoga_usb_msc_start(&storage, maps[index]->getVirtualAddress(), memory, bus, kArenaBytes);
+                printf("Surface USB: controller %u (%s on its ports at the hand-off) asked for a disk: %s (xHCI step %u, storage step %u)\n", index,
+                       (connectedOn >> index & 1u) ? "something" : "nothing", none ? "none" : "there is one: it is the system disk's", storage.controller.stats.init_step, storage.step);
+                asked |= 1u << index;
+                if (!none) found = index;
+            }
         }
-        printf("Surface USB: something is on both controllers: controller %u %s (xHCI step %u, storage step %u)", diskController, first ? "has no disk" : "has a disk", firstXhci, firstStep);
-        if (first) printf("; controller %u %s (xHCI step %u, storage step %u)", secondController, other ? "has no disk" : "has a disk: it is the system disk's", otherXhci, otherStep);
-        printf("\n");
-        asked = 1;
-        if (first && !other) {
-            IOMemoryMap *was = registers;
-            registers = second;
-            second = was;
-            const unsigned index = diskController;
-            diskController = secondController;
-            secondController = index;
+        if (found < kXhciCount) {
+            registers = maps[found];
+            diskController = found;
+            answered = true;
         }
-        xhci_delay_us(200 * 1000);
     }
     // SuperSpeed for the system disk (surface-usb3 bit 0). The way round the firmware had set is tried first, then the other; if
     // neither gives a link, the disk is started on USB 2 as before.
     bool fast = false;
-    if ((surface_usb3_wanted() & 1u) && diskController < kXhciCount) {
+    if ((surface_usb3_wanted() & 1u) && diskController < kXhciCount && !answered) {
         const unsigned first = surface_usb3_orientation(diskController);
         // surface-usb3plug: each way round gets half of the seconds, long enough for the cable to be taken out and put back once.
         // (Boot 43 of 2026-12-23 had one way round only and the plug was not turned over: the disk came back on USB 2 and the
@@ -664,7 +655,7 @@ bool yogaUsbStart(const char **reason)
     // says what the two ports show and where the controller's memory is, and the start is tried again: as it was, then with the fast
     // lanes' PHY started by this port's own code one way round and the other (what the surface-usb3 trial does), then with that PHY
     // stopped, which leaves USB 2.
-    int failed = fast ? 0 : yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
+    int failed = fast || answered ? 0 : yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes);
     for (unsigned again = 1; failed && again <= 4; ++again) {
         static const char *const kWay[4] = {"as before", "fast lanes started", "fast lanes the other way round", "fast lanes stopped"};
         struct xhci quiet = {};
@@ -673,6 +664,22 @@ bool yogaUsbStart(const char **reason)
         printf("Yoga USB: no disk in try %u: xHCI step %u, storage step %u, ports 0x%x 0x%x, memory at 0x%llx\n", again, storage.controller.stats.init_step,
                storage.step, xhci_portsc(&quiet, 1), xhci_portsc(&quiet, 2), (unsigned long long)bus);
         xhci_stop(&quiet);
+        // The first pick did not answer and nobody else was asked yet: the other controllers are, once, before the PHY is touched.
+        if (again == 1 && !asked) {
+            asked = 1u << diskController;
+            for (unsigned index = 0; index < kXhciCount && failed; ++index) {
+                if (!maps[index] || index == diskController) continue;
+                asked |= 1u << index;
+                failed = yoga_usb_msc_start(&storage, maps[index]->getVirtualAddress(), memory, bus, kArenaBytes);
+                printf("Surface USB: controller %u asked for a disk too: %s (xHCI step %u, storage step %u)\n", index, failed ? "none" : "there is one: it is the system disk's",
+                       storage.controller.stats.init_step, storage.step);
+                if (!failed) {
+                    registers = maps[index];
+                    diskController = index;
+                }
+            }
+            if (!failed) break;
+        }
         int phy = 0;
         if (diskController < kXhciCount) {
             if (again == 2 || again == 3) phy = surface_usb3_start(diskController, surface_usb3_orientation(diskController) ^ (again & 1u));
@@ -686,8 +693,8 @@ bool yogaUsbStart(const char **reason)
         printf("Yoga USB: xHCI init step %u, storage step %u\n", storage.controller.stats.init_step, storage.step);
         // The log is on the disk that did not answer: what is known goes onto the screen with the reason.
         static char why[192];
-        snprintf(why, sizeof(why), "Yoga right xHCI or USB mass storage initialization failed: controller %u of those with something on a port (mask %x), xHCI step %u, storage step %u%s",
-                 diskController, connectedOn, storage.controller.stats.init_step, storage.step, asked ? "; both were asked for a disk" : "");
+        snprintf(why, sizeof(why), "Yoga right xHCI or USB mass storage initialization failed: controller %u of those with something on a port (mask %x), xHCI step %u, storage step %u%s%s",
+                 diskController, connectedOn, storage.controller.stats.init_step, storage.step, asked ? "; asked for a disk: mask " : "", asked ? (asked == 3 ? "3" : asked == 2 ? "2" : "1") : "");
         *reason = why;
         return false;
     }
