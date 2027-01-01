@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build and run tests/surface-dp-show.cpp: SurfaceDp.cpp itself (stages 2 to 4) against a model of the clock block, port 1's
+# Build and run tests/surface-dp-show.cpp: SurfaceDp.cpp itself (stages 2 to 5) against a model of the clock block, port 1's
 # DisplayPort controller, its PHY and a display. $1: the pinned UniXNU-sheng checkout, for the message link's headers.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd); sheng=$1/package; work=$(mktemp -d); trap 'rm -rf "$work"' EXIT

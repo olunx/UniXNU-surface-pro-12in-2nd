@@ -1034,6 +1034,40 @@ except (Exception, SystemExit) as error:
     compile_cpp(xhci_src, xhci_out / 'SurfaceUsbApple.none.o', ('-DSURFACE_USB_APPLE_NONE=1',))
     extra_objects.append(xhci_out / 'SurfaceUsbApple.none.o')
 
+# Surface: the external display as a second screen of macOS (SurfaceExternalDisplay.cpp, 2027-01-01, switch dp stage 5): a second class on
+# top of the same IOMobileFramebufferLegacy as the panel's, by the same table and the same generated header. It is held against the table
+# entry by entry as the other classes of this file are (family_class), and as UniXNU-sheng's recipe holds its own external display: no
+# method the family makes itself may be the kernel's in this class. What it uses of the family and the panel's class already has keeps its
+# one place (original-bindings.o); only what is new gets a binding here.
+screen_out = out / 'screen'
+screen_out.mkdir(parents=True, exist_ok=True)
+screen_src = device / 'package/yoga-usb/SurfaceExternalDisplay.cpp'
+extra_sources += [screen_src, device / 'package/yoga-usb/surface_dp_screen.h', device / 'package/yoga-usb/surface_dp_sink.h']
+try:
+    screen_obj = screen_out / 'SurfaceExternalDisplay.o'
+    compile_cpp(screen_src, screen_obj, ('-I', str(out), '-I', str(gop.parent)))
+    screen_raw = screen_obj.read_bytes()
+    screen_used, screen_bindings = family_class(screen_raw, 'SurfaceExternalDisplay', 'IOMobileFramebufferLegacy', ctx['abi'], ctx['discriminator'], slide)
+    screen_entries = object_vtable(screen_raw, object_symbols(screen_raw), '__ZTV22SurfaceExternalDisplay', len(ctx['slots']))
+    for i, (name, _) in enumerate(screen_entries):
+        if '22SurfaceExternalDisplay' not in name and '25IOMobileFramebufferLegacy' not in name:
+            require(ctx['slots'][i][0] not in ctx['legacy_family'], f'SurfaceExternalDisplay slot {i} ({name}): the family makes this method itself')
+    for name in sorted(screen_used & set(ctx['bindings'])):
+        require(screen_bindings[name] == ctx['bindings'][name], f'{name}: one place for the panel\'s class and the screen\'s')
+    screen_new = screen_used - set(ctx['bindings'])
+    screen_late = screen_out / 'SurfaceExternalDisplay.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_SurfaceExternalDisplay.cpp', screen_obj, screen_late])
+    extra_objects += [screen_late, *(emit_collection_bindings(screen_out, 'screen', screen_new, screen_bindings) if screen_new else [])]
+    print(f'Surface screen: SurfaceExternalDisplay matches {len(ctx["slots"])} diversities, {len(screen_used)} original bindings ({len(screen_new)} of them new: {sorted(screen_new)})')
+except (Exception, SystemExit) as error:
+    # Written without a Mac to compile it on. A mistake here costs the external display as a screen of macOS and nothing else: stage 5 of the
+    # switch dp then does what stage 4 does (the picture of bars), and the panel's class is as before.
+    print(f'WARNING: the external display\'s screen for macOS was NOT built ({type(error).__name__}: {error}). The build goes on without it\n'
+          '         (an external display shows the test picture, as before); everything else is as before. Tell Claude.', flush=True)
+    compile_cpp(screen_src, screen_out / 'SurfaceExternalDisplay.none.o', ('-DSURFACE_SCREEN_NONE=1',))
+    extra_objects.append(screen_out / 'SurfaceExternalDisplay.none.o')
+
 archive = out / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 ctx['run'](['xcrun', 'ar', 'rcs', archive, ctx['late'], out / 'original-bindings.o',

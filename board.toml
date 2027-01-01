@@ -191,17 +191,20 @@ kernel_args = [
   # and aa133c7, to make room: with them named the everyday entry, which also carries surface-entry=day, would not fit the 1023
   # characters. surface-sens=0, surface-ss=0, surface-nap=0, surface-wifi6=0, surface-vol=0 or 3 and surface-5gx=0 are the ways back.
   # metal:1 stays a name, here and in the entry "day": a build without the plugin (SURFACE_NATIVE_METAL=0) must not ask for it.
-  #   dp:4    the external display, as far as it is written: the USB-C ports' reports are logged and acknowledged, a display that is
+  #   dp:5    the external display, as far as it is written: the USB-C ports' reports are logged and acknowledged, a display that is
   #           reported is asked what it can do and what it is (SurfaceDp.cpp, stages 1 and 2: both ran on the device, builds fc58fa2
   #           and 166b8a6, with an Apple Studio Display in the port without the system disk, the plug both ways round), a display
   #           on all four lanes gets the controller's own test picture (stage 3: on the owner's display with build 82584c4,
   #           2027-01-01, photographed), and before that the display processor's picture is tried: one colour (stage 4's first
   #           part: on the owner's display with build 8f9c9e2, 2027-01-01) and, before that again, a picture from memory (its
-  #           second part, written 2027-01-01 and not run on the device yet). What does not come gives way to the one before.
+  #           second part: 3840 x 2160 on the owner's display with build 47be918, 2027-01-01, every pixel proven by the display's
+  #           sums). Stage 5, first of all: that picture is black, macOS is told of the display as a second screen of its own
+  #           (SurfaceExternalDisplay.cpp) and its frames are copied into that memory; written 2027-01-01, not run on the device
+  #           yet. What does not come gives way to the one before.
   #           surface-dp=3 is stage 3 alone, 2 asks only, 1 listens only; surface-dptry=1..5 sets up one of stage 3's five ways
-  #           alone, 8 leaves the picture from memory out, 9 the five ways in turn. macOS does not know of the display yet:
-  #           that part of stage 4 is not written.
-  "surface-on=wifi:4,5g:3,audio:9,id,perf:6,metal:1,dp:4",
+  #           alone, 8 leaves the picture from memory out, 9 the five ways in turn (any of them: no screen for macOS).
+  #           surface-dp=4 is the start without macOS's second screen.
+  "surface-on=wifi:4,5g:3,audio:9,id,perf:6,metal:1,dp:5",
   "awdl=1",
   # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
   "use_contiguous_hint=0",

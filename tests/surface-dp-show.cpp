@@ -41,6 +41,11 @@ static void thread_deallocate(thread_t) {}
 static thread_t current_thread() { return nullptr; }
 [[noreturn]] static void thread_terminate(thread_t) { throw Done(); }
 static kern_return_t kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *) { return KERN_SUCCESS; }
+// A lock that is not taken twice, and that nobody may hold while macOS's side is called.
+struct IOLock { int held; };
+static IOLock *IOLockAlloc() { return new IOLock{0}; }
+static void IOLockLock(IOLock *l) { assert(!l->held); l->held = 1; }
+static void IOLockUnlock(IOLock *l) { assert(l->held); l->held = 0; }
 static unsigned stageSwitch = 3, trySwitch = 9;             // 9: the five ways in turn with the measuring, which most cases here are about
 unsigned surfaceSwitch(const char *n, unsigned otherwise = 0) { return !strcmp(n, "dp") ? stageSwitch : !strcmp(n, "dptry") ? trySwitch : otherwise; }
 // Stage 4's picture memory (the SoC's region for the compute processor's firmware) is memory of this test; everything else that is
@@ -182,7 +187,8 @@ static bool memoryRight()
     for (unsigned side = 0; side < (pair ? 2u : 1u); ++side) {
         const uint64_t pipe = side ? kPipe2 : kPipe1, mixer = side ? kMixer3 : kMixer2;
         const uint32_t place = side ? width / 2 : 0;
-        right = right && regs[pipe + 0x00] == each && regs[pipe + 0x0c] == each && regs[pipe + 0x08] == place && regs[pipe + 0x10] == place && regs[pipe + 0x14] == kSpareAt &&
+        right = right && regs[pipe + 0x00] == each && regs[pipe + 0x0c] == each && regs[pipe + 0x08] == place && regs[pipe + 0x10] == place && (regs[pipe + 0x14] == kSpareAt || regs[pipe + 0x14] == kSpareAt + uint64_t(width) * 4 * (size >> 16)) &&
+                regs[pipe + 0x14] == regs[kPipe1 + 0x14] &&
                 regs[pipe + 0x24] == width * 4 && regs[pipe + 0x30] == regs[kPipe0 + 0x30] && regs[pipe + 0x34] == regs[kPipe0 + 0x34] && regs[pipe + 0x6c] == regs[kPipe0 + 0x6c] &&
                 regs[pipe + 0xa04] == regs[kPipe0 + 0xa04] && regs[pipe + 0x108] == each;
         right = right && regs[mixer + 4] == each && bool(regs[mixer] >> 31) == bool(side) && regs[mixer + 0x44] == staged && regs[mixer + 0x40] == regs[kMixer0 + 0x40] && regs[mixer + 0x14] == regs[kMixer0 + 0x14];
@@ -416,6 +422,11 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *p, uint32_t v, uint64_t *
         if (!own && !more) fail("a write to the display processor outside the second path", at);
         if (model.busy || (model.busyPipe && more)) fail("a write to a block of the display processor that was in use", at);
         if (pipe) ++model.pipeWrites;
+        // Stage 5: a pipe that is reading is told of another buffer. It has to be all inside the picture's memory.
+        if ((at == kPipe1 + 0x14 || at == kPipe2 + 0x14) && regs[kIn4] == 1 && regs[kPath2 + 0xfc]) {
+            const uint64_t bytes = uint64_t(regs[at - 0x14 + 0x24]) * (regs[at - 0x14] >> 16);
+            if (v < kSpareAt || v + bytes > kSpareAt + kSpareSize) fail("a pipe that is reading is told of memory that is not the picture's", v);
+        }
         if (at == kPath2 + 0x18) model.took |= v;
         if (at == kIn4 && !(v & 1)) model.took = 0;
         // A pipe begins to read: what it reads has to be the picture's memory, all of which the unit lets the display's stream reach.
@@ -524,6 +535,33 @@ uint32_t surface_usb3_dp_pixel_source(unsigned rate) { return rate == 162 ? 8100
 
 #include "dp.h"
 
+// ---- macOS's side of stage 5, as this test has it: it asks what SurfaceExternalDisplay.cpp asks ----------------------------------------
+static struct { int built; unsigned came, went; bool ranAtGoing, gotAtGoing; surface_dp_screen is; } client;
+static bool whole();
+static void watcher(int there, void *ctx)
+{
+    assert(ctx == &client && !gScreenLock->held);
+    if (there) {
+        ++client.came;
+        // The picture runs, both buffers are black, and the first is the one being read.
+        const uint32_t *pixel = reinterpret_cast<const uint32_t *>(ram.data());
+        assert(surface_dp_screen_get(&client.is) && surface_dp_screen_buffer(0) == ram.data() && regs[kIn4] == 1 && regs[kPipe1 + 0x14] == kSpareAt && g->port[1].lit);
+        for (uint64_t k = 0; k < uint64_t(client.is.stride) * client.is.picture.height * client.is.buffers / 4; k += 4099) assert(!pixel[k]);
+    } else {
+        ++client.went;
+        // The picture still runs while macOS ends its frames; nothing more is given or taken.
+        surface_dp_screen scratch;
+        client.ranAtGoing = regs[kIn4] == 1 && g->port[1].lit;
+        client.gotAtGoing = surface_dp_screen_get(&scratch) || surface_dp_screen_show(0) || surface_dp_screen_buffer(0);
+    }
+}
+extern "C" int surface_screen_attach(void)
+{
+    if (client.built) surface_dp_screen_watch(watcher, &client);
+    return client.built ? 0 : 1;
+}
+extern "C" void surface_screen_stats(uint32_t out[16]) { for (unsigned k = 0; k < 16; ++k) out[k] = 1000 * k; }
+
 static void timing(uint8_t *d, uint32_t khz, unsigned w, unsigned hb, unsigned h, unsigned vb, unsigned hf, unsigned hs, unsigned vf, unsigned vs, uint8_t flags)
 {
     d[0] = uint8_t(khz / 10); d[1] = uint8_t(khz / 10 >> 8);
@@ -568,7 +606,10 @@ static void begin(unsigned lanesUse = SURFACE_TYPEC_DP4)
     g->dispcc.at = reinterpret_cast<volatile uint8_t *>(kClocks);
     g->controller[0].at = reinterpret_cast<volatile uint8_t *>(kPort0);
     g->controller[1].at = reinterpret_cast<volatile uint8_t *>(kPort1);
-    g->walked = 0x3f;                                              // as the thread sets it: every kind of step but the newest has run on the device
+    g->walked = 0x3ff;                                             // as the thread sets it: every kind of step has run on the device
+    gWatcher = nullptr;
+    client.came = client.went = 0;
+    client.ranAtGoing = client.gotAtGoing = false;
     surface_dp_probe();
     Port &p = g->port[1];
     p.report = {1, SURFACE_TYPEC_REVERSED, uint8_t(lanesUse), 1, 'C', 1, 0, 0xff01};
@@ -638,7 +679,7 @@ int main()
         assert((dpcd[0x270] & 1) && regs[kPort1 + 0x2060] == 0x100 && regs[kPort1 + 0x1004] == 0x80 && said("port 1, link block at 40:") && said("the display's registers at 200:"));
         // The first picture came within a second and a half of the plug; all of it took under a minute; every way was on the screen for
         // some seconds.
-        assert(model.firstPicture - 60000 < 1500 && now_ms - from < 60000 && now_ms - from > 7 * 3000 && p.watched == 0 && g->walked == 63);
+        assert(model.firstPicture - 60000 < 1500 && now_ms - from < 60000 && now_ms - from > 7 * 3000 && p.watched == 0 && g->walked == 1023);
         // A report that changes nothing leaves the picture alone; the plug pulled takes everything down and gives the lanes back.
         p.waiting = true;
         handle(1, true);
@@ -815,7 +856,7 @@ int main()
     allOff(true);
     stageSwitch = 9;                                               // more than there is: the last stage written
     begin();
-    assert(surface_dp_stage == 4);
+    assert(surface_dp_stage == 5 && said("the screen for macOS: this build has none: stage 4 instead (1)") && !gWatcher);
 
     // 12. What a display gets without anything asked (surface-dptry unset), stage 3: the picture known to work, at once, with the
     //     PHY's output at 5.4 Gbit/s as measured on the device; nothing is measured, no other way is put on the screen.
@@ -855,7 +896,7 @@ int main()
     handle(1, true);
     {
         Port &p = g->port[1];
-        assert(surface_dp_stage == 4 && p.lit && p.fed && !p.piped && fedRight() && !fromMemory() && whole() && said("the display processor's picture stays, one pixel a tick") && g->walked == 63);
+        assert(surface_dp_stage == 4 && p.lit && p.fed && !p.piped && fedRight() && !fromMemory() && whole() && said("the display processor's picture stays, one pixel a tick") && g->walked == 1023);
         assert(said("the display processor's second path as found: path 2 interfaces 0 mixers 0 pipes 0/0; interface 4 on=0 mux=f000f; used by other paths 0 (0 not read)"));
         // The interface's timing for the model's 2560 x 1440 in 2720 x 1481: the sync 32 and the back porch 80 before the picture, 5
         // lines of sync and 33 of back porch above it, the front porches (48, 3 lines) after.
@@ -1096,6 +1137,95 @@ int main()
     }
     unplug();
     allOff(true);
+
+    // 15. Stage 5: the display is a second screen of macOS. The service is made at the start; a display that comes gets the preferred
+    //     picture from memory at once (no small picture first), with the bars long enough for the display's sums, then black; macOS
+    //     is told, with nobody's lock held, and gets the picture, the display's name and size and its identity blocks as they are.
+    //     A frame goes into the buffer that is not read, and the pipes are told of it: three writes, both pipes the same address
+    //     inside the picture's memory (the model fails any other), the path's word naming the two pipes and nothing else.
+    stageSwitch = 5;
+    trySwitch = 0;
+    client.built = 1;
+    begin();
+    model.half = model.mute = true;
+    {
+        const uint64_t from = now_ms;
+        assert(said("the screen for macOS: its service is there, without a display yet (0)") && gWatcher == watcher && !client.came);
+        handle(1, true);
+        Port &p = g->port[1];
+        const surface_dp_screen &is = client.is;
+        assert(p.lit && p.fed && p.piped && p.paired && fromMemory() && memoryRight() && whole() && client.came == 1 && !client.went && now_ms - from < 6000 && spareMaps == 1 && !wrongMaps);
+        assert(said("a screen for macOS: 3840 x 2160 on two mixers, 2 buffer(s) of 33177600 bytes") && said(": EQUAL; count") && said("the display's sums are the picture's: runs"));
+        assert(said("macOS is told of the display (2 of its 2 identity blocks)") && !said("a picture from memory: the small picture") && !said("does NOT") && !dpcd[0x270]);
+        assert(is.picture.width == 3840 && is.picture.height == 2160 && is.picture.h_blank == 80 && is.picture.pixel_khz == 529190 && is.stride == 15360 && is.buffers == 2);
+        assert(is.picture.refresh_mhz > 59900 && is.picture.refresh_mhz < 60100 && !strcmp(is.maker, "APP") && is.width_cm == 60 && is.height_cm == 34 && is.edid_bytes == 256 && !memcmp(is.edid, edid, 256));
+        uint8_t *back = static_cast<uint8_t *>(surface_dp_screen_buffer(1));
+        assert(back == ram.data() + 33177600 && !surface_dp_screen_buffer(2) && !surface_dp_screen_show(2) && surface_dp_screen_taken() == 1);
+        memset(back, 0x80, 33177600);
+        const unsigned writes = model.dpuWrites, unit = model.unitReads;
+        const uint32_t frames = surface_dp_screen_frames();
+        assert(surface_dp_screen_show(1) == 1 && model.dpuWrites == writes + 3 && regs[kPipe1 + 0x14] == 0x8d900000 + 33177600 && regs[kPipe2 + 0x14] == regs[kPipe1 + 0x14] && regs[kPath2 + 0x18] == 6);
+        assert(surface_dp_screen_taken() == 1 && memoryRight() && fromMemory() && !gScreenLock->held && g->screen.told == 1 && !g->screen.faults);
+        IOSleep(40);
+        assert(surface_dp_screen_frames() > frames && surface_dp_screen_show(0) == 1 && regs[kPipe1 + 0x14] == 0x8d900000 && regs[kPipe2 + 0x14] == 0x8d900000 && memoryRight());
+        lines.clear();
+        screenLook();
+        assert(said("screen, look 1: macOS's frames taken 5000, refused 6000 (last reason 7000), ended 9000; buffers shown 8000, not taken in time 12000; frame clocks 10000"));
+        assert(said("last copy 13000 us, longest 14000; waits for the GPU 15000; interface frame ") && said(", to take 0, ran dry 0, unit faults 0, failed 0") && model.unitReads > unit);
+        // A report that changes nothing: the screen is left as it is, macOS is told nothing.
+        const unsigned looks = model.dpuWrites;
+        p.waiting = true;
+        handle(1, true);
+        assert(p.lit && model.dpuWrites == looks && client.came == 1 && !client.went && g->screen.up);
+        // The display goes: macOS is told first, while the picture still runs (the watcher looks), and then can ask nothing more.
+        lines.clear();
+        unplug();
+        assert(client.went == 1 && client.ranAtGoing && !client.gotAtGoing && !g->screen.up && !surface_dp_screen_buffer(0) && !surface_dp_screen_show(0) && surface_dp_screen_taken() == 1);
+        assert(said("macOS is told that its screen's display is going (buffers it asked for 2, accesses failed 0)") &&
+               lines.find("its screen's display is going") < lines.find("the display processor's second path is taken away"));
+    }
+    allOff(true);
+    //     A display with four identity blocks, as the owner's: macOS gets the two that were read, as a display of two.
+    begin();
+    model.half = model.mute = true;
+    edid[126] = 3;
+    sum(edid);
+    handle(1, true);
+    {
+        const surface_dp_screen &is = client.is;
+        uint8_t all = 0;
+        for (unsigned k = 0; k < 128; ++k) all = uint8_t(all + is.edid[k]);
+        assert(client.came == 1 && said("macOS is told of the display (2 of its 4 identity blocks)") && is.edid_bytes == 256 && is.edid[126] == 1 && !all && edid[126] == 3);
+        assert(!memcmp(is.edid, edid, 126) && !memcmp(is.edid + 128, edid + 128, 128));
+    }
+    unplug();
+    allOff(true);
+    //     A setting for the test picture (surface-dptry): no screen, that setting's picture.
+    trySwitch = 8;
+    begin();
+    model.half = model.mute = true;
+    handle(1, true);
+    assert(!client.came && !g->screen.up && g->port[1].fed && !g->port[1].piped && said("the display processor's picture stays"));
+    unplug();
+    allOff(true);
+    //     The picture from memory does not run (the unit reports a fault while the pipe reads): macOS is told of no display, and
+    //     what stage 4 does follows.
+    trySwitch = 0;
+    begin();
+    model.half = model.mute = model.faulting = true;
+    handle(1, true);
+    assert(!client.came && !client.went && !g->screen.up && said("the screen's picture:") && said("unit faults 2") && said(": does NOT run") && g->port[1].fed && !g->port[1].piped &&
+           said("no picture from memory ran") && said("the display processor's picture stays, one pixel a tick"));
+    unplug();
+    allOff(true);
+    //     A build without the class: stage 5 is stage 4.
+    client.built = 0;
+    begin();
+    model.half = model.mute = true;
+    handle(1, true);
+    assert(!client.came && !gWatcher && said("the picture from memory stays: the preferred picture on two mixers, proven by the display's sums") && g->port[1].piped);
+    unplug();
+    allOff(true);
     stageSwitch = 3;
     trySwitch = 9;
     begin();
@@ -1108,6 +1238,6 @@ int main()
         handle(0, true);
         assert(!p.asked && said("it carries the system disk") && !phy.takes);
     }
-    puts("PASS: external display stages 3 and 4 against a model: the PHY's pixel clock, five ways, the display processor's second path, slower links, a picture from memory, a dead PLL, take-down, what is never touched");
+    puts("PASS: external display stages 3 to 5 against a model: the PHY's pixel clock, five ways, the display processor's second path, slower links, a picture from memory, a screen for macOS, a dead PLL, take-down, what is never touched");
     return 0;
 }

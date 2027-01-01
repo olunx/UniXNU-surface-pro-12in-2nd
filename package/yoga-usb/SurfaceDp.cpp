@@ -28,7 +28,12 @@
 //      below 4 GiB that is not the kernel's and that the I/O memory unit lets the display's stream reach as it stands (the unit is
 //      read, never written); a pipe the firmware does not use reads it, set as the firmware's own pipe is; the small picture on one
 //      mixer and the preferred one on two.
-//      The third, not written: macOS told of a second display whose picture that memory is.
+//      The third is stage 5.
+//   5  the display is a second screen of macOS: the preferred picture is set up at once from the first of two buffers in that memory
+//      (its bars for a few seconds, so that the display's sums prove it in the log; then black), and SurfaceExternalDisplay.cpp, a second
+//      service of macOS's display family, is told of it. macOS's frames are copied into the buffer not being read, and the pipes
+//      are told to read that one from the next frame on (surface_dp_screen.h). Before anything of the picture is taken down, macOS
+//      is told that the display is gone. When the class was not built, or the picture does not come, stage 4 runs instead.
 //
 // surface-dp=N (or dp:N in surface-on) chooses how far it goes at the start, 0 is off and nothing here runs;
 // sudo sysctl kern.surface_dp=N changes it while the system runs (below 2: reports are still logged and acknowledged, no display is asked).
@@ -53,10 +58,12 @@
 #include "SurfaceLookTables.h"
 #include "surface_dp_aux.h"
 #include "surface_dp_link.h"
+#include "surface_dp_screen.h"
 #include "surface_dp_sink.h"
 #include "surface_typec.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <string.h>
@@ -145,6 +152,9 @@ struct Port {
     uint8_t interval, alternate;        // how long it wants between two looks at a training pattern; its scrambler starts the other way
     surface_dp_picture picture[kPictureRoom];       // [0] the preferred one
     unsigned pictures;
+    struct surface_dp_identity identity;            // stage 5: who it is, and its identity blocks as it gave them, for macOS
+    uint8_t blocks[256];
+    uint32_t blockBytes;
     bool lanes, linkClocks, pixelClock, lit;        // the PHY's lanes are up; the controller's clocks run; a picture is being sent
     uint32_t watched;                   // how often the thread has looked at the display's state since the picture stayed
     uint32_t rate;                      // of the trained link
@@ -166,6 +176,8 @@ struct Dp {
     volatile uint32_t *canvas;          // the picture's memory, mapped
     bool canvasAsked, copied;           // the memory was tried once; the firmware's pipe was listed once
     uint16_t expect[3];                 // the sums a display makes of the picture now in the memory: red, green, blue
+    // Stage 5: the display macOS has as a screen. `up` is changed and the pipes are told of another buffer under gScreenLock.
+    struct { bool up, pair; unsigned port; uint32_t bytes, buffers, faults, told, looks; surface_dp_screen is; } screen;
     QcomSmem memory;
     QcomSmemPartition shared;
     QcomGlink link;
@@ -177,6 +189,10 @@ struct Dp {
     uint32_t others, malformed, sent, unsent;
 };
 Dp *g;
+// Stage 5: who is told of a display that macOS can have, or that is going (SurfaceExternalDisplay.cpp). Set before the thread runs.
+IOLock *gScreenLock;
+surface_dp_screen_watcher gWatcher;
+void *gWatcherCtx;
 
 void ring(void *) { g->bell.write(QCOM_IPCC_SEND, qcom_ipcc_id(kBell, QCOM_IPCC_SIGNAL_GLINK_QMP)); }
 
@@ -473,6 +489,9 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
     }
     IOLog("Surface DP: port %u: display %s %04x \"%s\", EDID %u.%u, %u x %u cm, %u more block(s)\n", n, e.maker, e.product, e.name, e.version, e.revision, e.width_cm,
           e.height_cm, e.more_blocks);
+    p.identity = e;
+    memcpy(p.blocks, block, 128);
+    p.blockBytes = 128;
     if (e.has_picture) {
         const surface_dp_picture &m = e.picture;
         IOLog("Surface DP: port %u: preferred picture %u x %u at %u.%03u Hz%s: pixel clock %u kHz, blank %u/%u, front %u/%u, sync %u/%u (%c/%c)\n", n, m.width, m.height,
@@ -487,6 +506,12 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
         unsigned count = surface_dp_pictures(block, 0, named, kPictureRoom);
         for (unsigned i = 0; i < count && p.pictures < kPictureRoom; ++i) if (named[i].pixel_khz != e.picture.pixel_khz || named[i].width != e.picture.width) p.picture[p.pictures++] = named[i];
         if (e.more_blocks && !surface_dp_aux_identity(&io, &p.count, 1, block)) {
+            uint8_t sum = 0;
+            for (const uint8_t byte : block) sum = static_cast<uint8_t>(sum + byte);
+            if (!sum) {
+                memcpy(p.blocks + 128, block, 128);
+                p.blockBytes = 256;
+            }
             count = surface_dp_pictures(block, 1, named, kPictureRoom);
             for (unsigned i = 0; i < count && p.pictures < kPictureRoom; ++i) p.picture[p.pictures++] = named[i];
         }
@@ -651,12 +676,26 @@ void starve(unsigned n);
 // clocks, the PLL. stay: the display is still there and is asked again. Powering the PLL down takes the PHY's side-channel circuit
 // down with it (Linux: "aux channel down, reinit phy" in msm_dp_ctrl_deinitialize_mainlink), so both halves of the side channel are
 // set up again: the controller's after its reset, the PHY's after the PLL is off.
+// Stage 5: macOS is told that its screen's display is going, and has ended its frames for it, before anything is taken down.
+void screenGone(unsigned n)
+{
+    if (!gScreenLock || !g->screen.up || g->screen.port != n) return;
+    IOLockLock(gScreenLock);
+    g->screen.up = false;
+    const surface_dp_screen_watcher watcher = gWatcher;
+    void *const ctx = gWatcherCtx;
+    IOLockUnlock(gScreenLock);
+    IOLog("Surface DP: port %u: macOS is told that its screen's display is going (buffers it asked for %u, accesses failed %u)\n", n, g->screen.told, g->screen.faults);
+    if (watcher) watcher(0, ctx);
+}
+
 void down(unsigned n, bool stay)
 {
     Port &p = g->port[n];
     const Window &d = g->controller[n];
     const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
     uint32_t faults = 0;
+    screenGone(n);
     if (!p.lanes && !p.linkClocks && !p.pixelClock) return;
     if (p.pixelClock && p.fed) starve(n);
     if (p.pixelClock && p.linkClocks) {
@@ -1892,6 +1931,124 @@ bool memShow(unsigned n, const struct surface_typec_plan &plan, const surface_dp
     return true;
 }
 
+// Stage 5. The display as a screen of macOS: the preferred picture from memory on two mixers (the small one on one mixer for a
+// display whose preferred picture one mixer carries or two cannot), set up once. For four to six seconds it shows the bars, and the
+// display's sums of them go into the log as in stage 4; then both buffers are black and macOS is told. 0: it did not come, and
+// everything of it is down (stage 4 follows).
+uint32_t screenBits()
+{
+    return 1u << dpu::kPipeFlush[kPipeOurs] | (g->screen.pair ? 1u << dpu::kPipeFlush[kPipeRight] : 0);
+}
+
+// What macOS does with its screen, for the log: the class's counts, and the display processor's own.
+void screenLook()
+{
+    const Window &u = g->dpu;
+    uint32_t c[16], faults = 0;
+    surface_screen_stats(c);
+    ++g->screen.looks;
+    IOLog("Surface DP: screen, look %u: macOS's frames taken %u, refused %u (last reason %u), ended %u; buffers shown %u, not taken in time %u; frame clocks %u\n", g->screen.looks, c[5], c[6],
+          c[7], c[9], c[8], c[12], c[10]);
+    IOLog("Surface DP: screen, look %u: last copy %u us, longest %u; waits for the GPU %u; interface frame %u, to take %x, ran dry %u, unit faults %x, failed %u\n", g->screen.looks, c[13],
+          c[14], c[15], u.read(dpu::kInterface1 + dpu::kIntfFrameCount, &faults), u.read(dpu::kCtl[kPath] + dpu::kCtlFlush, &faults),
+          u.read(dpu::kTopStatus, &faults) >> dpu::kInterface1Underrun & 1, unitFaults(), g->screen.faults + faults);
+}
+
+bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_dp_picture &small)
+{
+    Port &p = g->port[n];
+    const surface_dp_aux_io io = {reinterpret_cast<void *>(static_cast<uintptr_t>(n)), ioRead, ioWrite, ioWait};
+    if (!g->dpu.at && !g->dpu.open(surfaceLook::kDpu, 0x93000)) {
+        IOLog("Surface DP: port %u: the display processor could not be mapped\n", n);
+        return false;
+    }
+    look4();
+    const surface_dp_picture &large = p.picture[0];
+    const bool two = !large.interlaced && large.width > dpu::kMixerWidth && large.width <= 2 * dpu::kMixerWidth && !(large.width & 3) &&
+                     static_cast<uint64_t>(large.width) * large.height * 4 <= dpu::kSpareBytes;
+    const surface_dp_picture &m = two || (!large.interlaced && large.width <= dpu::kMixerWidth) ? large : small;
+    const uint64_t bytes = static_cast<uint64_t>(m.width) * m.height * 4;
+    const uint32_t buffers = 2 * bytes <= dpu::kSpareBytes ? 2 : 1;
+    if (m.width > (two ? 2 : 1) * dpu::kMixerWidth || bytes > dpu::kSpareBytes || (dpu::kSpare + dpu::kSpareBytes) >> 32) return false;
+    if (!reach(n, dpu::kSpare, bytes * buffers) || !canvasOpen(n)) {
+        IOLog("Surface DP: port %u: no screen for macOS: the unit or the memory does not allow a picture from memory\n", n);
+        return false;
+    }
+    if (p.lanes) down(n, true);
+    draw(m.width, m.height, 0, 2);
+    p.memory.address = static_cast<uint32_t>(dpu::kSpare);
+    p.memory.stride = static_cast<uint32_t>(m.width) * 4;
+    p.memory.pair = two;
+    p.memory.on = true;
+    IOLog("Surface DP: port %u: a screen for macOS: %u x %u on %s, %u buffer(s) of %llu bytes\n", n, m.width, m.height, two ? "two mixers" : "one mixer", buffers,
+          static_cast<unsigned long long>(bytes));
+    p.lit = light(n, plan, m, two, two, true);
+    p.memory.on = false;
+    if (!p.lit) {
+        down(n, true);
+        return false;
+    }
+    (void)received(n, 1000);
+    const uint8_t on = 1, off = 0;
+    (void)put(io, p, 0x270, &on, 1);
+    const uint32_t pace = fedPace(n);
+    // The owner's display gives no sums for the first seconds of a link's first picture: one look after three and a half
+    // seconds, and one more two seconds on when it had none.
+    Seen seen = {};
+    for (unsigned look = 0; look < 2 && !seen.there; ++look) {
+        IOSleep(look ? 2000 : 3000);
+        seen = memLook(n, look);
+        if (!seen.holds) break;
+    }
+    (void)put(io, p, 0x270, &off, 1);
+    const uint32_t fault = unitFaults();
+    const bool wrong = seen.there && !seen.equal && !seen.turned;
+    const bool runs = seen.holds && !p.faults && !fault && pace * 100ull >= p.refresh * 95ull && pace * 100ull <= p.refresh * 105ull && !wrong;
+    IOLog("Surface DP: port %u: the screen's picture: %u.%03u frames a second of %u.%03u; the link %s; unit faults %x; the display's sums %s: %s\n", n, pace / 1000, pace % 1000,
+          p.refresh / 1000, p.refresh % 1000, seen.holds ? "holds" : "does NOT hold", fault, !seen.there ? "were not there" : wrong ? "are NOT the picture's" : "are the picture's",
+          runs ? "runs" : "does NOT run");
+    if (!runs) {
+        down(n, true);
+        return false;
+    }
+    bzero(const_cast<uint32_t *>(g->canvas), static_cast<size_t>(bytes * buffers));
+    surface_dp_screen &is = g->screen.is;
+    bzero(&is, sizeof(is));
+    is.picture = m;
+    is.picture.refresh_mhz = p.refresh ? p.refresh : m.refresh_mhz;
+    memcpy(is.maker, p.identity.maker, 3);
+    is.product = p.identity.product;
+    memcpy(is.name, p.identity.name, sizeof(is.name) - 1);
+    is.width_cm = p.identity.width_cm;
+    is.height_cm = p.identity.height_cm;
+    is.stride = static_cast<uint32_t>(m.width) * 4;
+    is.buffers = buffers;
+    // The identity blocks this has read (two at most). A display with more is given to macOS as one with these: the first block's
+    // count of further blocks, and with it its sum, say what is there.
+    is.edid_bytes = p.blockBytes <= sizeof(is.edid) ? p.blockBytes : 0;
+    memcpy(is.edid, p.blocks, is.edid_bytes);
+    const uint8_t further = is.edid_bytes ? static_cast<uint8_t>(is.edid_bytes / 128 - 1) : 0;
+    if (is.edid_bytes && is.edid[126] != further) {
+        uint8_t sum = 0;
+        is.edid[126] = further;
+        for (unsigned k = 0; k < 127; ++k) sum = static_cast<uint8_t>(sum + is.edid[k]);
+        is.edid[127] = static_cast<uint8_t>(0u - sum);
+    }
+    IOLockLock(gScreenLock);
+    g->screen.port = n;
+    g->screen.pair = two;
+    g->screen.bytes = static_cast<uint32_t>(bytes);
+    g->screen.buffers = buffers;
+    g->screen.faults = g->screen.told = g->screen.looks = 0;
+    g->screen.up = true;
+    const surface_dp_screen_watcher watcher = gWatcher;
+    void *const ctx = gWatcherCtx;
+    IOLockUnlock(gScreenLock);
+    IOLog("Surface DP: port %u: the picture is black and stays; macOS is told of the display (%u of its %u identity blocks)\n", n, is.edid_bytes / 128, p.identity.more_blocks + 1u);
+    if (watcher) watcher(1, ctx);
+    return true;
+}
+
 // The display processor's picture shown in both ways the controller can take it, with colours the eye can tell apart: one pixel a
 // tick with the mixer's three components one after the other, then two pixels a tick with all of them, a quarter of them, and all
 // again. Four seconds a colour. Of each way the log has how fast the interface ends frames (its own count), what is left of the
@@ -1984,6 +2141,7 @@ void show(unsigned n, const struct surface_typec_plan &plan)
         // What a plugged-in display gets without being asked for anything else. Stage 4: the display processor's picture. Stage 3, or
         // when that did not come: the controller's own in the way known to work, at once (the preferred picture with two pixels a
         // tick; the small one with one pixel a tick when the link cannot carry that).
+        if (surface_dp_stage >= 5 && !surface_dp_try && gWatcher && screenUp(n, plan, small)) return;
         if (surface_dp_stage >= 4 && ((surface_dp_try != 8 && memShow(n, plan, small)) || fedShow(n, plan, small))) return;
         unsigned stays = 2;
         p.lit = light(n, plan, *ways[1].picture, true, true, false);
@@ -2126,7 +2284,7 @@ void body(void *, wait_result_t)
         IOLog("Surface DP: registers or shared memory cannot be mapped: not started\n");
         thread_terminate(current_thread());
     }
-    g->walked = 0x3f;                   // kinds 0 to 5 ran on the device (5: the second path, build 8f9c9e2)
+    g->walked = 0x3ff;                  // kinds 0 to 9 ran on the device (5: the second path, build 8f9c9e2; 6 to 9: the pipe, the unit, the memory, build 47be918)
     census();
     SURFACE_DP_NEXT("the shared memory with the control processor: its table is read and two items are made for the link");
 
@@ -2196,6 +2354,8 @@ void body(void *, wait_result_t)
             ++p.watched;
             (void)sums(n, "staying, look", p.watched);
         }
+        // While macOS has the screen: what it does with it, every ten seconds for three minutes, then every minute.
+        if (g->screen.up && turns % 100 == 0 && (g->screen.looks < 18 || turns % 600 == 0) && g->screen.looks < 240) screenLook();
         if (turns == 600 || turns == 1800)                  // a minute and three minutes on: whether anything came at all
             IOLog("Surface DP: after %u minutes: reports %u and %u, other messages %u, malformed %u, sent %u, not sent %u, link messages %u/%u\n", turns / 600, g->port[0].reports,
                   g->port[1].reports, g->others, g->malformed, g->sent, g->unsent, g->link.rx_messages, g->link.tx_messages);
@@ -2204,12 +2364,77 @@ void body(void *, wait_result_t)
 }
 }  // namespace
 
+// Stage 5: what SurfaceExternalDisplay.cpp asks (surface_dp_screen.h).
+extern "C" void surface_dp_screen_watch(surface_dp_screen_watcher watcher, void *ctx)
+{
+    if (!gScreenLock) return;
+    IOLockLock(gScreenLock);
+    gWatcher = watcher;
+    gWatcherCtx = ctx;
+    IOLockUnlock(gScreenLock);
+}
+
+extern "C" int surface_dp_screen_get(struct surface_dp_screen *out)
+{
+    if (!g || !gScreenLock || !out) return 0;
+    IOLockLock(gScreenLock);
+    const bool up = g->screen.up;
+    if (up) *out = g->screen.is;
+    IOLockUnlock(gScreenLock);
+    return up;
+}
+
+extern "C" void *surface_dp_screen_buffer(unsigned which)
+{
+    if (!g || !g->screen.up || !g->canvas || which >= g->screen.buffers) return nullptr;
+    return const_cast<uint8_t *>(reinterpret_cast<volatile uint8_t *>(g->canvas)) + static_cast<uint64_t>(which) * g->screen.bytes;
+}
+
+// The pipes read this buffer from the display processor's next frame on: their address, and the path's word that makes it take them.
+extern "C" int surface_dp_screen_show(unsigned which)
+{
+    if (!g || !gScreenLock) return 0;
+    int told = 0;
+    IOLockLock(gScreenLock);
+    if (g->screen.up && which < g->screen.buffers) {
+        const Window &u = g->dpu;
+        const uint32_t address = static_cast<uint32_t>(dpu::kSpare + static_cast<uint64_t>(which) * g->screen.bytes);
+        u.write(dpu::kPipe[kPipeOurs] + dpu::kSsppSrc0Addr, address, &g->screen.faults);
+        if (g->screen.pair) u.write(dpu::kPipe[kPipeRight] + dpu::kSsppSrc0Addr, address, &g->screen.faults);
+        u.write(dpu::kCtl[kPath] + dpu::kCtlFlush, screenBits(), &g->screen.faults);
+        ++g->screen.told;
+        told = 1;
+    }
+    IOLockUnlock(gScreenLock);
+    return told;
+}
+
+extern "C" int surface_dp_screen_taken(void)
+{
+    if (!g || !g->screen.up) return 1;
+    return !(g->dpu.read(dpu::kCtl[kPath] + dpu::kCtlFlush, &g->screen.faults) & screenBits());
+}
+
+extern "C" uint32_t surface_dp_screen_frames(void)
+{
+    if (!g || !g->screen.up) return 0;
+    return g->dpu.read(dpu::kInterface1 + dpu::kIntfFrameCount, &g->screen.faults);
+}
+
 extern "C" void surface_dp_probe(void)
 {
     const unsigned wanted = surfaceSwitch("dp");
     if (!wanted) return;
-    surface_dp_stage = wanted > 4 ? 4 : static_cast<int>(wanted);
+    surface_dp_stage = wanted > 5 ? 5 : static_cast<int>(wanted);
     surface_dp_try = static_cast<int>(surfaceSwitch("dptry", 0));
+    if (wanted >= 5) {
+        // Stage 5: the screen's service for macOS is made now, while the system starts, so that macOS finds it as it finds the panel's;
+        // it has no display until one is plugged in and its picture runs.
+        gScreenLock = IOLockAlloc();
+        const int made = gScreenLock ? surface_screen_attach() : -9;
+        IOLog("Surface DP: the screen for macOS: %s (%d)\n", !made ? "its service is there, without a display yet" : made == 1 ? "this build has none: stage 4 instead" : "NOT made: stage 4 instead",
+              made);
+    }
     thread_t thread = nullptr;
     if (kernel_thread_start(body, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
