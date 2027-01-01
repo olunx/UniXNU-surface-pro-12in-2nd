@@ -700,6 +700,16 @@ void sleepNow(const char *why)
     if (r) IOLog("Surface sleep: refused (%x)\n", r);
 }
 
+// The cover closed for two seconds, having been open: once for each time it closes. A cover that was never seen open asks for nothing (a
+// start with the cover closed, a display on the cable).
+struct CoverWatch {
+    bool armed = false, wasShut = true;
+    uint64_t since = 0;
+    void look(bool shut, uint64_t now) { if (!shut) armed = true; if (shut && !wasShut) since = now; wasShut = shut; }
+    bool due(uint64_t now) { if (!armed || !wasShut || now - since <= 2000) return false; armed = false; return true; }
+    void reset() { armed = false; wasShut = true; }
+};
+
 void body(void *, wait_result_t)
 {
     int r = -1;
@@ -723,15 +733,21 @@ void body(void *, wait_result_t)
     // back, 4.3 hours of them at about 2.9 W. surface-nap=0 is level 1 without the records, surface-nap=2 level 1 with them.
     const unsigned nap = surface_switch_get("nap", 1u);
     (void)surface_save_set(nap == 1 ? 3 : nap > 1 ? static_cast<int>(nap) - 1 : 1);
-    IOSleep(60000);                                         // not while the desktop is still coming up
-    bool wasDown = true, wasClosed = true, armed = false;
-    uint64_t down = 0, closed = 0;
+    // No sleep while the desktop is still coming up. The cover is watched from the start: until 2027-01-01 it was not, and one closed in this
+    // minute (the desktop is there after 55 seconds) was never acted on until it had been opened and closed again.
+    CoverWatch cover;
+    for (unsigned n = 0; n < 600; ++n) {
+        IOSleep(100);
+        cover.look(!high(kCover), milliseconds());
+    }
+    bool wasDown = true;
+    uint64_t down = 0;
     for (;;) {
         IOSleep(25);
         const uint64_t now = milliseconds();
         afterWake(now);
         if (gCharge.due && !gSleeping) charge(false);
-        if (gSleeping || now - gWoke < 3000) { wasDown = wasClosed = true; armed = false; buttonsRest(); continue; }
+        if (gSleeping || now - gWoke < 3000) { wasDown = true; cover.reset(); buttonsRest(); continue; }
         const int key = powerKey();
         watchLines();
         watchBlocks(now);
@@ -747,14 +763,8 @@ void body(void *, wait_result_t)
         if (!key && wasDown && down && now - down < 1500) sleepNow("power key");
         if (!key) down = 0;
         if (key >= 0) wasDown = key > 0;
-        const bool shut = !high(kCover);                    // closed for two seconds, having been open
-        if (!shut) armed = true;
-        if (shut && !wasClosed) closed = now;
-        wasClosed = shut;
-        if (shut && armed && now - closed > 2000) {
-            armed = false;
-            sleepNow("cover");
-        }
+        cover.look(!high(kCover), now);
+        if (cover.due(now)) sleepNow("cover");
     }
 }
 }  // namespace

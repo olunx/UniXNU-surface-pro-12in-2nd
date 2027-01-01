@@ -242,6 +242,16 @@ int main()
     sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.empty());
     gLast = Key; sleepWake(nullptr, nullptr, kIOMessageSystemWillPowerOn, nullptr, nullptr, 0); assert(claims.size() == 1 && claims[0] == "power key");
     sleepWake(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0); assert(active == 1 && strstr(lines, "woken by power key"));
+    {
+        CoverWatch c;
+        for (uint64_t t = 0; t < 9000; t += 100) { c.look(true, t); assert(!c.due(t)); }                 // never seen open: nothing
+        c.look(false, 9000); assert(!c.due(9000));
+        for (uint64_t t = 9100; t < 60000; t += 100) c.look(true, t);                                    // closed while the desktop comes up, and kept closed
+        c.look(true, 60025); assert(c.due(60025) && !c.due(60050));                                      // acted on as the minute ends, once
+        c.look(false, 61000); c.look(true, 61025); assert(!c.due(63025)); c.look(false, 63030); assert(!c.due(63030));       // closed for less than two seconds
+        c.look(true, 63050); assert(!c.due(65050) && c.due(65051));
+        c.look(false, 66000); c.reset(); c.look(true, 70000); assert(!c.due(99000));                     // closed through a sleep: no second one
+    }
     sleepNow("cover"); assert(!asleepCalls); now += 6 * second; sleepNow("cover"); assert(asleepCalls == 1);                                // not right after waking
     // Round 84: the display's own sleep. The backlight's service says macOS asked for no light, and for some again.
     assert(lit()); surface_sleep_light(0); assert(!lit()); surface_sleep_light(0); assert(!lit());
