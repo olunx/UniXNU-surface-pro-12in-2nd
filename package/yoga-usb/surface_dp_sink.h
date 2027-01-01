@@ -40,6 +40,9 @@ void surface_dp_identity(const uint8_t block[128], struct surface_dp_identity *o
  * (tag 0x02) and of a DisplayID one (tag 0x70: timings of type I and VII). A laptop's panel names its faster refresh rate there.
  * extension: 0 for the base block, 1 for a later one. Returns how many were put into out (`room` at most); 0 for a wrong checksum. */
 unsigned surface_dp_pictures(const uint8_t block[128], int extension, struct surface_dp_picture *out, unsigned room);
+/* The pictures a CTA block names by number alone, of those four that a computer's screen is likely to be given: 1920 x 1080 and 1280 x 720
+ * at 60 Hz, 3840 x 2160 at 30 and 60 Hz (CTA-861's numbers 16, 4, 95 and 97, with its timings). */
+unsigned surface_dp_numbered(const uint8_t block[128], struct surface_dp_picture *out, unsigned room);
 /* The base block's range of vertical rates in hertz (its limits descriptor). 1 if it has one. */
 int surface_dp_rates(const uint8_t block[128], uint32_t *lowest, uint32_t *highest);
 

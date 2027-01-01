@@ -108,6 +108,7 @@ static struct {
     unsigned swing = 1;                                            // the drive level the display wants before it finds the clock
     bool half;                                                     // the PHY's output for the pixel clock is half of Linux's number
     bool narrow;                                                   // the controller's generator does not follow two pixels a tick: no whole picture that way
+    uint8_t faster;                                                // the link rate's code in the display's longer list, 0: it has no such list
     bool mute;                                                     // the controller's status word never shows a frame's end
     bool blind;                                                    // the display does not count the frames it sums
     bool lame[2];                                                  // stage 4: the processor's interface does not run with one pixel a tick [0], with two [1]
@@ -265,6 +266,7 @@ static void transfer(uint32_t flags)
     aux.in_n = 0;
     if (!phy.channel || !(aux.control & 1)) { aux.status |= SURFACE_DP_AUX_TIMEOUT; return; }       // nothing reaches the display
     if (!(flags >> 8 & 1)) {
+        if (reading && model.faster && place == 0x2200) { assert(n <= 16); memcpy(aux.in, dpcd, n); aux.in[1] = model.faster; aux.in_n = n; aux.status |= SURFACE_DP_AUX_DONE; return; }
         if (reading && place + n > sizeof(dpcd)) { memset(aux.in, 0, n); aux.in_n = n; aux.status |= SURFACE_DP_AUX_DONE; return; }      // its longer lists: nothing in them here
         assert(place + n <= sizeof(dpcd));
         if (reading) {
@@ -663,7 +665,7 @@ int main()
         assert(acknowledged == 1 && p.asked && p.known && p.pictures == 3 && p.picture[0].pixel_khz == 529190 && p.picture[1].width == 2560 && p.picture[2].width == 1920);
         assert(phy.takes == 1 && phy.reversed == 1 && p.lit && p.lanes && p.linkClocks && p.pixelClock && p.rate == 540 && p.width == 4);
         assert(said("way 1: the small picture, one pixel a clock tick") && said("it also names 2560 x 1440") && said("try 1, 4 lanes at 5.40 Gbit/s: trained; drive level 1, emphasis 0, second pattern 4"));
-        assert(said("frames in 800 ms: 29.9") && said("measured: at 5.40 Gbit/s the PHY's output for the pixel clock is 675000 kHz, 1/2 of Linux's number (1350000 kHz): the ways start again with that"));
+        assert(said("frames in 800 ms: 29.9") && said("measured: at 5.40 Gbit/s the PHY's output for the pixel clock is 675000 kHz, 1/2 of Linux's number (1350000 kHz): set up again with that"));
         assert(said("(the PHY's output as measured here, not Linux's number)") && said("frames in 800 ms: 59.9") && p.sourceKhz == 675000 && p.sourceRate == 540);
         assert(said("ways 1 to 5: 1 1 1 0 0") && said("Way 2 stays: a whole picture arrives with it") && model.pictures == 7);
         assert(said("they stand still: a whole picture arrives") && said("they change from frame to frame: what arrives is not the picture"));
@@ -840,10 +842,18 @@ int main()
     unplug();
     allOff(true);
 
-    // 9. A dock: two lanes for the display, two for USB 3. Asked as in stage 2; no picture, and the PHY is not taken from USB 3.
+    // 9. A dock: two lanes for the display, two for USB 3, at 5.4 Gbit/s a lane. They do not carry 3840 x 2160 at 60 Hz: the best
+    //    picture they do carry is shown, the PHY is DisplayPort's alone, and the dock says what it is.
     begin(SURFACE_TYPEC_USB3_DP2);
+    model.half = true;
+    dpcd[5] = 1; dpcd[7] = 1; dpcd[0x80] = 3;
+    memcpy(dpcd + 0x500, "\x00\x1c\xf8" "Dock12", 9);
     handle(1, true);
-    assert(g->port[1].asked && g->port[1].known && !phy.takes && !g->port[1].lit && said("a picture on shared lanes is not written yet") && !model.firstLink);
+    {
+        Port &p = g->port[1];
+        assert(p.asked && p.known && phy.takes == 1 && p.lit && p.width == 2 && p.rate == 540 && phy.lanes == 2 && p.picture[0].width == 2560 && p.picture[0].height == 1440 && whole());
+        assert(said("two lanes are the display's") && said("2560 x 1440 at 59.950 Hz is the best picture they carry") && said("a dock or adapter is in between: maker 001cf8 \"Dock12\"") && said("the first HDMI"));
+    }
     unplug();
     allOff(true);
 
@@ -1229,6 +1239,30 @@ int main()
     unplug();
     assert(client.went == 1 && !client.ranAtGoing && !client.gotAtGoing && !g->screen.up && !g->screen.dark);
     allOff(true);
+    //     Docks as macOS's screen. Two lanes at 5.4: 2560 x 1440 on one mixer. With a longer list that names 8.1: 3840 x 2160 at that
+    //     rate, where the PHY's output is measured by the interface's frames and the picture set up once more. A link that does not
+    //     hold 8.1 falls to the plain rate and its picture. Each goes through a sleep and a pull as any other.
+    for (unsigned dock = 0; dock < 3; ++dock) {
+        begin(SURFACE_TYPEC_USB3_DP2);
+        model.half = model.mute = true;
+        if (dock) { model.faster = 0x1e; dpcd[14] |= 0x80; }
+        if (dock == 2) model.fastest = 540;
+        handle(1, true);
+        Port &p = g->port[1];
+        const bool fast = dock == 1;
+        assert(client.came == 1 && g->screen.up && p.lit && p.width == 2 && p.rate == (fast ? 810u : 540u) && client.is.picture.width == (fast ? 3840 : 2560) && client.is.picture.height == (fast ? 2160 : 1440));
+        assert(whole() && fromMemory() && g->screen.pair == fast && p.sourceKhz == 675000);
+        if (fast) assert(said("tried first: 3840 x 2160") && said("measured: at 8.10 Gbit/s the PHY's output for the pixel clock is 675000 kHz, 1/2 of Linux's number"));
+        if (dock == 2) assert(said("tried first: 3840 x 2160") && said("2560 x 1440 at 59.950 Hz is the best picture they carry"));
+        surface_dp_screen_power(0);
+        screenPower(1);
+        surface_dp_screen_power(1);
+        screenPower(1);
+        assert(p.lit && whole() && !client.went && p.width == 2);
+        unplug();
+        assert(client.went == 1);
+        allOff(true);
+    }
     //     A display with four identity blocks, as the owner's: macOS gets the two that were read, as a display of two.
     begin();
     model.half = model.mute = true;

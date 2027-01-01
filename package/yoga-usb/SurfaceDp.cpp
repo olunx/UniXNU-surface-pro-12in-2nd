@@ -11,7 +11,9 @@
 //   3  The lanes. For a display on all four lanes: the PHY's PLL and lane drivers, the link's clock, link training, the pixel clock,
 //      and the controller's own test picture (a chequered pattern). The picture is the controller's: macOS knows nothing of it.
 //      Written without the machine at hand: every step says in the log what it is about to do and what came of it.
-//      A display that shares the lanes with USB 3 (two lanes each, most docks) is asked as in stage 2 and gets no picture yet.
+//      A display that shares the lanes with USB 3 (two lanes each, most docks) gets two lanes (2027-01-01, not run on the device
+//      yet): the PHY becomes DisplayPort's alone all the same, so what else is on the dock runs at USB 2. Its picture is the best
+//      one two lanes carry: at 8.1 Gbit/s when both ends can, else at what the display knows from the start.
 //      On the device (builds c1fcf88, 67522b4, 1cd2d8c, 2026-12-31): the PLL locks, the link trains at once and holds, the Apple
 //      Studio Display reports a picture, switches its backlight on and shows none; what arrives changes from frame to frame and
 //      comes at half the pace. So now it is measured how fast the controller really sends, and up to five ways of sending are set
@@ -150,6 +152,7 @@ struct Port {
     surface_dp_aux_count count;
     // Stage 3. What the display said, and what is running for it now.
     bool known;                         // abilities and pictures below are this display's
+    uint8_t faster;                     // the link rate's code of its longer list, when that is above abilities' (8.1 Gbit/s), else 0
     struct surface_dp_abilities abilities;
     uint8_t interval, alternate;        // how long it wants between two looks at a training pattern; its scrambler starts the other way
     surface_dp_picture picture[kPictureRoom];       // [0] the preferred one
@@ -390,6 +393,7 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
     p.faults = 0;
     p.count = {};
     p.known = false;
+    p.faster = 0;
     p.reversed = plan.reversed;
     IOLog("Surface DP: port %u: asking the display (%u lanes, plug %s)\n", n, plan.lanes, plan.reversed ? "reversed" : "normal");
     if (surface_dp_stage < 3) IOSleep(2200);                // stage 2 alone, as it ran: the line above is on the disk before the first write
@@ -426,14 +430,16 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
     }
 
     surface_dp_aux_phy_reset(&io);
-    // Stage 3, a display on all four lanes: the PHY becomes DisplayPort's alone and is set up from reset for that, as Linux does when
-    // what the lanes carry changes. USB 3 on this port is refused until the display is gone (USB 2 goes on: the display's own hub).
-    if (surface_dp_stage >= 3 && plan.lanes == 4) {
+    // Stage 3: the PHY becomes DisplayPort's alone and is set up from reset for that, as Linux does when what the lanes carry
+    // changes. USB 3 on this port is refused until the display is gone (USB 2 goes on: the display's own hub). With two lanes for
+    // the display (a dock) as well: the first two DisplayPort lanes lie on the same wires either way, and the other two, which the
+    // dock would use for USB 3, stay silent, so that its hub runs at USB 2. USB 3 beside a display is not written yet.
+    if (surface_dp_stage >= 3) {
         surface_usb3_dp_take(n);
-        IOLog("Surface DP: port %u: all four lanes are the display's: the PHY is taken from USB 3\n", n);
+        IOLog("Surface DP: port %u: %s: the PHY is taken from USB 3\n", n, plan.lanes == 4 ? "all four lanes are the display's" : "two lanes are the display's, the dock's other devices run at USB 2");
     }
     unsigned cold = 0;
-    const int phy = surface_usb3_dp_aux(n, plan.reversed, plan.lanes, &cold);
+    const int phy = surface_usb3_dp_aux(n, plan.reversed, surface_dp_stage >= 3 ? 4 : plan.lanes, &cold);
     surface_usb3_dp_describe(n, phy ? "not set up" : cold ? "set up from reset" : "set up beside what ran");
     if (phy || p.faults) {
         IOLog("Surface DP: port %u: the PHY's side-channel part was not set up (step %d, %u controller accesses failed)\n", n, phy, p.faults);
@@ -467,10 +473,25 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
         surface_dp_abilities(more, &b);
         hex(text, more, 16);
         IOLog("Surface DP: port %u: its longer list: %s: up to %u lanes at rate code %x%s\n", n, text, b.lanes, b.rate, b.valid ? "" : " (not valid)");
+        if (b.valid && b.rate > a.rate && b.lanes >= a.lanes) p.faster = b.rate;
     }
     if (!surface_dp_aux(&io, &p.count, 1, 1, 0x200, state, 8, 8)) {
         hex(text, state, 8);
         IOLog("Surface DP: port %u: its state (sink count, service request, lane status): %s\n", n, text);
+    }
+
+    // A dock or an adapter in between says so, and what it is: maker's number, its name (six characters), and its first output.
+    if (dpcd[5] & 1) {
+        uint8_t branch[16] = {}, output[8] = {}, streams = 0;
+        const bool told = !surface_dp_aux(&io, &p.count, 1, 1, 0x500, branch, 12, 12);
+        (void)surface_dp_aux(&io, &p.count, 1, 1, 0x080, output, 4, 4);
+        (void)surface_dp_aux(&io, &p.count, 1, 1, 0x021, &streams, 1, 1);
+        char name[7] = {};
+        for (unsigned i = 0; i < 6 && branch[3 + i] >= 0x20 && branch[3 + i] < 0x7f; ++i) name[i] = static_cast<char>(branch[3 + i]);
+        static const char *const kind[8] = {"DisplayPort", "VGA", "DVI", "HDMI", "another", "DisplayPort or HDMI", "wireless", "unknown"};
+        IOLog("Surface DP: port %u: a dock or adapter is in between: %s %02x%02x%02x \"%s\", hardware %x, firmware %x.%x; outputs %u, the first %s (%02x %02x %02x %02x); several streams %u\n", n,
+              told ? "maker" : "maker not read", branch[0], branch[1], branch[2], name, branch[9], branch[10], branch[11], dpcd[7] & 15, kind[output[0] & 7], output[0], output[1],
+              output[2], output[3], streams & 1);
     }
 
     // The identity. Its bytes are not logged: the serial number is among them.
@@ -517,6 +538,12 @@ bool ask(unsigned n, const struct surface_typec_plan &plan)
             }
             count = surface_dp_pictures(block, 1, named, kPictureRoom);
             for (unsigned i = 0; i < count && p.pictures < kPictureRoom; ++i) p.picture[p.pictures++] = named[i];
+            count = surface_dp_numbered(block, named, kPictureRoom);
+            for (unsigned i = 0; i < count && p.pictures < kPictureRoom; ++i) {
+                bool there = false;
+                for (unsigned j = 0; j < p.pictures; ++j) there = there || (p.picture[j].width == named[i].width && p.picture[j].pixel_khz == named[i].pixel_khz);
+                if (!there) p.picture[p.pictures++] = named[i];
+            }
         }
         for (unsigned i = 1; i < p.pictures; ++i) {
             const surface_dp_picture &m = p.picture[i];
@@ -1960,6 +1987,30 @@ void screenLook()
           g->screen.looks, c[16], c[23], c[22], c[21] & 15, c[21] >> 4, c[17], c[18], c[19], c[20]);
 }
 
+// What a count of frames a second (in thousandths) says of the PHY's output for the pixel clock at this link rate, when `set` were
+// set up with the number in use: taken over into sourceKhz. -1 no plain part of it, 0 Linux's number is right, above 0 it is not.
+int paceTells(unsigned n, uint32_t pace, uint32_t set)
+{
+    Port &p = g->port[n];
+    static const struct { uint32_t above, below; } kParts[4] = {{1, 1}, {1, 2}, {2, 3}, {2, 1}};
+    const uint32_t linux = surface_usb3_dp_pixel_source(p.rate);
+    int part = -1;
+    for (int i = 0; i < 4 && pace; ++i) {
+        const uint64_t at = static_cast<uint64_t>(set) * kParts[i].above / kParts[i].below;
+        if (pace * 100ull >= at * 93 && pace * 100ull <= at * 107) part = i;
+    }
+    if (part < 0) {
+        IOLog("Surface DP: port %u: %s: the PHY's output for the pixel clock is left at Linux's number, %u kHz, for now\n", n,
+              pace ? "the frames a second are no plain part of what was set" : "neither the controller nor the display counts frames", linux);
+        return part;
+    }
+    p.sourceKhz = static_cast<uint32_t>(static_cast<uint64_t>(linux) * kParts[part].above / kParts[part].below);
+    p.sourceRate = p.rate;
+    IOLog("Surface DP: port %u: measured: at %u.%02u Gbit/s the PHY's output for the pixel clock is %u kHz, %u/%u of Linux's number (%u kHz)%s\n", n, p.rate / 100, p.rate % 100,
+          p.sourceKhz, kParts[part].above, kParts[part].below, linux, part ? ": set up again with that" : "");
+    return part;
+}
+
 bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_dp_picture &small)
 {
     Port &p = g->port[n];
@@ -1989,6 +2040,12 @@ bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_d
     IOLog("Surface DP: port %u: a screen for macOS: %u x %u on %s, %u buffer(s) of %llu bytes\n", n, m.width, m.height, two ? "two mixers" : "one mixer", buffers,
           static_cast<unsigned long long>(bytes));
     p.lit = light(n, plan, m, two, two, true);
+    // A link rate at which the PHY's output for the pixel clock is not known yet: the interface's own frames a second tell it, and
+    // the picture is set up once more with what they say.
+    if (p.lit && !(p.sourceKhz && p.sourceRate == p.rate) && paceTells(n, fedPace(n), p.refresh) > 0) {
+        down(n, true);
+        p.lit = light(n, plan, m, two, two, true);
+    }
     p.memory.on = false;
     if (!p.lit) {
         down(n, true);
@@ -2177,16 +2234,62 @@ bool fedShow(unsigned n, const struct surface_typec_plan &plan, const surface_dp
     return true;
 }
 
+// Whether a is the better picture to work on: one of 50 a second or more before any slower one, then the one with more pixels, then
+// the faster one.
+bool better(const surface_dp_picture &a, const surface_dp_picture &b)
+{
+    const bool smooth = a.refresh_mhz >= 50000, other = b.refresh_mhz >= 50000;
+    if (smooth != other) return smooth;
+    const uint32_t points = static_cast<uint32_t>(a.width) * a.height, others = static_cast<uint32_t>(b.width) * b.height;
+    return points != others ? points > others : a.refresh_mhz > b.refresh_mhz;
+}
+// The best of the display's pictures that `lanes` lanes at this rate carry and this can show; p.pictures: none.
+unsigned bestPicture(const Port &p, uint32_t rate, unsigned lanes)
+{
+    unsigned best = p.pictures;
+    for (unsigned k = 0; rate && k < p.pictures; ++k) {
+        const surface_dp_picture &m = p.picture[k];
+        if (m.interlaced || m.width < 1024 || m.width > 2 * dpu::kMixerWidth || (m.width > dpu::kMixerWidth && (m.width & 3)) || !surface_dp_fits(m.pixel_khz, rate, lanes)) continue;
+        if (best == p.pictures || better(m, p.picture[best])) best = k;
+    }
+    return best;
+}
+
 void show(unsigned n, const struct surface_typec_plan &plan)
 {
     Port &p = g->port[n];
-    if (plan.lanes != 4) {
-        IOLog("Surface DP: port %u: the display shares the lanes with USB 3 (%u lanes): a picture on shared lanes is not written yet\n", n, plan.lanes);
-        return;
-    }
     if (!p.pictures || p.picture[0].interlaced) {
         IOLog("Surface DP: port %u: no preferred picture this can send (%u named): nothing shown\n", n, p.pictures);
         return;
+    }
+    // A link with fewer lanes than the preferred picture needs (a dock: two): the best one it carries takes its place. First at
+    // the faster rate of the display's longer list, when it has one and that buys a better picture; then at the plain one.
+    const unsigned lanes = p.abilities.lanes < plan.lanes ? p.abilities.lanes : plan.lanes;
+    const uint32_t plainRate = surface_dp_rate_of(p.abilities.rate), fastRate = p.faster ? surface_dp_rate_of(p.faster) : 0;
+    if (!surface_dp_fits(p.picture[0].pixel_khz, plainRate, lanes)) {
+        const unsigned plain = bestPicture(p, plainRate, lanes), fast = bestPicture(p, fastRate, lanes);
+        if (surface_dp_stage >= 5 && !surface_dp_try && gWatcher && fast < p.pictures && (plain >= p.pictures || better(p.picture[fast], p.picture[plain]))) {
+            const uint8_t code = p.abilities.rate;
+            const surface_dp_picture chosen = p.picture[fast];
+            IOLog("Surface DP: port %u: %u lanes at %u.%02u Gbit/s do not carry %u x %u: tried first: %u x %u at %u.%03u Hz at %u.%02u Gbit/s\n", n, lanes, plainRate / 100, plainRate % 100,
+                  p.picture[0].width, p.picture[0].height, chosen.width, chosen.height, chosen.refresh_mhz / 1000, chosen.refresh_mhz % 1000, fastRate / 100, fastRate % 100);
+            p.picture[fast] = p.picture[0];
+            p.picture[0] = chosen;
+            p.abilities.rate = p.faster;
+            if (screenUp(n, plan, chosen)) return;
+            p.abilities.rate = code;
+            p.picture[0] = p.picture[fast];
+            p.picture[fast] = chosen;
+        }
+        const surface_dp_picture chosen = plain < p.pictures ? p.picture[plain] : kPlain;
+        if (!surface_dp_fits(chosen.pixel_khz, plainRate, lanes)) {
+            IOLog("Surface DP: port %u: %u lanes at %u.%02u Gbit/s carry none of the display's pictures: nothing shown\n", n, lanes, plainRate / 100, plainRate % 100);
+            return;
+        }
+        IOLog("Surface DP: port %u: %u lanes at %u.%02u Gbit/s: %u x %u at %u.%03u Hz is the best picture they carry\n", n, lanes, plainRate / 100, plainRate % 100, chosen.width,
+              chosen.height, chosen.refresh_mhz / 1000, chosen.refresh_mhz % 1000);
+        if (plain < p.pictures) p.picture[plain] = p.picture[0];
+        p.picture[0] = chosen;
     }
     // The small picture: the largest the display itself names up to 300 MHz (build c1fcf88: this display does not take 1920 x 1080
     // in another timing than its own); 1920 x 1080 at 60 Hz as every display knows it for one that names none.
@@ -2194,7 +2297,7 @@ void show(unsigned n, const struct surface_typec_plan &plan)
     uint32_t best = 0;
     for (unsigned k = 1; k < p.pictures; ++k) {
         const surface_dp_picture &m = p.picture[k];
-        if (m.interlaced || m.pixel_khz > 300000 || m.pixel_khz <= best || m.width < 1024) continue;
+        if (m.interlaced || m.pixel_khz > 300000 || m.pixel_khz <= best || m.width < 1024 || m.width > dpu::kMixerWidth || !surface_dp_fits(m.pixel_khz, plainRate, lanes)) continue;
         best = m.pixel_khz;
         small = m;
     }
@@ -2251,29 +2354,13 @@ void show(unsigned n, const struct surface_typec_plan &plan)
             return;
         }
         if (!(p.sourceKhz && p.sourceRate == p.rate)) {
-            static const struct { uint32_t above, below; } kParts[4] = {{1, 1}, {1, 2}, {2, 3}, {2, 1}};
             const uint32_t pace = q.mhz ? q.mhz : q.display, set = ways[k].wide && !ways[k].halved ? p.refresh / 2 : p.refresh;
-            const uint32_t linux = surface_usb3_dp_pixel_source(p.rate);
-            unsigned part = 4;
-            for (unsigned i = 0; i < 4 && pace; ++i) {
-                const uint64_t at = static_cast<uint64_t>(set) * kParts[i].above / kParts[i].below;
-                if (pace * 100ull >= at * 93 && pace * 100ull <= at * 107) part = i;
-            }
             if (!q.mhz && q.display) IOLog("Surface DP: port %u: the controller's status word shows no frame ends: the display's count of frames is gone by\n", n);
-            if (part == 4) {
-                IOLog("Surface DP: port %u: %s: the PHY's output for the pixel clock is left at Linux's number, %u kHz, for now\n", n,
-                      pace ? "the frames a second are no plain part of what was set" : "neither the controller nor the display counts frames", linux);
-            } else {
-                p.sourceKhz = static_cast<uint32_t>(static_cast<uint64_t>(linux) * kParts[part].above / kParts[part].below);
-                p.sourceRate = p.rate;
-                IOLog("Surface DP: port %u: measured: at %u.%02u Gbit/s the PHY's output for the pixel clock is %u kHz, %u/%u of Linux's number (%u kHz)%s\n", n, p.rate / 100, p.rate % 100,
-                      p.sourceKhz, kParts[part].above, kParts[part].below, linux, part ? ": the ways start again with that" : "");
-                if (part) {
-                    down(n, true);
-                    for (int &c : came) c = kNotSent;
-                    k = static_cast<unsigned>(-1);
-                    continue;
-                }
+            if (paceTells(n, pace, set) > 0) {              // another part of Linux's number: the ways start again with it
+                down(n, true);
+                for (int &c : came) c = kNotSent;
+                k = static_cast<unsigned>(-1);
+                continue;
             }
         }
         IOSleep(2000);                                      // for the eye: every way is on the screen for some seconds

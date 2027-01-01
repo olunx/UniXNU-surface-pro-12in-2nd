@@ -33,7 +33,7 @@ void surface_usb3_dp_off(unsigned index);
 // Log the DisplayPort side's registers. Reads only, and only when the PHY is powered and clocked.
 void surface_usb3_dp_describe(unsigned index, const char *when);
 // ---- The lanes themselves (stage 3) ----
-// A display takes all four lanes: the PHY is DisplayPort's alone until surface_usb3_dp_off. USB 3 on this port is stopped as
+// A display is lit, on four lanes or on two: the PHY is DisplayPort's alone until surface_usb3_dp_off. USB 3 on this port is stopped as
 // surface_usb3_stop does and refused meanwhile (surface_usb3_start gives 9), and the PHY is powered down, so that the
 // surface_usb3_dp_aux that follows sets it up from reset for DisplayPort alone. Call before surface_usb3_dp_aux.
 void surface_usb3_dp_take(unsigned index);

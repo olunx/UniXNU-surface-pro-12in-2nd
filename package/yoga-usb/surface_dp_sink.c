@@ -115,6 +115,32 @@ static void displayid(const uint8_t *d, uint32_t unit, struct surface_dp_picture
     p->interlaced = d[3] >> 4 & 1;
     rate(p);
 }
+unsigned surface_dp_numbered(const uint8_t block[128], struct surface_dp_picture *out, unsigned room)
+{
+    static const struct { uint8_t number; struct surface_dp_picture is; } known[4] = {
+        {16, {148500, 1920, 1080, 280, 45, 88, 44, 4, 5, 1, 1, 0, 0}},
+        {4, {74250, 1280, 720, 370, 30, 110, 40, 5, 5, 1, 1, 0, 0}},
+        {95, {297000, 3840, 2160, 560, 90, 176, 88, 8, 10, 1, 1, 0, 0}},
+        {97, {594000, 3840, 2160, 560, 90, 176, 88, 8, 10, 1, 1, 0, 0}},
+    };
+    unsigned at, count = 0;
+    const unsigned stop = block[2] >= 4 && block[2] <= 127 ? block[2] : 4;    /* the data blocks lie between byte 4 and the timings */
+    if (!whole(block) || block[0] != 0x02) return 0;
+    for (at = 4; at < stop; at += 1u + (block[at] & 31u)) {
+        const unsigned bytes = block[at] & 31u;
+        unsigned n, k;
+        if (block[at] >> 5 != 2 || at + 1 + bytes > stop) continue;           /* 2: pictures by number */
+        for (n = 0; n < bytes; ++n) {
+            const uint8_t code = block[at + 1 + n], number = code > 128 && code < 193 ? code & 127u : code;    /* 129 to 192: the display's own size */
+            for (k = 0; k < 4 && count < room; ++k) {
+                if (known[k].number != number) continue;
+                out[count] = known[k].is;
+                rate(&out[count++]);
+            }
+        }
+    }
+    return count;
+}
 unsigned surface_dp_pictures(const uint8_t block[128], int extension, struct surface_dp_picture *out, unsigned room)
 {
     static const struct surface_dp_picture none = {0};

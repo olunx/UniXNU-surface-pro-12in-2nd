@@ -49,6 +49,7 @@ void surface_usb_apple_report(void) {}
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
 #include <mach/kmod.h>
 
 extern "C" {
@@ -79,6 +80,8 @@ struct State {
     IOService *nub, *host;
     IOTimerEventSource *timer;
     bool classes, thread, running;
+    uint32_t known[24];                                    // devices whose name is in the log already: maker and product
+    unsigned knownCount;
 };
 State *gApple;                                             // allocated: the kernel's own data has no room to spare
 #define A (*gApple)
@@ -254,7 +257,17 @@ unsigned devices(uint32_t *last)
         if (!ours) continue;
         ++count;
         OSNumber *vendor = OSDynamicCast(OSNumber, entry->getProperty("idVendor")), *product = OSDynamicCast(OSNumber, entry->getProperty("idProduct"));
-        if (vendor && product) *last = vendor->unsigned32BitValue() << 16 | (product->unsigned32BitValue() & 0xffffu);
+        if (!vendor || !product) continue;
+        *last = vendor->unsigned32BitValue() << 16 | (product->unsigned32BitValue() & 0xffffu);
+        // Each kind of device once by name: what a dock is made of is told by these. Never the serial number.
+        bool known = A.knownCount >= sizeof(A.known) / sizeof(A.known[0]);
+        for (unsigned k = 0; k < A.knownCount && !known; ++k) known = A.known[k] == *last;
+        if (known) continue;
+        A.known[A.knownCount++] = *last;
+        OSString *name = OSDynamicCast(OSString, entry->getProperty("USB Product Name")), *maker = OSDynamicCast(OSString, entry->getProperty("USB Vendor Name"));
+        OSNumber *kind = OSDynamicCast(OSNumber, entry->getProperty("bDeviceClass")), *speed = OSDynamicCast(OSNumber, entry->getProperty("Device Speed"));
+        IOLog("Surface USB, macOS's driver: device %04x:%04x \"%.40s\" by \"%.40s\", class %u, speed %u\n", *last >> 16, *last & 0xffffu, name ? name->getCStringNoCopy() : "",
+              maker ? maker->getCStringNoCopy() : "", kind ? kind->unsigned32BitValue() : 0u, speed ? speed->unsigned32BitValue() : 99u);
     }
     OSSafeReleaseNULL(found);
     OSSafeReleaseNULL(match);

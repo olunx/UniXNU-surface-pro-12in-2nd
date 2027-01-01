@@ -136,6 +136,19 @@ int main(void)
         finish(x);
         assert(surface_dp_pictures(x, 1, p, 8) == 0);
     }
+    {   /* pictures by number: 97, 95, this display's own 16 (144), one that is not among the four, and a sound block between */
+        struct surface_dp_picture p[8];
+        uint8_t x[128] = {2, 3, 17, 0, 0x23, 9, 7, 7, 0x40 | 5, 97, 95, 144, 5, 4};
+        x[14] = 0x42; x[15] = 97; x[16] = 97;
+        finish(x);
+        assert(surface_dp_numbered(x, p, 8) == 6 && p[0].pixel_khz == 594000 && p[0].refresh_mhz == 60000 && p[1].pixel_khz == 297000 && p[1].refresh_mhz == 30000 && p[1].height == 2160);
+        assert(p[2].width == 1920 && p[2].refresh_mhz == 60000 && p[3].width == 1280 && p[3].refresh_mhz == 60000 && surface_dp_numbered(x, p, 2) == 2);
+        x[14] = 0x43;                                       /* a block that runs out of the collection */
+        finish(x);
+        assert(surface_dp_numbered(x, p, 8) == 4);
+        x[20] ^= 1;
+        assert(!surface_dp_numbered(x, p, 8));
+    }
     puts("PASS: display's answers: abilities of a new and an old display, unknown values, identity and preferred picture of two displays, a wrong sum, a wrong header, an empty block");
     return 0;
 }
