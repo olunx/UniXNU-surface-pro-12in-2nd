@@ -9,7 +9,7 @@ Where every item stands, and its switch or command. The [README](../README.md) h
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91) |
-| Last build run on the machine | `71230b7` (2027-01-01: one start without a key) |
+| Last build run on the machine | `5070e15` (2027-01-01: one start without a key) |
 | Branches | The code of `main` is `82584c4`, the last build run on the machine. What `dev` has after it (marked 🧪 below) has not been built or run |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written |
@@ -106,7 +106,7 @@ Switches are names in the boot arguments' list `surface-on=` (`surface-on=wifi:4
 
 ## What is next
 
-1. The external display as macOS's second screen works (`85d1f10`). Next on it: a start with the display plugged in (the second fix is written, to be run) (35 frames a second at best now), then more picture sizes, the display's sleep, pulling the cable, the display's USB half.
+1. The external display as macOS's second screen works (`85d1f10`). Next on it: more picture sizes, the display's sleep, the display's USB half (35 frames a second at best now), then more picture sizes, the display's sleep, pulling the cable, the display's USB half.
 2. The system onto the internal disk, beside Windows. The read-only checks all passed (`2dcf9b2`, `a042203`); with the owner's word a build with the write switch open follows, then the install, then a start from the internal disk.
 3. USB: the port without the system disk with macOS's own driver by default (USB 3 and a sleep both ran under it); with the system on the internal disk, both ports; Apple's extensions for USB sound cards and network adapters into the kernel image.
 4. A display that shares the lanes with USB 3, two each (docks).
@@ -144,6 +144,7 @@ Switches are names in the boot arguments' list `surface-on=` (`surface-on=wifi:4
 | 2026-12-31 | Build `ae88bae` (the plug put in both ways): still no picture. The reversed plug trained at once and the other way failed, so the way round is not it; every training that passes does so at the last look the standard gives (106 to 109 ms): the time is too short. In the plug-in that trained all five ways were sent and the display counted half the frames set in each, but nothing was counted during the first way and the clock was not corrected. `main` moved to this build. Written after it: the lane turning taken out; training given the time and tried again; the display's count waited for, and the ways started again once the clock is measured |
 | 2027-01-01 | Build `82584c4`: **the external display shows a picture**. The chequered test picture is sharp and whole on the Studio Display (2560 x 1440 and 3840 x 2160, photographed). The PHY's output for the pixel clock is measured as 675 MHz, half of Linux's number. `main` moved to this build |
 | 2027-01-01 | Build `8f9c9e2`: the first part of the external display's fourth step passes: the picture comes from the display processor; the owner saw green, blue, red, white, grey, white, and it stayed green, with the built-in screen undisturbed; the interface ends 60 frames a second and the display confirms a whole picture. The read-only looks show that the display block's stream is not translated at the first stage of the I/O memory unit. Also read from the logs: since the system disk's faster reads (`4ee52ed`) the time from the kernel's start to the desktop went from about 25 s to about 15 s. `main` moved to this build |
+| 2027-01-01 | Build `5070e15`: a start with the display plugged in passes: the display's hub is asked first (no disk), then the system disk is found, 0.12 s more; the external screen is macOS's second screen by itself 27 s into the start, and pulling and plugging the cable work |
 | 2027-01-01 | Build `71230b7`: the external screen's frame is copied by four threads in 10 to 12 ms (22 to 26 before), and its colours are right without a command. A restart with the display plugged in still stops where the system disk is looked for: on a fast link the disk shows nothing on its port, while the display's hub shows a device and was taken for the disk |
 | 2027-01-01 | Build `6c6289b`: the external screen's pale colours are explained: macOS draws it in half-float frames that are already encoded (the pixel values in the log and what the owner saw with the switch agree), and the default is changed. When the cable is pulled macOS is told before the picture is taken down; plugged in again it is back within 6 seconds. A frame's copy takes 22 to 59 ms, most of it clearing the cache |
 | 2027-01-01 | Build `85d1f10`: the external display is a second screen of macOS: the desktop extends onto the Studio Display (3840 x 2160), 875 frames in 13 minutes, none late, no error, the link held. The colours are a little pale; a frame's copy takes 24 to 58 ms |
