@@ -11,6 +11,11 @@ sed -e '/^#include </d' -e 's/__asm__ volatile("dsb sy" ::: "memory");//' "$usb/
 ${CC:-cc} -std=gnu11 -g -Wall -Wextra -c "$sheng/QcomMdt.c" -o "$work/mdt.o"
 ${CXX:-c++} -std=c++17 -g -O1 -DSURFACE_VIDEO_TEST -fsanitize=undefined,address -Wall -Wextra -Wno-format -Wno-deprecated-declarations -Wno-class-memaccess \
     -I "$work" -I "$root/tests" -I "$root/package/video" -I "$usb" -I "$sheng" "$root/tests/surface-video-kernel.cpp" "$work/mdt.o" $crypto -o "$work/test"
+if command -v ffmpeg >/dev/null 2>&1; then                  # level 5's pictures, see tests/surface-video.sh
+    mkdir "$work/pictures"
+    python3 "$root/tools/gen-surface-video-samples.py" --check --pictures "$work/pictures"
+    export SURFACE_VIDEO_PICTURES="$work/pictures"
+fi
 ASAN_OPTIONS=detect_leaks=0 "$work/test"
 # As the kernel's build has it: no C++ library at all, warnings as errors, no large frames (a thread's stack is 16 KiB). Its declarations made up here.
 if command -v clang++ >/dev/null 2>&1; then

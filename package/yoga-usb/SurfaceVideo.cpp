@@ -4,6 +4,8 @@
 //     sudo sysctl kern.surface_video=2   and its two contexts in the I/O memory unit
 //     sudo sysctl kern.surface_video=3   and its firmware started: it says its version
 //     sudo sysctl kern.surface_video=4   and one small H.264 picture decoded and compared
+//     sudo sysctl kern.surface_video=5   and six short streams of real sizes: H.264, H.265, VP9, AV1 at 1920x1080, H.264 and ten-bit H.265 at
+//                                        3840x2160, each picture compared (384 MiB of memory while it runs; not run on the device yet)
 // Each does all of the ones before it and takes everything back at the end; about a minute, because every step is on the disk's log before the
 // next one that could stop the machine. Nothing here runs by itself, and macOS does not use the unit yet: this only shows that it works.
 // sysctl kern.surface_video answers what the last run came to: the level it reached, or minus the step that failed.
@@ -117,6 +119,7 @@ struct Unit {
     uint64_t headerBridge = 0;
     bool bridges = false;
     unsigned silent = 0;
+    SHA256_CTX total;
 
     bool open()
     {
@@ -190,6 +193,10 @@ struct Unit {
         session::hexDigest(digest, text);
     }
 
+    void sumStart() { SHA256_Init(&total); }
+    void sumAdd(const void *from, uint32_t bytes) { SHA256_Update(&total, from, bytes); }
+    void sumEnd(uint8_t digest[32]) { SHA256_Final(digest, &total); }
+
     // The unit's supply besides the display's, which is on: shared with the cameras, so this port's one request for it may stay.
     bool supply(bool on)
     {
@@ -239,7 +246,7 @@ struct Unit {
         const uint64_t tableBytes = 4096ull * Memory::kTablePages;
         queues = some(kUcBytes, false);
         tables = some(tableBytes, true);
-        arena = some(session::kAvcArenaBytes, false);
+        arena = some(m.arenaBytes, false);
         if (!queues || !tables || !arena) return false;
         m.queues = static_cast<volatile uint32_t *>(queues->getBytesNoCopy());
         m.tables = static_cast<uint64_t *>(tables->getBytesNoCopy());
@@ -391,7 +398,7 @@ void body(void *, wait_result_t)
     int r = kErrNoMemory;
     if (run) {
         gRun = new (run, Here{}) Run;
-        IOLog("Surface video: level %d of 4: every step is named before it is taken, about two seconds each\n", level);
+        IOLog("Surface video: level %d of 5: every step is named before it is taken, about two seconds each\n", level);
         r = run->unit.open() ? run->video.run(static_cast<unsigned>(level)) : int(kErrNoMemory);
         run->unit.close();
         const bool kept = run->unit.queues || run->unit.tables || run->unit.arena;
@@ -415,7 +422,7 @@ void body(void *, wait_result_t)
 // 0 on its way, 1 not one of these, 2 the one before is still under way or could not be taken back.
 extern "C" int surface_video_set(int wanted)
 {
-    if (wanted < 1 || wanted > 4) return 1;
+    if (wanted < 1 || wanted > 5) return 1;
     int idle = 0;
     if (!__atomic_compare_exchange_n(&gBusy, &idle, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 2;
     thread_t thread = nullptr;

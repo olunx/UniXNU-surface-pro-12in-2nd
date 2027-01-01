@@ -301,8 +301,15 @@ bool surface_stick_sync(void *stick)
 }
 void surface_stick_drop(void *stick) { static_cast<SurfaceUsbDisk *>(stick)->release(); }
 
+extern "C" int surface_usb_apple_due(void);               // SurfaceUsbInput.cpp
+
 extern "C" void *usb_storage_attach(usb_storage *s, uint32_t vendor, uint32_t product)
 {
+    // A port that goes to macOS's own driver in a moment: a stick mounted here now would be taken from under the system then.
+    if (surface_usb_apple_due()) {
+        IOLog("Surface USB disk: %04x:%04x is left for macOS's own driver, which gets the port in a moment\n", vendor, product);
+        return nullptr;
+    }
     if (!prepare()) {
         IOLog("Surface USB disk: class not registered, or switched off\n");
         return nullptr;

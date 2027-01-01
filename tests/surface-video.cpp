@@ -4,6 +4,7 @@
 // I/O memory unit; the secure world; and a firmware that reaches its queues only through the tables, checks the core the way Microsoft's does,
 // and decodes one picture. The firmware's side of the picture's exchange follows tests/session_host.cpp of yzddmr6/onepluspad-2pro-macos
 // (Leo Zhang, same licence).
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@ struct Faults {                                             // what goes wrong i
   uint32_t fuse = 0x88000800;
   const char *version = "QC_IMAGE_VERSION_STRING=video-firmware.3.6-aeb98f00";
   bool noPll = false, silent = false, taken = false, stuck = false, badPicture = false, lowContext = false;
+  int badStream = -1, lostStream = -1, deafStream = -1;      // of level 5's: a picture with one wrong point; the firmware gives up; it says an error of the stream alone
 };
 
 struct Machine {
@@ -138,6 +140,10 @@ struct Machine {
     SHA256_Final(h, &c);
     session::hexDigest(h, hash);
   }
+  SHA256_CTX total;
+  void sumStart() { SHA256_Init(&total); }
+  void sumAdd(const void *from, uint32_t bytes) { SHA256_Update(&total, from, bytes); }
+  void sumEnd(uint8_t digest[32]) { SHA256_Final(digest, &total); }
   bool supply(bool want) { supplyOn = want; return true; }
   bool way() { return true; }
 
@@ -153,7 +159,7 @@ struct Machine {
   {
     ++memories;
     queues.assign(kUcBytes, 0);
-    arena.assign(session::kAvcArenaBytes, 0);
+    arena.assign(m.arenaBytes, 0);
     tables.assign(512 * Memory::kTablePages, ~0ull);        // the rest of the old use
     m.queues = reinterpret_cast<volatile uint32_t *>(queues.data());
     m.arena = arena.data();
@@ -288,6 +294,109 @@ struct Machine {
       for (size_t p = 8, n = 0; n < b[7]; ++n, p += b[p] / 4) one(b[1], &b[p]);
     }
   }
+  // ---- a stream of level 5: one access unit in, one picture out, once both ports run and the unit has its buffers
+  bool closed = false;
+  int sample = -1;
+  unsigned units = 0, streams = 0, drains = 0;
+  std::vector<std::vector<uint32_t>> waiting, reference, scratch;
+  static const std::vector<uint8_t> &pictures_of(int n)
+  {
+    static std::map<int, std::vector<uint8_t>> kept;
+    auto &v = kept[n];
+    if (v.empty()) {
+      const std::string path = std::string(getenv("SURFACE_VIDEO_PICTURES")) + "/" + std::to_string(n) + ".raw";
+      if (FILE *from = std::fopen(path.c_str(), "rb")) {
+        std::fseek(from, 0, SEEK_END);
+        v.resize(size_t(std::ftell(from)));
+        std::rewind(from);
+        CHECK(std::fread(v.data(), 1, v.size(), from) == v.size());
+        std::fclose(from);
+      }
+      CHECK(!v.empty());
+    }
+    return v;
+  }
+  void put(uint32_t to, const uint8_t *from, uint32_t bytes)
+  {
+    while (bytes) {
+      const uint32_t n = std::min(bytes, 4096 - (to & 4095));
+      memcpy(behind(to, 0x1943), from, n);
+      to += n; from += n; bytes -= n;
+    }
+  }
+  void decode()
+  {
+    const session::Sample &x = session::kSamples[sample];
+    const unsigned scratches = x.codec == caps::CodecId::Avc || x.codec == caps::CodecId::Hevc ? 4 : x.codec == caps::CodecId::Vp9 ? 2 : 4;
+    if (!output || raws.empty() || reference.size() < 5 || scratch.size() < scratches) return;
+    while (!waiting.empty() && !raws.empty()) {
+      auto in = waiting.front(), out = raws.front();
+      waiting.erase(waiting.begin());
+      raws.erase(raws.begin());
+      const unsigned n = in[8] - (session::kTimestamp + 1000 * unsigned(sample));
+      const uint32_t line = x.width * (x.bits > 8 ? 2 : 1), stride = (line + (x.bits > 8 ? 255 : 127)) & ~(x.bits > 8 ? 255u : 127u), rows = (x.codedHeight + 31) & ~31u;
+      const uint8_t *from = pictures_of(sample).data() + size_t(line) * x.height * 3 / 2 * n;
+      CHECK(n < session::kSampleFrames && reportedStride == ((stride / (x.bits > 8 ? 2 : 1)) << 16 | rows));
+      for (uint32_t y = 0; y < x.height; ++y) put(out[2] + stride * y, from + line * y, line);
+      for (uint32_t y = 0; y < x.height / 2; ++y) put(out[2] + stride * (rows + y), from + line * (x.height + y), line);
+      if (f.badStream == sample && n == 2) *behind(out[2] + stride * 7 + 9, 0x1943) ^= 1;
+      out[7] = out[5]; out[8] = in[8]; out[9] = in[9]; out[10] = 0;
+      ++pictures;
+      reply(session, {packet(0x01000009, 0, 2, 5, out), packet(0x03000162, 0, 2, 1, {n ? 2u : 1u})});
+      in[7] = in[8] = in[9] = 0;
+      reply(session, {packet(0x01000009, 0, 1, 5, in)});
+    }
+  }
+  uint32_t reportedStride = 0;
+  void stream(uint32_t type, uint32_t, const uint32_t *p)
+  {
+    const session::Sample &x = session::kSamples[sample];
+    switch (type) {
+    case 0x03000100: CHECK(p[8] == (x.codec == caps::CodecId::Avc ? 1u : x.codec == caps::CodecId::Hevc ? 3u : x.codec == caps::CodecId::Vp9 ? 5u : 7u)); break;
+    case 0x03000101: CHECK(p[8] == (x.bits > 8 ? 3u : 1u)); break;
+    case 0x03000104: reportedStride = p[8]; break;
+    case 0x01000009: {
+      std::vector<uint32_t> b(p + 8, p + 24);
+      (void)behind(b[2]);
+      (void)behind(b[2] + b[5] - 1);
+      CHECK(b[0] != 5 || x.codec == caps::CodecId::Av1);      // that one is for AV1
+      if (b[10] & 1) { ++released; b[10] = 1; reply(session, {packet(0x01000009, 0, 1, 5, b)}); break; }
+      if (b[0] == 2) raws.push_back(b);
+      else if (b[0] == 6) reference.push_back(b);
+      else if (b[0] == 1) {
+        uint32_t at = 0;
+        for (unsigned n = 0; n < units; ++n) at += x.unit[n];
+        CHECK(input && units < session::kSampleFrames && b[7] == x.unit[units]);
+        for (uint32_t k = 0; k < b[7]; ++k) if (*behind(b[2] + k) != x.bytes[at + k]) { CHECK(!"the access unit's bytes"); break; }
+        coreAtPicture = coreIndex;
+        if (!units++) {
+          ++streams;
+          scratch.clear();                                    // the ones from now on are for the size it has just told
+          if (f.lostStream == sample) { dead = true; write("gives up"); return reply(0, {packet(0x05000001, 8, 0, 0)}); }
+          if (f.deafStream == sample) { write("does not take this stream"); return reply(session, {packet(0x04000006, 4, 1, 0)}); }
+          const uint32_t depth = x.bits << 16 | x.bits;
+          reply(session, {packet(0x0100000c, 0, 1, 0), packet(0x03000103, 0, 1, 1, {x.codedWidth << 16 | x.codedHeight}),
+                          packet(0x03000105, 0, 1, 13, {0, (x.codedWidth - x.width) << 16 | (x.codedHeight - x.height)}), packet(0x0300010f, 0, 1, 1, {depth}),
+                          packet(0x03000124, 0, 1, 1, {5}), packet(0x03000107, 0, 1, 1, {x.profile}), packet(0x03000108, 0, 1, 1, {x.level})});
+        }
+        waiting.push_back(b);
+      } else scratch.push_back(b);
+      decode();
+      break;
+    }
+    case 0x01000005: decode(); break;
+    case 0x01000007: {
+      CHECK(output && waiting.empty() && !raws.empty());
+      ++drains;
+      reply(session, {packet(type, 1, 1, 0)});
+      auto b = raws.front();
+      raws.erase(raws.begin());
+      b[7] = 0; b[10] = 0x10000000;
+      reply(session, {packet(0x01000009, 0, 2, 5, b)});
+      break;
+    }
+    }
+  }
   void refuse(const char *why, uint32_t type) { write(why); dead = true; reply(session, {packet(0x04000003, 4, 0, 1, {type})}); }
   void one(uint32_t from, const uint32_t *p)
   {
@@ -299,7 +408,14 @@ struct Machine {
         memcpy(t.data(), f.version, strlen(f.version));
         reply(0, {packet(type, 0, 0, 12, t)});
       }
-      if (type == 0x01000003) session = p[8];
+      if (type == 0x01000003) {
+        CHECK(!session || closed);
+        session = p[8];
+        closed = input = output = false;
+        sample = int(session - session::kSessionId) - 1;
+        raws.clear(); waiting.clear(); reference.clear(); scratch.clear();
+        units = coreIndex = 0;
+      }
       return;
     }
     CHECK(from == session);
@@ -313,12 +429,17 @@ struct Machine {
     case 0x01000005:
       if (disabled(1u << coreIndex)) return refuse("vDec_Start: Configured core 0 is not supported", type);
       (port == 1 ? input : output) = true;
+      if (sample >= 0) stream(type, port, p);
       break;
     case 0x01000008:
       for (const auto &b : kept) reply(session, {packet(0x01000009, 0, 1, 5, b)});
       kept.clear();
       break;
+    case 0x03000100: case 0x03000101: case 0x03000104:
+      if (sample >= 0) stream(type, port, p);
+      break;
     case 0x01000009: {
+      if (sample >= 0) { stream(type, port, p); break; }
       std::vector<uint32_t> b(p + 8, p + 24);
       (void)behind(b[2]);
       (void)behind(b[2] + b[5] - 1);                         // the whole buffer is there
@@ -338,6 +459,7 @@ struct Machine {
       break;
     }
     case 0x01000007: {
+      if (sample >= 0) { stream(type, port, p); break; }
       CHECK(output && raws.size() == 4 && !coreIndex);
       reply(session, {packet(type, 1, 1, 0)});
       auto b = raws.back();
@@ -352,7 +474,7 @@ struct Machine {
       break;
     }
     case 0x01000006: reply(session, {packet(type, 1, port, 0)}); break;
-    case 0x01000004: reply(session, {packet(type, 1, 0, 0)}); break;
+    case 0x01000004: closed = true; reply(session, {packet(type, 1, 0, 0)}); break;
     }
   }
 };
@@ -417,7 +539,23 @@ int main()
   f = {}; f.silent = true; m = run(4, f, kErrHfiTimeout); CHECK(has(m, "no answer: started 0, version 0"));
   f = {}; f.badPicture = true; m = run(4, f, kErrHfi); CHECK(has(m, "NOT done"));
   f = {}; f.stuck = true; run(2, f, kErrSmmu, true);        // an entry that does not go away
+
+  // Level 5: the streams of real sizes.
+  const bool streams = getenv("SURFACE_VIDEO_PICTURES") != nullptr;
+  if (streams) {
+    const unsigned all = session::kSampleCount, each = session::kSampleFrames;
+    m = run(5, {}, kOk);
+    CHECK(has(m, "streams: 6 of 6 right") && m->streams == all && m->pictures == 1 + all * each && m->drains == all && m->coreAtPicture == 0);
+    m = run(5, late, kOk);
+    CHECK(has(m, "streams: 6 of 6 right"));
+    f = {}; f.badStream = 2; m = run(5, f, kErrHfi);        // one wrong point in one picture of one stream, and the others go on
+    CHECK(has(m, "VP9 1920x1080: NOT right: 3 of 4 pictures right") && has(m, "VP9 1920x1080: picture 2 is not as it has to be") && has(m, "streams: 5 of 6 right"));
+    f = {}; f.lostStream = 3; m = run(5, f, kErrSysError);    // the firmware itself gives up: no other stream is tried
+    CHECK(has(m, "AV1 1920x1080: NOT right: 0 of 4") && has(m, "not asked for the other 2") && has(m, "streams: 3 of 6 right"));
+    f = {}; f.deafStream = 0; m = run(5, f, kErrHfi);       // a stream it does not take: the others go on
+    CHECK(has(m, "H.264 1920x1080: NOT right: 0 of 4") && has(m, "streams: 5 of 6 right"));
+  } else std::printf("no ffmpeg here: level 5 (streams of real sizes) is not tried\n");
   if (failures) return 1;
-  std::printf("PASS: the video unit up to a decoded picture, and everything taken back after each of 13 failures\n");
+  std::printf("PASS: the video unit up to a decoded picture, %sand everything taken back after each of %u failures\n", streams ? "six streams of real sizes, " : "", streams ? 16u : 13u);
   return 0;
 }

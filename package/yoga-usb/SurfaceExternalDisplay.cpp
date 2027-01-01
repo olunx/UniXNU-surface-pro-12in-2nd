@@ -79,6 +79,7 @@ bool native_adreno_fences(uint32_t *submitted, uint32_t *retired);
 bool surface_display_waits(void);
 extern int surface_screen_tone;                            // surface_optim_ctl.c: kern.surface_screen_tone
 extern int surface_screen_crew;                            // and kern.surface_screen_crew
+extern int surface_screen_sizes;                           // and kern.surface_screen_sizes
 }
 
 #include "surface_screen_copy.h"
@@ -191,7 +192,6 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
     bool logicalPM;
     bool connected;                     // a display is there and macOS has been told
     bool awake;                         // macOS has this screen switched on
-    bool darkened;                      // the buffer being shown is the black one of a screen switched off
     bool transferred;
     bool kicking;
     bool rekick;
@@ -200,8 +200,17 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
 
     surface_dp_screen screen;           // the display and its picture, as SurfaceDp.cpp gave them when it came
     uint32_t activeTimingID;
-    uint32_t activeWidth;
+    uint32_t activeWidth;               // what macOS is told and draws at: the picture's size, or the chosen one of `modes`
     uint32_t activeHeight;
+    // kern.surface_screen_sizes (2027-01-01, not run on the device yet): the sizes macOS may choose between, the first the one it
+    // starts with. More than one: macOS draws at the chosen size and the copy fits the frame onto the display's picture
+    // (surface_screen_copy.h). The largest comes first, because on the built-in screen a size above the start's could not be
+    // switched to (SurfaceScale.h). One: the picture's own, as before.
+    uint32_t modes[4][2];
+    unsigned modeCount, modeNow;
+    uint32_t *fitWork, *fitColumn;      // the copy's working lines for every thread, and the columns' places for fitFrom -> fitTo
+    uint32_t fitFrom, fitTo;
+    uint32_t drawn[8];                  // what the last frame's request said, for the log when it changes
     uint32_t vsyncHz;
     uint64_t vsyncInterval;
     uint64_t nextVsync;
@@ -321,7 +330,53 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
         return head != nullptr;
     }
 
-    uint64_t bufferBytes() const { return static_cast<uint64_t>(screen.stride) * activeHeight; }
+    uint64_t bufferBytes() const { return static_cast<uint64_t>(screen.stride) * screen.picture.height; }
+
+    // The sizes on offer for a picture. With the switch: four thirds and six fifths of the picture's, where those are whole and even
+    // numbers within what the copy can fit (for 3840 x 2160: 5120 x 2880 and 4608 x 2592, which macOS shows as 2560 x 1440 and
+    // 2304 x 1296 points at two pixels a point; the picture's own is 1920 x 1080 points), the largest first.
+    void chooseModes()
+    {
+        const uint32_t w = screen.picture.width, h = screen.picture.height;
+        modeCount = 0;
+        modeNow = 0;
+        auto offer = [&](uint32_t mw, uint32_t mh) {
+            if (modeCount < 4u) { modes[modeCount][0] = mw; modes[modeCount][1] = mh; ++modeCount; }
+        };
+        if (surface_screen_sizes == 1 && w >= 1920u && h >= 1080u) {
+            static const uint32_t scale[][2] = {{4, 3}, {6, 5}};
+            for (const auto &k : scale) {
+                const uint32_t mw = w / k[1] * k[0], mh = h / k[1] * k[0];
+                if (w % k[1] || h % k[1] || (mw & 1u) || (mh & 1u) || mw > surfaceScale::kMost || mh > surfaceScale::kMost) continue;
+                offer(mw, mh);
+            }
+            if (modeCount && !fitWork) {
+                fitWork = static_cast<uint32_t *>(IOMallocZero(sizeof(uint32_t) * surfaceScreenCopy::kWorkWords * (kHelpers + 1u)));
+                fitColumn = static_cast<uint32_t *>(IOMallocZero(sizeof(uint32_t) * surfaceScale::kMost));
+                fitFrom = fitTo = 0;
+            }
+            if (!fitWork || !fitColumn) modeCount = 0;      // no working lines: the one size
+        }
+        offer(w, h);
+    }
+
+    // The part of its surface a frame's request names, from the surface's corner: the first of the request's two rectangles that is
+    // one (the source comes first, by the order of the family's own call).
+    bool drawnPart(const unsigned char *bytes, OSObject *surface, uint32_t *w, uint32_t *h) const
+    {
+        const uint64_t surfaceWidth = native_legacy_surface_width(surface), surfaceHeight = native_legacy_surface_height(surface);
+        const unsigned rectOffsets[2] = {kRequestRect0, kRequestRect1};
+        for (unsigned off : rectOffsets) {
+            uint32_t r[4] = {};
+            memcpy(r, bytes + off, sizeof(r));
+            if (!r[0] && !r[1] && r[2] && r[3] && r[2] <= surfaceScale::kMost && r[3] <= surfaceScale::kMost && r[2] <= surfaceWidth && r[3] <= surfaceHeight) {
+                *w = r[2];
+                *h = r[3];
+                return true;
+            }
+        }
+        return false;
+    }
     // The buffer a frame is put into: the one not being read, when there are two.
     unsigned back() const { return screen.buffers > 1u ? shown ^ 1u : shown; }
 
@@ -329,9 +384,10 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
     bool publishEdidProperties()
     {
         const surface_dp_picture &m = screen.picture;
+        chooseModes();
         activeTimingID = static_cast<uint32_t>(kExtTimingBase);
-        activeWidth = m.width;
-        activeHeight = m.height;
+        activeWidth = modes[0][0];
+        activeHeight = modes[0][1];
         vsyncHz = (m.refresh_mhz + 500u) / 1000u;
         if (!vsyncHz) vsyncHz = 60u;
         nanoseconds_to_absolutetime(m.refresh_mhz ? 1000000000000ull / m.refresh_mhz : 1000000000ull / vsyncHz, &vsyncInterval);
@@ -370,29 +426,38 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
             setElemId(color, kExtColorID, static_cast<uint32_t>(kExtColorID));
             if (!colors->setObject(color) || !timingColors->setObject(color)) break;
 
-            uint8_t td[80] = {};
-            auto putW = [&](unsigned off, uint32_t val) { memcpy(td + off, &val, 4); };
+            // A timing element for each size on offer: the display's own blanking around it, the pixel clock that goes with that
+            // (for the picture's own size, the display's own clock). The first is the one macOS starts with.
             const uint32_t hBp = m.h_blank > m.h_front + m.h_sync ? static_cast<uint32_t>(m.h_blank - m.h_front - m.h_sync) : 16u;
             const uint32_t vBp = m.v_blank > m.v_front + m.v_sync ? static_cast<uint32_t>(m.v_blank - m.v_front - m.v_sync) : 4u;
-            putW(4, static_cast<uint32_t>(m.width) + m.h_blank);
-            putW(8, m.width);
-            putW(12, m.h_sync);
-            putW(16, hBp);
-            putW(20, m.h_front);
-            putW(28, m.h_positive ? 1u : 0u);
-            putW(36, static_cast<uint32_t>(m.height) + m.v_blank);
-            putW(40, m.height);
-            putW(44, m.v_sync);
-            putW(48, vBp);
-            putW(52, m.v_front);
-            putW(56, vsyncHz << 16);
-            putW(68, m.pixel_khz * 1000u);
-            OSObject *te = native_legacy_ioav_timing(td, 2, 4);
-            if (!te) break;
-            setElemId(te, kExtTimingBase, 200000u);
-            native_legacy_ioav_timing_colors(te, timingColors);
-            const bool listed = timings->setObject(te);
-            te->release();
+            bool listed = true;
+            for (unsigned i = 0; i < modeCount && listed; ++i) {
+                uint8_t td[80] = {};
+                auto putW = [&](unsigned off, uint32_t val) { memcpy(td + off, &val, 4); };
+                const uint32_t w = modes[i][0], h = modes[i][1], across = w + m.h_blank, down = h + m.v_blank;
+                putW(4, across);
+                putW(8, w);
+                putW(12, m.h_sync);
+                putW(16, hBp);
+                putW(20, m.h_front);
+                putW(28, m.h_positive ? 1u : 0u);
+                putW(36, down);
+                putW(40, h);
+                putW(44, m.v_sync);
+                putW(48, vBp);
+                putW(52, m.v_front);
+                putW(56, vsyncHz << 16);
+                putW(68, w == m.width && h == m.height ? m.pixel_khz * 1000u : static_cast<uint32_t>(static_cast<uint64_t>(across) * down * vsyncHz));
+                OSObject *te = native_legacy_ioav_timing(td, 2, 4);
+                if (!te) {
+                    listed = false;
+                    break;
+                }
+                setElemId(te, kExtTimingBase + i, i ? 100000u - i : 200000u);
+                native_legacy_ioav_timing_colors(te, timingColors);
+                listed = timings->setObject(te);
+                te->release();
+            }
             if (!listed) break;
 
             if (!putString(product, "ManufacturerID", mfg) || !putNumber(product, "ProductID", screen.product) || !putNumber(product, "SerialNumber", 0) ||
@@ -412,7 +477,8 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
             if (!putString(transport, "Upstream", "DisplayPort") || !putString(transport, "Downstream", "DisplayPort")) break;
             if (!putNumber(source, "MaxSrcBufferWidth", 16384) || !putNumber(source, "MaxSrcBufferHeight", 16384) || !putNumber(source, "MaxSrcRectWidth", 8192) ||
                 !putNumber(source, "MaxSrcRectTotal", 0) || !putNumber(source, "IOMFBMaxCompressedSizeInBytes", 0)) break;
-            if (!putNumber(scaling, "RGBLayer_MinScaleFraction", 1) || !putNumber(scaling, "RGBLayer_MaxScale", 1)) break;
+            // With several sizes: what the built-in screen says of itself for its own (down to a half, up to four times).
+            if (!putNumber(scaling, "RGBLayer_MinScaleFraction", modeCount > 1u ? 2 : 1) || !putNumber(scaling, "RGBLayer_MaxScale", modeCount > 1u ? 4 : 1)) break;
 
             done = setProperty("DisplayAttributes", attributes) && setProperty("Transport", transport) && setProperty("ColorElements", colors) &&
                    setProperty("TimingElements", timings) && setProperty("IOMFBMaxSrcPixels", source) && setProperty("IOMFBScalingLimits", scaling);
@@ -596,7 +662,6 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
     {
         const unsigned to = back();
         transferred = true;
-        darkened = false;
         if (to == shown || !surface_dp_screen_show(to)) {   // one buffer (it is being read already), or the display is going
             finishTransfer(request);
             return;
@@ -624,7 +689,8 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
         OSObject *surface = nullptr;
         memcpy(&surface, bytes + kRequestSurfaces, sizeof(surface));
         const uint64_t room = bufferBytes();
-        const uint32_t rowBytes = activeWidth * 4u;
+        const uint32_t pictureWidth = screen.picture.width, pictureHeight = screen.picture.height;
+        const uint32_t rowBytes = pictureWidth * 4u;
 
         if (!surface) {
             uint32_t masks[3] = {};
@@ -667,26 +733,48 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
         const unsigned helpers = surface_screen_crew > 0 ? (surface_screen_crew < static_cast<int>(kHelpers) ? static_cast<unsigned>(surface_screen_crew) : kHelpers) : 0;
         const uint32_t pixel = half ? 8u : 4u;
         const uint8_t *table = half ? extHalfTable(tone) : tone == 2 ? kDecode : nullptr;
+        // The part of the frame to show: the picture's size, or with several sizes on offer what the request names.
+        uint32_t fromWidth = pictureWidth, fromHeight = pictureHeight;
+        bool sized = true;
+        if (modeCount > 1u) {
+            sized = drawnPart(bytes, surface, &fromWidth, &fromHeight);
+            uint32_t now[8] = {fromWidth, fromHeight};
+            memcpy(now + 2, bytes + kRequestRect1, 16);
+            memcpy(now + 6, bytes + kRequestDims, 8);
+            if (sized && memcmp(now, drawn, sizeof(drawn))) {
+                memcpy(drawn, now, sizeof(drawn));
+                IOLog("Surface screen: macOS draws %u x %u of a %llu x %llu surface for the display's %u x %u (second rectangle %u,%u %u x %u; dimensions %u x %u; size %u of %u named)\n",
+                      fromWidth, fromHeight, native_legacy_surface_width(surface), native_legacy_surface_height(surface), pictureWidth, pictureHeight, now[2], now[3], now[4], now[5],
+                      now[6], now[7], modeNow + 1u, modeCount);
+            }
+        }
+        const bool fit = fromWidth != pictureWidth || fromHeight != pictureHeight;
+        if (fit && sized && fitWork && fitColumn && (fitFrom != fromWidth || fitTo != pictureWidth)) {
+            surfaceScreenCopy::columns(fitColumn, fromWidth, pictureWidth);
+            fitFrom = fromWidth;
+            fitTo = pictureWidth;
+        }
         const uint64_t began = mach_absolute_time();
         IOMemoryMap *view = memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
-        if (view && view->getVirtualAddress() && view->getLength() >= allocBytes && (!half || table) && activeWidth && activeHeight &&
-            srcStride >= static_cast<uint64_t>(activeWidth) * pixel && screen.stride >= rowBytes &&
-            srcStride * (activeHeight - 1u) + static_cast<uint64_t>(activeWidth) * pixel <= view->getLength() &&
-            static_cast<uint64_t>(screen.stride) * (activeHeight - 1u) + rowBytes <= room) {
+        if (view && view->getVirtualAddress() && view->getLength() >= allocBytes && (!half || table) && pictureWidth && pictureHeight && sized && (!fit || (fitWork && fitColumn)) &&
+            fromWidth <= surfaceScale::kMost && fromHeight <= surfaceScale::kMost && pictureWidth <= surfaceScale::kMost &&
+            srcStride >= static_cast<uint64_t>(fromWidth) * pixel && screen.stride >= rowBytes &&
+            srcStride * (fromHeight - 1u) + static_cast<uint64_t>(fromWidth) * pixel <= view->getLength() &&
+            static_cast<uint64_t>(screen.stride) * (pictureHeight - 1u) + rowBytes <= room) {
             const uint8_t *src = reinterpret_cast<const uint8_t *>(view->getVirtualAddress());
-            const uint64_t middle = static_cast<uint64_t>(activeHeight / 2u) * srcStride + static_cast<uint64_t>(activeWidth / 2u) * pixel;
-            const surfaceScreenCopy::Job job = {src, dst, srcStride, screen.stride, activeWidth, activeHeight, half, table};
+            const uint64_t middle = static_cast<uint64_t>(fromHeight / 2u) * srcStride + static_cast<uint64_t>(fromWidth / 2u) * pixel;
+            const surfaceScreenCopy::Job job = {src, dst, srcStride, screen.stride, pictureWidth, pictureHeight, half, table, fit ? fromWidth : 0u, fit ? fromHeight : 0u, fitWork, fitColumn};
             if (helpers && gCrew.lock && gCrew.helpers) {
                 // The frame in slices of rows, by this thread and the helpers: each clears the cache for its rows and converts them.
                 surfaceScreenCopy::run(gCrew, job, helpers);
             } else {
-                surfaceScreenCopy::rows(job, 0, activeHeight);                  // one thread, as before
+                surfaceScreenCopy::rows(job, 0, pictureHeight);                 // one thread, as before
             }
             ok = true;
             if (middle + 8u <= view->getLength()) {         // the middle pixel, as given and as shown, for the log
                 uint32_t given[2] = {}, shownAs = 0;
                 memcpy(given, src + middle, pixel);
-                memcpy(&shownAs, dst + static_cast<uint64_t>(activeHeight / 2u) * screen.stride + static_cast<uint64_t>(activeWidth / 2u) * 4u, 4);
+                memcpy(&shownAs, dst + static_cast<uint64_t>(pictureHeight / 2u) * screen.stride + static_cast<uint64_t>(pictureWidth / 2u) * 4u, 4);
                 gStats[17] = given[0];
                 gStats[18] = given[1];
                 gStats[19] = shownAs;
@@ -776,7 +864,6 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
             native_legacy_set_refresh_properties(this);
             shown = 0;
             pendingBuffer = -1;
-            darkened = false;
             connected = true;
             gStats[0] = 1;
             gStats[1] = activeWidth;
@@ -784,7 +871,11 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
             gStats[3] = vsyncHz;
             gStats[4] = activeTimingID;
             IOLog("Surface screen: a display for macOS: %s %04x \"%.13s\", %u x %u at %u Hz, %u buffer(s) of %u bytes a line, identity %u bytes\n", screen.maker, screen.product,
-                  screen.name, activeWidth, activeHeight, vsyncHz, screen.buffers, screen.stride, screen.edid_bytes);
+                  screen.name, screen.picture.width, screen.picture.height, vsyncHz, screen.buffers, screen.stride, screen.edid_bytes);
+            if (modeCount > 1u)
+                IOLog("Surface screen: %u sizes on offer (kern.surface_screen_sizes): macOS starts at %u x %u, then %u x %u%s, each fitted onto the picture by the copy\n", modeCount,
+                      modes[0][0], modes[0][1], modes[1][0], modes[1][1], modeCount > 2u ? " and the picture's own" : "");
+            memset(drawn, 0, sizeof(drawn));
             announcePowered(true);
             native_legacy_hotplug_notify(this, 1);
             armVsync();
@@ -821,21 +912,17 @@ class SurfaceExternalDisplay : public IOMobileFramebufferLegacy {
         OSSafeReleaseNULL(scaling);
     }
 
-    // macOS switches the screen off and on (display sleep). Off: the buffer not in use is made black and shown, the last frame
-    // stays in the other one. On: that one is shown again, until macOS's next frame.
+    // macOS switches the screen off and on (its display sleep, the system's sleep). SurfaceDp.cpp takes the picture and the link down
+    // and lights them again; the last frame stays in its buffer, and is named again for the moment the picture is back.
     void powerOnGate(bool on)
     {
+        const bool was = awake;
         awake = on;
         if (!connected) return;
-        if (!on) {
-            uint8_t *dst = static_cast<uint8_t *>(surface_dp_screen_buffer(back()));
-            if (screen.buffers > 1u && dst && !latchRequest && !darkened) {
-                bzero(dst, bufferBytes());
-                darkened = surface_dp_screen_show(back()) != 0;
-            }
-        } else {
-            if (darkened) (void)surface_dp_screen_show(shown);
-            darkened = false;
+        if (was != on) IOLog("Surface screen: macOS switches the display %s\n", on ? "on" : "off");
+        surface_dp_screen_power(on ? 1 : 0);
+        if (on) {
+            (void)surface_dp_screen_show(shown);
             armVsync();
         }
     }
@@ -983,18 +1070,29 @@ public:
         return IOMobileFramebufferLegacy::setPowerState(ordinal, device);
     }
 
-    // One colour and one picture: macOS can ask for them and for nothing else.
+    // One colour, and the picture or one of the sizes on offer: macOS can ask for them and for nothing else.
     IOReturn setDigitalOutMode(uint32_t colorID, uint32_t timingID) override
     {
-        if (colorID != kExtColorID || timingID != kExtTimingBase) return kIOReturnBadArgument;
+        const unsigned mode = timingID >= kExtTimingBase ? static_cast<unsigned>(timingID - kExtTimingBase) : ~0u;
+        if (colorID != kExtColorID || mode >= (modeCount ? modeCount : 1u)) return kIOReturnBadArgument;
         activeTimingID = timingID;
+        if (modeCount > 1u) {
+            modeNow = mode;
+            activeWidth = modes[mode][0];
+            activeHeight = modes[mode][1];
+        }
         installBootDimensions(activeWidth, activeHeight);
         setProperty("DisplayWidth", activeWidth, 32);
         setProperty("DisplayHeight", activeHeight, 32);
         setProperty("DPTimingModeId", activeTimingID, 32);
         native_legacy_set_refresh_properties(this);
+        gStats[1] = activeWidth;
+        gStats[2] = activeHeight;
         gStats[4] = activeTimingID;
-        IOLog("Surface screen: macOS asks for the picture %u x %u at %u Hz (timing %u)\n", activeWidth, activeHeight, vsyncHz, activeTimingID);
+        if (modeCount > 1u)
+            IOLog("Surface screen: macOS asks for size %u of %u: it draws at %u x %u for the display's %u x %u, at %u Hz (timing %u)\n", mode + 1u, modeCount, activeWidth, activeHeight,
+                  screen.picture.width, screen.picture.height, vsyncHz, activeTimingID);
+        else IOLog("Surface screen: macOS asks for the picture %u x %u at %u Hz (timing %u)\n", activeWidth, activeHeight, vsyncHz, activeTimingID);
         return kIOReturnSuccess;
     }
 
@@ -1030,7 +1128,17 @@ public:
                 }
                 bool optsOk = true;
                 for (unsigned off = kRequestOptions; off <= kRequestOptions + 8; off += 4) optsOk = optsOk && word(off) == 0;
-                if (width && height && width == activeWidth && height == activeHeight && rectsOk && optsOk && word(kRequestDims) == width && word(kRequestDims + 4) == height) {
+                // With several sizes on offer the frame is whatever part of its surface the request names, and the copy fits it onto
+                // the picture: also when macOS goes on drawing at another size than the one it named last, as it did on the
+                // built-in screen after a sleep (SurfaceScale.h).
+                uint32_t partWidth = 0, partHeight = 0;
+                const bool several = modeCount > 1u;
+                if (several ? optsOk && drawnPart(bytes, surface, &partWidth, &partHeight)
+                            : width && height && width == activeWidth && height == activeHeight && rectsOk && optsOk && word(kRequestDims) == width && word(kRequestDims + 4) == height) {
+                    if (several) {
+                        width = partWidth;
+                        height = partHeight;
+                    }
                     reason = 4;
                     IOMemoryDescriptor *memory = native_legacy_surface_descriptor(surface);
                     const uint32_t fmt = native_legacy_surface_format(surface);
@@ -1042,6 +1150,24 @@ public:
                         native_legacy_surface_bounds_bpp(width, height, bpp, stride, native_legacy_surface_allocation(surface), memory->getLength())) {
                         reason = 0;
                         accepted = true;
+                        // The frames tell what macOS draws at: when that is another of the sizes on offer than the one named last, the
+                        // frames are followed (the built-in screen's class does the same).
+                        for (unsigned k = 0; several && k < modeCount; ++k) {
+                            if (k == modeNow || modes[k][0] != width || modes[k][1] != height) continue;
+                            IOLog("Surface screen: macOS draws at size %u of %u, %u x %u, and had named size %u: the frames are followed\n", k + 1u, modeCount, width, height, modeNow + 1u);
+                            modeNow = k;
+                            activeWidth = width;
+                            activeHeight = height;
+                            activeTimingID = static_cast<uint32_t>(kExtTimingBase + k);
+                            installBootDimensions(activeWidth, activeHeight);
+                            setProperty("DisplayWidth", activeWidth, 32);
+                            setProperty("DisplayHeight", activeHeight, 32);
+                            setProperty("DPTimingModeId", activeTimingID, 32);
+                            gStats[1] = activeWidth;
+                            gStats[2] = activeHeight;
+                            gStats[4] = activeTimingID;
+                            break;
+                        }
                     } else {
                         refused = fmt;
                     }
@@ -1052,7 +1178,8 @@ public:
                 const uint32_t bm0 = word(kRequestMasks);
                 const uint32_t bm1 = word(kRequestMasks + 4);
                 const uint32_t bm2 = word(kRequestMasks + 8);
-                if (!surfaces[1] && !surfaces[2] && !surfaces[3] && width && height && optsOk && word(kRequestDims) == width && word(kRequestDims + 4) == height &&
+                if (!surfaces[1] && !surfaces[2] && !surfaces[3] && width && height && optsOk &&
+                    (modeCount > 1u || (word(kRequestDims) == width && word(kRequestDims + 4) == height)) &&
                     (native_legacy_blank_state(bm0, bm1, bm2) || extBackgroundOnlyState(bm0, bm1, bm2))) {
                     reason = 0;
                     accepted = true;

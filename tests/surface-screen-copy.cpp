@@ -111,7 +111,7 @@ int main()
                             memcpy(want.data() + y * dstStride + x * 4, out, 4);
                         }
                     }
-                    const Job job = {src.data(), dst.data(), srcStride, dstStride, size.width, size.height, isHalf, isHalf ? half.data() : kind == 2 ? byte.data() : nullptr};
+                    const Job job = {src.data(), dst.data(), srcStride, dstStride, size.width, size.height, isHalf, isHalf ? half.data() : kind == 2 ? byte.data() : nullptr, 0, 0, nullptr, nullptr};
                     uint32_t before[8];
                     pthread_mutex_lock(&lock.mutex);
                     memcpy(before, crew.took, sizeof(before));
@@ -143,14 +143,82 @@ int main()
             }
         }
     }
-    assert(helped);                                         // the helpers did take part
+    // Frames of another size than the picture (kern.surface_screen_sizes): each thread fits its rows of the picture with working
+    // lines of its own. The result is held against SurfaceScale.h's own fitting of the whole frame by one thread (the built-in
+    // screen's, which runs on the device), given the plain conversion above as its row converter.
+    const struct { uint32_t srcWidth, srcHeight, width, height, srcPad, dstPad; unsigned times; } fits[] = {
+        {5120, 2880, 3840, 2160, 0, 0, 1}, {4608, 2592, 3840, 2160, 64, 0, 1}, {1920, 1080, 3840, 2160, 0, 0, 1}, {640, 360, 480, 270, 12, 8, 12},
+        {333, 77, 200, 50, 4, 4, 12}, {100, 40, 100, 30, 0, 0, 12}, {64, 64, 128, 128, 0, 4, 12}, {9, 3, 7, 1, 0, 0, 12}, {8192, 20, 4096, 17, 0, 0, 3}};
+    unsigned fitJobs = 0;
+    std::vector<uint32_t> work((kHelpers + 1) * static_cast<size_t>(kWorkWords) + 2), column(surfaceScale::kMost + 2);
+    surfaceScale::Lines *lines = static_cast<surfaceScale::Lines *>(calloc(1, sizeof(surfaceScale::Lines)));
+    assert(lines);
+    for (const auto &size : fits) {
+        for (unsigned kind = 0; kind < 3; ++kind) {
+            const bool isHalf = kind == 0;
+            const uint32_t pixel = isHalf ? 8 : 4;
+            const uint64_t srcStride = static_cast<uint64_t>(size.srcWidth) * pixel + size.srcPad, dstStride = static_cast<uint64_t>(size.width) * 4 + size.dstPad;
+            std::vector<uint8_t> src(srcStride * size.srcHeight), dst(dstStride * size.height), want(dstStride * size.height);
+            srcFrom = src.data();
+            srcTo = src.data() + src.size();
+            for (unsigned time = 0; time < size.times; ++time) {
+                for (unsigned allowed = 0; allowed <= kHelpers; ++allowed) {
+                    if (size.width > 2000 && (quick || allowed % 5)) continue;
+                    for (size_t k = 0; k < src.size(); k += 1 + any() % 3) src[k] = static_cast<uint8_t>(any());
+                    memset(dst.data(), 0xa5, dst.size());
+                    memset(want.data(), 0xa5, want.size());
+                    auto plain = [&](const uint8_t *from, uint32_t *to, uint32_t width) {
+                        for (uint32_t x = 0; x < width; ++x) {
+                            uint8_t out[4] = {0, 0, 0, 0xff};
+                            const uint8_t *q = from + x * pixel;
+                            if (isHalf) {
+                                for (unsigned c = 0; c < 3; ++c) {
+                                    const unsigned v = q[2 * c] | q[2 * c + 1] << 8;
+                                    out[2 - c] = v & 0x8000 ? 0 : half[v];
+                                }
+                            } else if (kind == 2) {
+                                for (unsigned c = 0; c < 3; ++c) out[c] = byte[q[c]];
+                            } else {
+                                memcpy(out, q, 4);
+                                out[3] = 0xff;
+                            }
+                            memcpy(&to[x], out, 4);
+                        }
+                        return true;
+                    };
+                    lines->columnsFrom = lines->columnsTo = 0;
+                    assert(surfaceScale::rows(*lines, want.data(), want.size(), dstStride, size.width, size.height, src.data(), src.size(), srcStride, size.srcWidth, size.srcHeight, pixel, plain));
+                    work.front() = work.back() = column.front() = column.back() = 0x5eed5eed;   // nothing is written before or behind the working lines
+                    columns(column.data() + 1, size.srcWidth, size.width);
+                    const Job job = {src.data(), dst.data(), srcStride, dstStride, size.width, size.height, isHalf, isHalf ? half.data() : kind == 2 ? byte.data() : nullptr,
+                                     size.srcWidth, size.srcHeight, work.data() + 1, column.data() + 1};
+                    assert(fitted(job));
+                    cleared = 0;
+                    run(crew, job, allowed);
+                    assert(!memcmp(dst.data(), want.data(), dst.size()));
+                    assert(cleared && work.front() == 0x5eed5eed && work.back() == 0x5eed5eed && column.front() == 0x5eed5eed && column.back() == 0x5eed5eed);
+                    pthread_mutex_lock(&lock.mutex);
+                    assert(!crew.left && !crew.slices);
+                    pthread_mutex_unlock(&lock.mutex);
+                    ++fitJobs;
+                }
+            }
+        }
+    }
+    free(lines);
+    // A frame of the picture's own size with the sizes named is the plain copy.
+    {
+        const Job same = {nullptr, nullptr, 0, 0, 3840, 2160, true, nullptr, 3840, 2160, nullptr, nullptr};
+        assert(!fitted(same));
+    }
+    assert(helped && fitJobs);                              // the helpers did take part
     IOLockLock(&lock);
     crew.quit = true;
     IOLockWakeup(&lock, &crew.next, false);
     IOLockUnlock(&lock);
     for (unsigned k = 0; k < kHelpers; ++k) pthread_join(thread[k], nullptr);
     assert(!lock.sleepers);
-    printf("PASS: the external screen's frame by several threads: %u jobs (half-float, 8 bits, 8 bits through a table; six sizes; 0 to %u helpers allowed), each whole and right, "
-           "%llu slices done by helpers, no wake-up lost\n", jobs, kHelpers + 1, static_cast<unsigned long long>(helped));
+    printf("PASS: the external screen's frame by several threads: %u jobs (half-float, 8 bits, 8 bits through a table; six sizes; 0 to %u helpers allowed), each whole and right; %u more of a frame fitted onto a picture of another size, as the built-in screen's fitting makes it; "
+           "%llu slices done by helpers, no wake-up lost\n", jobs, kHelpers + 1, fitJobs, static_cast<unsigned long long>(helped));
     return 0;
 }

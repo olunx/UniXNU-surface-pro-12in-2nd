@@ -1,24 +1,18 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
-// Changed for this port (2026-12-29): only the one fixed picture (320x240, H.264), so far; the sizes for other pictures come with the decoder for
-// macOS. The buffer of type 5 is left out: this unit's firmware says of it "should be used for AV1 only".
+// Changed for this port: the buffer of type 5 is for AV1 alone, as this unit's firmware says of it ("should be used for AV1 only"); the memory
+// for the one fixed picture is 64 MiB; how much a stream of another size may take is the owner's word (limit). (2026-12-29, 2027-01-01)
 // Copyright (c) 2026 Leo Zhang.
 // Dynamic VPU 3.5 session buffer layout for SM8750 (AVC, HEVC, VP9, AV1) up to kIovaLimit.
 #pragma once
 #include <stdint.h>
 #include "VideoHw.h"
-#include "vt/Sm8750VideoCaps.h"
+#include "VideoGeometry.h"
 
 namespace sm8750video
 {
 namespace session
 {
-// The sizes for any picture: not here yet, see above. Asking for one fails.
-struct CodecGeometry {
-  uint32_t width = 0, height = 0, stride = 0, scanlines = 0, uvOffset = 0, raw = 0, dpb = 0, input = 0, persist = 0;
-  bool configure(caps::CodecId, uint32_t, uint32_t, uint32_t = 8) { return false; }
-  uint32_t scratchBytes(unsigned, unsigned) const { return 0; }
-};
 constexpr uint32_t kArenaBase = kIovaBase + kUcRegionBytes;
 constexpr uint32_t kAvcArenaBytes = 64 * 1024 * 1024, kArenaBytes = uint32_t(kIovaLimit - kArenaBase);
 constexpr unsigned kArenaPages = kArenaBytes / 4096, kMaxN = 64, kSlots = 141;
@@ -27,7 +21,7 @@ constexpr uint32_t kInputBytes = 7077888, kRawBytes = 147456, kDpbBytes = 155648
 constexpr uint32_t kDefaultWidth = 320u, kDefaultHeight = 240u;
 constexpr uint32_t comvBytes(unsigned n) { return 43008 * n + 512; }
 enum BufferType : uint32_t { Bitstream = 1, Raw = 2, Partial = 5, Dpb = 6, Bin = 7, Line = 8, Comv = 10, NonComv = 11, Persist = 12 };
-constexpr uint32_t scratchType[4] = {Bin, Comv, NonComv, Line};
+constexpr uint32_t scratchType[5] = {Bin, Comv, NonComv, Line, Partial};
 constexpr uint32_t scratchBytes(unsigned i, unsigned n)
 {
   return i == 0 ? 5652480 : i == 1 ? comvBytes(n) : i == 2 ? 557056 : i == 3 ? 685824 : 0;
@@ -52,6 +46,7 @@ struct Layout {
   CodecGeometry initGeo;
   // Where the session's arena sits: its IOVA in the shared bank and the CPU's view of it.
   uint32_t iovaBase = kArenaBase;
+  uint32_t limit = kAvcArenaBytes;                          // the memory there is
   volatile uint8_t *cpu = nullptr;
   void place(uint32_t iova, volatile uint8_t *arena)
   {
@@ -59,13 +54,13 @@ struct Layout {
     cpu = arena;
     for (unsigned i = 0; i < used; ++i) buf[i].base = iova;
   }
-  uint32_t arenaLimit() const { return kAvcArenaBytes; }
+  uint32_t arenaLimit() const { return limit; }
   uint32_t arenaBytes() const {
     if (!general) return kAvcArenaBytes;
     const uint64_t span = (uint64_t(bytes) + 0x1fffffull) & ~0x1fffffull;
-    return bytes && span <= kArenaBytes ? uint32_t(span) : 0;
+    return bytes && span <= limit ? uint32_t(span) : 0;
   }
-  unsigned scratchCount() const { return 4; }
+  unsigned scratchCount() const { return general && codec == caps::CodecId::Av1 ? 5 : 4; }
   unsigned maxN() const { return general ? dpbCount : kMaxN; }
   uint32_t scratchSize(unsigned i, unsigned n, unsigned set = 1) const {
     if (!general) return scratchBytes(i, n);
@@ -102,6 +97,60 @@ struct Layout {
     geo = CodecGeometry{};
     initGeo = CodecGeometry{};
     return populate();
+  }
+  bool initCodec(caps::CodecId id, uint32_t codedWidth, uint32_t codedHeight, uint32_t depth, uint32_t minDpb = 0)
+  {
+    used = bytes = 0;
+    general = false;
+    codec = id;
+    if (!geo.configure(id, codedWidth, codedHeight, depth) ||
+        !initGeo.configure(id, kDefaultWidth, kDefaultHeight, depth)) {
+      geo = CodecGeometry{};
+      initGeo = CodecGeometry{};
+      return false;
+    }
+    general = true;
+
+    // Determine target DPB/RAW capacities matching Linux iris_vpu_buffer.c:
+    // - AV1: fixed 11 DPB (iris_vpu_dpb_count:2585-2586), 4 linear RAW (output_min_count:2379-2382)
+    // - VP9: up to 16 DPB floored at 11 (venus/hfi_plat_bufs_v6.c:1166-1167), 4 linear RAW
+    // - AVC/HEVC: when SPS maxDpb is known (minDpb > 0), target minDpb + 4
+    //   (clamped [8, 20]) to cover Iris VPU 3.5 4-pipe headroom (observed on
+    //   OPD2413: refs=16 -> firmware N=18, maxDpb=5 -> N=7) while avoiding
+    //   16-DPB arena bloat on 4K/8K; keep floorDpb at max(4, capped) so 8K10
+    //   streams near kArenaBytes (1532 MiB) degrade gracefully instead of
+    //   failing before PSC. Keep 16 when minDpb is unspecified (0).
+    unsigned wantDpb = 16u, floorDpb = 4u, wantRaw = 4u, floorRaw = 4u;
+    if (id == caps::CodecId::Av1) {
+      wantDpb = 11u;
+      floorDpb = 11u;
+      floorRaw = 2u;
+    } else if (id == caps::CodecId::Vp9) {
+      wantDpb = 16u;
+      floorDpb = 11u;
+      floorRaw = 2u;
+    } else if (minDpb) {
+      const unsigned capped = minDpb > 16u ? 16u : minDpb;
+      const unsigned target = capped + 4u;
+      floorDpb = capped < 4u ? 4u : capped;
+      wantDpb = target < 8u ? 8u : (target > 20u ? 20u : target);
+    } else {
+      wantDpb = 16u;
+      floorDpb = 4u;
+    }
+
+    for (unsigned d = wantDpb; d >= floorDpb; --d) {
+      for (unsigned r = wantRaw; r >= floorRaw; --r) {
+        dpbCount = d;
+        rawCount = r;
+        if (populate()) return true;
+      }
+    }
+    used = bytes = 0;
+    general = false;
+    geo = CodecGeometry{};
+    initGeo = CodecGeometry{};
+    return false;
   }
   bool populate()
   {

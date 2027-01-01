@@ -34,6 +34,8 @@
 //      service of macOS's display family, is told of it. macOS's frames are copied into the buffer not being read, and the pipes
 //      are told to read that one from the next frame on (surface_dp_screen.h). Before anything of the picture is taken down, macOS
 //      is told that the display is gone. When the class was not built, or the picture does not come, stage 4 runs instead.
+//      When macOS switches the screen off (its display sleep, the system's sleep), the picture and the link are taken down so that
+//      the display sleeps too, and lit again from the buffer macOS named last when it switches the screen on (2027-01-01).
 //
 // surface-dp=N (or dp:N in surface-on) chooses how far it goes at the start, 0 is off and nothing here runs;
 // sudo sysctl kern.surface_dp=N changes it while the system runs (below 2: reports are still logged and acknowledged, no display is asked).
@@ -177,7 +179,7 @@ struct Dp {
     bool canvasAsked, copied;           // the memory was tried once; the firmware's pipe was listed once
     uint16_t expect[3];                 // the sums a display makes of the picture now in the memory: red, green, blue
     // Stage 5: the display macOS has as a screen. `up` is changed and the pipes are told of another buffer under gScreenLock.
-    struct { bool up, pair; unsigned port; uint32_t bytes, buffers, faults, told, looks; surface_dp_screen is; } screen;
+    struct { bool up, pair, dark, keeping; unsigned port; uint32_t bytes, buffers, faults, told, looks, showing, naps, ticks; surface_dp_picture picture; struct surface_typec_plan plan; surface_dp_screen is; } screen;
     QcomSmem memory;
     QcomSmemPartition shared;
     QcomGlink link;
@@ -193,6 +195,7 @@ Dp *g;
 IOLock *gScreenLock;
 surface_dp_screen_watcher gWatcher;
 void *gWatcherCtx;
+volatile int gScreenAwake = 1;          // what macOS last asked of its screen (surface_dp_screen_power): the thread follows it
 
 void ring(void *) { g->bell.write(QCOM_IPCC_SEND, qcom_ipcc_id(kBell, QCOM_IPCC_SIGNAL_GLINK_QMP)); }
 
@@ -679,9 +682,10 @@ void starve(unsigned n);
 // Stage 5: macOS is told that its screen's display is going, and has ended its frames for it, before anything is taken down.
 void screenGone(unsigned n)
 {
-    if (!gScreenLock || !g->screen.up || g->screen.port != n) return;
+    if (!gScreenLock || !g->screen.up || g->screen.port != n || g->screen.keeping) return;
     IOLockLock(gScreenLock);
     g->screen.up = false;
+    g->screen.dark = false;
     const surface_dp_screen_watcher watcher = gWatcher;
     void *const ctx = gWatcherCtx;
     IOLockUnlock(gScreenLock);
@@ -2041,7 +2045,11 @@ bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_d
     g->screen.pair = two;
     g->screen.bytes = static_cast<uint32_t>(bytes);
     g->screen.buffers = buffers;
-    g->screen.faults = g->screen.told = g->screen.looks = 0;
+    g->screen.faults = g->screen.told = g->screen.looks = g->screen.showing = 0;
+    g->screen.picture = m;
+    g->screen.plan = plan;
+    g->screen.dark = false;
+    __atomic_store_n(&gScreenAwake, 1, __ATOMIC_RELEASE);
     g->screen.up = true;
     const surface_dp_screen_watcher watcher = gWatcher;
     void *const ctx = gWatcherCtx;
@@ -2049,6 +2057,65 @@ bool screenUp(unsigned n, const struct surface_typec_plan &plan, const surface_d
     IOLog("Surface DP: port %u: the picture is black and stays; macOS is told of the display (%u of its %u identity blocks)\n", n, is.edid_bytes / 128, p.identity.more_blocks + 1u);
     if (watcher) watcher(1, ctx);
     return true;
+}
+
+// Stage 5: macOS has switched its screen off or on (gScreenAwake), and the thread follows. Off: the picture and the link down, the
+// display stays macOS's (nobody is told). On: lit again, twice tried, from the buffer macOS named last; a display that does not
+// light is gone for macOS, and the port is as after a pulled cable, so that the next report asks again.
+void screenPower(unsigned n)
+{
+    Port &p = g->port[n];
+    const bool wanted = __atomic_load_n(&gScreenAwake, __ATOMIC_ACQUIRE) != 0;
+    if (!g->screen.up || g->screen.port != n || wanted == !g->screen.dark) return;
+    if (!wanted) {
+        IOLockLock(gScreenLock);
+        g->screen.dark = true;                              // from here on no buffer change is written to the pipes
+        IOLockUnlock(gScreenLock);
+        g->screen.keeping = true;
+        down(n, true);
+        g->screen.keeping = false;
+        p.lit = false;
+        ++g->screen.naps;
+        IOLog("Surface DP: port %u: macOS switches its screen off: the picture and the link are down, the display stays macOS's (time %u)\n", n, g->screen.naps);
+        return;
+    }
+    const struct surface_typec_plan plan = g->screen.plan;  // the lanes as they were when it was lit: a sleeping display may say nothing of itself
+    const uint64_t from = mach_absolute_time();
+    bool lit = false;
+    for (unsigned attempt = 0; attempt < 2 && !lit && plan.lanes; ++attempt) {
+        p.memory.address = static_cast<uint32_t>(dpu::kSpare + static_cast<uint64_t>(g->screen.showing) * g->screen.bytes);
+        p.memory.stride = g->screen.is.stride;
+        p.memory.pair = g->screen.pair;
+        p.memory.on = true;
+        lit = light(n, plan, g->screen.picture, g->screen.pair, g->screen.pair, true);
+        p.memory.on = false;
+        if (!lit) {
+            g->screen.keeping = true;
+            down(n, true);
+            g->screen.keeping = false;
+        }
+    }
+    p.lit = lit;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - from, &ns);
+    if (!lit) {
+        IOLog("Surface DP: port %u: macOS switches its screen on and the display does NOT light again: it is gone for macOS\n", n);
+        down(n, false);
+        surface_usb3_dp_off(n);
+        p.asked = p.known = false;
+        return;
+    }
+    (void)received(n, 1000);
+    // The buffer macOS names now (it may have named another while the link came up), and from here on its changes are written again.
+    IOLockLock(gScreenLock);
+    const Window &u = g->dpu;
+    const uint32_t address = static_cast<uint32_t>(dpu::kSpare + static_cast<uint64_t>(g->screen.showing) * g->screen.bytes);
+    u.write(dpu::kPipe[kPipeOurs] + dpu::kSsppSrc0Addr, address, &g->screen.faults);
+    if (g->screen.pair) u.write(dpu::kPipe[kPipeRight] + dpu::kSsppSrc0Addr, address, &g->screen.faults);
+    u.write(dpu::kCtl[kPath] + dpu::kCtlFlush, screenBits(), &g->screen.faults);
+    g->screen.dark = false;
+    IOLockUnlock(gScreenLock);
+    IOLog("Surface DP: port %u: macOS switches its screen on: lit again from buffer %u in %llu ms\n", n, g->screen.showing, static_cast<unsigned long long>(ns / 1000000));
 }
 
 // The display processor's picture shown in both ways the controller can take it, with colours the eye can tell apart: one pixel a
@@ -2259,6 +2326,12 @@ void handle(unsigned n, bool fresh)
 
     const struct surface_typec_plan plan = surface_typec_plan(&r);
     if (!plan.lanes) {
+        // A display macOS has switched off may take its "there" signal away while it sleeps. With the plug still in and the port
+        // still DisplayPort's it stays macOS's display; whether it lights again shows when macOS switches the screen on.
+        if (p.asked && g->screen.up && g->screen.dark && g->screen.port == n && r.display && r.orientation != SURFACE_TYPEC_NO_PLUG) {
+            if (fresh) IOLog("Surface DP: port %u: the display says it is not there while macOS has its screen switched off, the plug still in: it stays macOS's display\n", n);
+            return;
+        }
         if (p.asked) {
             down(n, false);
             surface_usb3_dp_off(n);
@@ -2357,7 +2430,8 @@ void body(void *, wait_result_t)
             (void)sums(n, "staying, look", p.watched);
         }
         // While macOS has the screen: what it does with it, every ten seconds for three minutes, then every minute.
-        if (g->screen.up && turns % 100 == 0 && (g->screen.looks < 18 || turns % 600 == 0) && g->screen.looks < 240) screenLook();
+        if (g->screen.up) screenPower(g->screen.port);
+        if (g->screen.up && !g->screen.dark && turns % 100 == 0 && (g->screen.looks < 18 || turns % 600 == 0) && g->screen.looks < 240) screenLook();
         if (turns == 600 || turns == 1800)                  // a minute and three minutes on: whether anything came at all
             IOLog("Surface DP: after %u minutes: reports %u and %u, other messages %u, malformed %u, sent %u, not sent %u, link messages %u/%u\n", turns / 600, g->port[0].reports,
                   g->port[1].reports, g->others, g->malformed, g->sent, g->unsent, g->link.rx_messages, g->link.tx_messages);
@@ -2399,11 +2473,14 @@ extern "C" int surface_dp_screen_show(unsigned which)
     int told = 0;
     IOLockLock(gScreenLock);
     if (g->screen.up && which < g->screen.buffers) {
-        const Window &u = g->dpu;
-        const uint32_t address = static_cast<uint32_t>(dpu::kSpare + static_cast<uint64_t>(which) * g->screen.bytes);
-        u.write(dpu::kPipe[kPipeOurs] + dpu::kSsppSrc0Addr, address, &g->screen.faults);
-        if (g->screen.pair) u.write(dpu::kPipe[kPipeRight] + dpu::kSsppSrc0Addr, address, &g->screen.faults);
-        u.write(dpu::kCtl[kPath] + dpu::kCtlFlush, screenBits(), &g->screen.faults);
+        g->screen.showing = which;
+        if (!g->screen.dark) {                              // a screen switched off keeps the name for when it is lit again
+            const Window &u = g->dpu;
+            const uint32_t address = static_cast<uint32_t>(dpu::kSpare + static_cast<uint64_t>(which) * g->screen.bytes);
+            u.write(dpu::kPipe[kPipeOurs] + dpu::kSsppSrc0Addr, address, &g->screen.faults);
+            if (g->screen.pair) u.write(dpu::kPipe[kPipeRight] + dpu::kSsppSrc0Addr, address, &g->screen.faults);
+            u.write(dpu::kCtl[kPath] + dpu::kCtlFlush, screenBits(), &g->screen.faults);
+        }
         ++g->screen.told;
         told = 1;
     }
@@ -2413,14 +2490,20 @@ extern "C" int surface_dp_screen_show(unsigned which)
 
 extern "C" int surface_dp_screen_taken(void)
 {
-    if (!g || !g->screen.up) return 1;
+    if (!g || !g->screen.up || g->screen.dark) return 1;   // nothing is waited for on a screen switched off
     return !(g->dpu.read(dpu::kCtl[kPath] + dpu::kCtlFlush, &g->screen.faults) & screenBits());
 }
 
 extern "C" uint32_t surface_dp_screen_frames(void)
 {
     if (!g || !g->screen.up) return 0;
+    if (g->screen.dark) return ++g->screen.ticks;           // no frame ends: another number every time, so that nobody waits for one
     return g->dpu.read(dpu::kInterface1 + dpu::kIntfFrameCount, &g->screen.faults);
+}
+
+extern "C" void surface_dp_screen_power(int on)
+{
+    __atomic_store_n(&gScreenAwake, on ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 extern "C" void surface_dp_probe(void)

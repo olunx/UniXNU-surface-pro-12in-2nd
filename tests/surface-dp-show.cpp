@@ -1178,13 +1178,56 @@ int main()
         p.waiting = true;
         handle(1, true);
         assert(p.lit && model.dpuWrites == looks && client.came == 1 && !client.went && g->screen.up);
+        // macOS switches its screen off: the picture and the link go down, and macOS is told nothing of its display. A buffer can
+        // still be named; nothing is written to the display processor for it and nothing is waited for.
+        surface_dp_screen_power(0);
+        screenPower(1);
+        assert(g->screen.up && g->screen.dark && !p.lit && !regs[kIn4] && client.came == 1 && !client.went && said("macOS switches its screen off: the picture and the link are down"));
+        const unsigned dark = model.dpuWrites;
+        const uint32_t tick = surface_dp_screen_frames();
+        assert(surface_dp_screen_show(1) == 1 && model.dpuWrites == dark && surface_dp_screen_taken() == 1 && surface_dp_screen_frames() != tick && surface_dp_screen_buffer(1) == back);
+        screenPower(1);                                                // nothing new was asked: nothing is done
+        assert(model.dpuWrites == dark && g->screen.dark);
+        // The sleeping display takes its "there" signal away, the plug still in: it stays macOS's display, and nothing is taken down.
+        p.report = {1, SURFACE_TYPEC_REVERSED, SURFACE_TYPEC_DP4, 1, 'C', 0, 0, 0xff01};
+        p.waiting = true;
+        handle(1, true);
+        assert(g->screen.up && g->screen.dark && p.asked && !client.went && said("it stays macOS's display"));
+        // On again: lit from the buffer named last, with the lanes as they were, and macOS still has its display.
+        surface_dp_screen_power(1);
+        screenPower(1);
+        assert(!g->screen.dark && p.lit && regs[kIn4] == 1 && regs[kPipe1 + 0x14] == 0x8d900000 + 33177600 && regs[kPipe2 + 0x14] == regs[kPipe1 + 0x14] && memoryRight() && fromMemory() && whole());
+        assert(client.came == 1 && !client.went && g->screen.up && said("macOS switches its screen on: lit again from buffer 1") && surface_dp_screen_show(0) == 1 && regs[kPipe1 + 0x14] == 0x8d900000);
         // The display goes: macOS is told first, while the picture still runs (the watcher looks), and then can ask nothing more.
         lines.clear();
         unplug();
         assert(client.went == 1 && client.ranAtGoing && !client.gotAtGoing && !g->screen.up && !surface_dp_screen_buffer(0) && !surface_dp_screen_show(0) && surface_dp_screen_taken() == 1);
-        assert(said("macOS is told that its screen's display is going (buffers it asked for 2, accesses failed 0)") &&
+        assert(said("macOS is told that its screen's display is going (buffers it asked for 4, accesses failed 0)") &&
                lines.find("its screen's display is going") < lines.find("the display processor's second path is taken away"));
     }
+    allOff(true);
+    //     A screen switched off whose display does not light again (the PLL does not lock): it is gone for macOS, and the port is
+    //     as after a pulled cable. And a cable pulled while the screen is off: macOS is told then.
+    begin();
+    model.half = model.mute = true;
+    handle(1, true);
+    surface_dp_screen_power(0);
+    screenPower(1);
+    model.deadPll = true;
+    surface_dp_screen_power(1);
+    screenPower(1);
+    assert(client.came == 1 && client.went == 1 && !g->screen.up && !g->screen.dark && !g->port[1].asked && !g->port[1].lit && said("does NOT light again: it is gone for macOS"));
+    model.deadPll = false;
+    unplug();
+    allOff(true);
+    begin();
+    model.half = model.mute = true;
+    handle(1, true);
+    surface_dp_screen_power(0);
+    screenPower(1);
+    assert(g->screen.up && g->screen.dark && !client.went);
+    unplug();
+    assert(client.went == 1 && !client.ranAtGoing && !client.gotAtGoing && !g->screen.up && !g->screen.dark);
     allOff(true);
     //     A display with four identity blocks, as the owner's: macOS gets the two that were read, as a display of two.
     begin();

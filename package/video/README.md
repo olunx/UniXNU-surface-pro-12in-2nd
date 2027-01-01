@@ -1,20 +1,25 @@
 # The video unit (hardware decoding)
 
-The headers that drive the chip's video unit, used by `package/yoga-usb/SurfaceVideo.cpp` (`sudo sysctl kern.surface_video=1` to `4`).
+The headers that drive the chip's video unit, used by `package/yoga-usb/SurfaceVideo.cpp` (`sudo sysctl kern.surface_video=1` to `5`).
 Host tests: `tests/surface-video.sh`, `tests/surface-video-kernel.sh <UniXNU-sheng checkout>`.
 
 **What it does so far.** Power, clocks, two contexts of the I/O memory unit, the firmware, and one built-in 320x240 H.264 picture, then everything
 off again. On the machine (build `8d4626a`, 2026-12-29) `kern.surface_video=4` went through all four levels and the picture came out right.
 macOS does not know of the unit yet; video is still decoded by the processor.
 
+`kern.surface_video=5` (written 2027-01-01, host tests only) goes on to six short streams of real sizes, each run the way a player runs one (four
+pictures, the later ones depending on the earlier ones, then the end of the stream): H.264, H.265, VP9 and AV1 at 1920x1080, H.264 and ten-bit H.265 at
+3840x2160. Every picture is compared with what a software decoder makes of it, and the log has one line a stream: right or not, and how long each
+picture took. A stream that fails does not keep the others from being tried. It needs 384 MiB of memory while it runs.
+
 | File | From | Licence |
 | --- | --- | --- |
 | `VideoHfi.h`, `VideoSession.h`, `VideoStreamState.h`, `VideoDiagnostics.h`, `VideoFixture.h`, `VideoOps.h`, `vt/Sm8750VideoCaps.h` | [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) 1.0.1 (Leo Zhang), changed where the file says so | BSD-2-Clause-Patent (`LICENSE`) |
 | `VideoHw.h`, `VideoSmmu.h`, `VideoBuffers.h` | rewritten after the same project's | BSD-2-Clause-Patent |
 | `VideoPower.h`, `VideoBringup.h` | written for this port after the same project's, with Linux's order and values | GPL-2.0-only |
+| `VideoGeometry.h` | the same project at 1.0.0 (`4c19514f`): how large each buffer is for a codec and a size, after Linux's `iris_vpu_buffer.c`; here the buffer of type 5 for AV1 alone | GPL-2.0-only |
+| `VideoSamples.h` | `tools/gen-surface-video-samples.py`: pictures, streams and sums all made there | BSD-2-Clause-Patent |
 | `SurfaceVideoTables.h` | `tools/gen-surface-video-tables.py` from Linux and patches to it; sources and their SHA-256 in the file | GPL-2.0-only |
-
-That project's buffer sizes for any picture (`VideoGeometry.h`) are not here yet.
 
 ## The unit and its firmware
 

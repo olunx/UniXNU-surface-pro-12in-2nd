@@ -7,11 +7,17 @@
 // frame is cut into slices of rows; the thread that has the frame and a few helpers each take the next slice, clear the cache for
 // its rows and convert or copy them, until none is left.
 //
+// A frame of another size than the display's picture (2027-01-01, kern.surface_screen_sizes; not run on the device yet): macOS is
+// offered larger sizes than the display has, draws at the one chosen, and the copy reduces the frame to the picture - the way a Mac
+// makes its "scaled" sizes, and the way this port's built-in screen has them (SurfaceScale.h, whose arithmetic this uses: four
+// pixels blended, sampled at pixel centres). A slice is then rows of the picture; each thread has working lines of its own.
+//
 // No kernel header is included here: the file that includes this one has IOLock, IOLockLock, IOLockUnlock, IOLockSleep,
 // IOLockWakeup, THREAD_UNINT and flush_dcache64 (SurfaceExternalDisplay.cpp: the kernel's; tests/surface-screen-copy.cpp: its own on
 // POSIX threads, so that the taking and the waiting are run for real on a host).
 #ifndef SURFACE_SCREEN_COPY_H
 #define SURFACE_SCREEN_COPY_H
+#include "SurfaceScale.h"
 
 namespace surfaceScreenCopy {
 
@@ -22,40 +28,95 @@ struct Job {
     uint32_t width, height;
     bool half;                  // 8 bytes a pixel: red, green, blue, alpha as half-floats; else 4 bytes, as the buffer's
     const uint8_t *table;       // half: the 8-bit code of each of the 32768 positive half-floats. Else null, or 256 codes to put every colour through
+    // A frame of another size: srcWidth x srcHeight of it are fitted onto width x height. 0: the frame is the picture's size.
+    uint32_t srcWidth, srcHeight;
+    uint32_t *work;             // working lines: kWorkWords words for each thread that may take part, thread 0's first
+    const uint32_t *column;     // for each column of the picture, its place in a frame's row in 1/256 pixels (columns())
 };
 
-// Rows from..to (to not included) of a job: the cache's copy of their memory thrown away, then converted or copied.
-inline void rows(const Job &j, uint32_t from, uint32_t to)
+constexpr uint32_t kWorkWords = 3u * surfaceScale::kMost;      // two converted rows of the frame and their blend
+
+inline bool fitted(const Job &j) { return j.srcWidth && j.srcHeight && (j.srcWidth != j.width || j.srcHeight != j.height); }
+
+// The places of a picture's columns in a frame `srcWidth` wide, once for a size.
+inline void columns(uint32_t *column, uint32_t srcWidth, uint32_t width)
+{
+    for (uint32_t x = 0; x < width; ++x) column[x] = surfaceScale::position(x, srcWidth, width);
+}
+
+// One row of a frame as the buffer's pixels.
+inline void convert(const Job &j, const uint8_t *line, uint32_t *out, uint32_t width)
+{
+    if (j.half) {
+        const uint64_t *in = reinterpret_cast<const uint64_t *>(line);
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint64_t p = in[x];
+            const uint32_t r = static_cast<uint32_t>(p) & 0xffffu;
+            const uint32_t g = static_cast<uint32_t>(p >> 16) & 0xffffu;
+            const uint32_t b = static_cast<uint32_t>(p >> 32) & 0xffffu;
+            const uint32_t rv = (r & 0x8000u) ? 0u : j.table[r];
+            const uint32_t gv = (g & 0x8000u) ? 0u : j.table[g];
+            const uint32_t bv = (b & 0x8000u) ? 0u : j.table[b];
+            out[x] = 0xff000000u | (rv << 16) | (gv << 8) | bv;
+        }
+    } else if (j.table) {
+        const uint32_t *in = reinterpret_cast<const uint32_t *>(line);
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t p = in[x];
+            out[x] = 0xff000000u | static_cast<uint32_t>(j.table[p >> 16 & 0xffu]) << 16 | static_cast<uint32_t>(j.table[p >> 8 & 0xffu]) << 8 | j.table[p & 0xffu];
+        }
+    } else {
+        memcpy(out, line, static_cast<size_t>(width) * 4u);
+    }
+}
+
+// Rows from..to of the picture, made from the rows of a larger or smaller frame that lie on them, by thread `who`.
+inline void fit(const Job &j, unsigned who, uint32_t from, uint32_t to)
+{
+    const uint32_t pixel = j.half ? 8u : 4u;
+    const uint32_t first = surfaceScale::position(from, j.srcHeight, j.height) >> 8;
+    const uint32_t end = surfaceScale::position(to - 1u, j.srcHeight, j.height);
+    const uint32_t last = (end >> 8) + ((end & 255u) ? 1u : 0u);
+    const uint64_t bytes = static_cast<uint64_t>(last - first) * j.srcStride + static_cast<uint64_t>(j.srcWidth) * pixel;
+    flush_dcache64(static_cast<addr64_t>(reinterpret_cast<uintptr_t>(j.src + first * j.srcStride)), static_cast<unsigned>(bytes), 0);
+    uint32_t *const mine = j.work + static_cast<size_t>(who) * kWorkWords;
+    uint32_t *const kept[2] = {mine, mine + surfaceScale::kMost}, *const line = mine + 2u * surfaceScale::kMost;
+    uint32_t holds[2] = {UINT32_MAX, UINT32_MAX};
+    auto row = [&](uint32_t y) -> const uint32_t * {
+        if (holds[y & 1u] != y) {
+            convert(j, j.src + y * j.srcStride, kept[y & 1u], j.srcWidth);
+            holds[y & 1u] = y;
+        }
+        return kept[y & 1u];
+    };
+    for (uint32_t y = from; y < to; ++y) {
+        const uint32_t at = surfaceScale::position(y, j.srcHeight, j.height), top = at >> 8, f = at & 255u;
+        const uint32_t *p = row(top), *q = f ? row(top + 1u) : p;
+        const uint32_t *in = p;
+        if (f) {
+            for (uint32_t x = 0; x < j.srcWidth; ++x) line[x] = surfaceScale::blend(p[x], q[x], f);
+            in = line;
+        }
+        uint32_t *out = reinterpret_cast<uint32_t *>(j.dst + y * j.dstStride);
+        for (uint32_t x = 0; x < j.width; ++x) {
+            const uint32_t left = j.column[x] >> 8, g = j.column[x] & 255u;
+            out[x] = 0xff000000u | (g ? surfaceScale::blend(in[left], in[left + 1u], g) : in[left]);
+        }
+    }
+}
+
+// Rows from..to (to not included) of a job, by thread `who`: the cache's copy of their memory thrown away, then converted or copied.
+inline void rows(const Job &j, uint32_t from, uint32_t to, unsigned who = 0)
 {
     if (from >= to) return;
+    if (fitted(j)) {
+        fit(j, who, from, to);
+        return;
+    }
     const uint32_t pixel = j.half ? 8u : 4u;
     const uint64_t bytes = static_cast<uint64_t>(to - from - 1u) * j.srcStride + static_cast<uint64_t>(j.width) * pixel;
     flush_dcache64(static_cast<addr64_t>(reinterpret_cast<uintptr_t>(j.src + from * j.srcStride)), static_cast<unsigned>(bytes), 0);
-    for (uint32_t y = from; y < to; ++y) {
-        const uint8_t *line = j.src + y * j.srcStride;
-        uint32_t *out = reinterpret_cast<uint32_t *>(j.dst + y * j.dstStride);
-        if (j.half) {
-            const uint64_t *in = reinterpret_cast<const uint64_t *>(line);
-            for (uint32_t x = 0; x < j.width; ++x) {
-                const uint64_t p = in[x];
-                const uint32_t r = static_cast<uint32_t>(p) & 0xffffu;
-                const uint32_t g = static_cast<uint32_t>(p >> 16) & 0xffffu;
-                const uint32_t b = static_cast<uint32_t>(p >> 32) & 0xffffu;
-                const uint32_t rv = (r & 0x8000u) ? 0u : j.table[r];
-                const uint32_t gv = (g & 0x8000u) ? 0u : j.table[g];
-                const uint32_t bv = (b & 0x8000u) ? 0u : j.table[b];
-                out[x] = 0xff000000u | (rv << 16) | (gv << 8) | bv;
-            }
-        } else if (j.table) {
-            const uint32_t *in = reinterpret_cast<const uint32_t *>(line);
-            for (uint32_t x = 0; x < j.width; ++x) {
-                const uint32_t p = in[x];
-                out[x] = 0xff000000u | static_cast<uint32_t>(j.table[p >> 16 & 0xffu]) << 16 | static_cast<uint32_t>(j.table[p >> 8 & 0xffu]) << 8 | j.table[p & 0xffu];
-            }
-        } else {
-            memcpy(out, line, static_cast<size_t>(j.width) * 4u);
-        }
-    }
+    for (uint32_t y = from; y < to; ++y) convert(j, j.src + y * j.srcStride, reinterpret_cast<uint32_t *>(j.dst + y * j.dstStride), j.width);
 }
 
 // One job at a time. Everything but `lock` and `helpers` is changed with the lock held.
@@ -97,7 +158,7 @@ inline void run(Crew &c, const Job &job, uint32_t allowed)
     if (c.allowed && c.slices > 1u) IOLockWakeup(c.lock, &c.next, false);
     while (claim(c, 0, &mine, &from, &to)) {
         IOLockUnlock(c.lock);
-        rows(mine, from, to);
+        rows(mine, from, to, 0);
         IOLockLock(c.lock);
         --c.left;
     }
@@ -116,7 +177,7 @@ inline void help(Crew &c, unsigned who)
     for (;;) {
         if (claim(c, who, &mine, &from, &to)) {
             IOLockUnlock(c.lock);
-            rows(mine, from, to);
+            rows(mine, from, to, who);
             IOLockLock(c.lock);
             if (!--c.left) IOLockWakeup(c.lock, &c.left, true);
             continue;

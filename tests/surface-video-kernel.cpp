@@ -215,13 +215,14 @@ int main()
 {
     soundAt = 0x928f0000;
     makeImage();
-    CHECK(surface_video_set(0) == 1 && surface_video_set(5) == 1 && !threads);
+    CHECK(surface_video_set(0) == 1 && surface_video_set(6) == 1 && !threads);
     CHECK(go(1) == 1 && asked.empty() && heard("level 1: PASSED") && chip->clock > 10 * 2200000ull);
     CHECK(go(2) == 2 && heard("supply mxc.lvl given back: 1, kept"));
     CHECK(go(3) == 3 && heard("level 3: PASSED: ") && heard("video-firmware.3.6-aeb98f00 (0)"));
     CHECK((asked == std::vector<std::string>{"header", "memory", "start", "range", "range", "range", "stop"}));
     twice = true;                                           // the audio driver has switched the sharing on before
     CHECK(go(4) == 4 && heard("picture: DONE") && chip->pictures == 1);
+    if (getenv("SURFACE_VIDEO_PICTURES")) CHECK(go(5) == 5 && heard("streams: 6 of 6 right") && chip->pictures == 25);
     // What is wrong with the file or the memory is seen before anything is switched on.
     const auto good = image;
     for (int n = 0; n < 5; ++n) {
@@ -247,5 +248,5 @@ int main()
     refuse = 5;                                             // it does not stop: its memory stays, and there is no further try
     CHECK(go(3) == kErrSmmu && heard("not again before the next start") && gRun && buffers == 4 && surface_video_set(1) == 2);
     if (failures) return 1;
-    std::printf("PASS: kern.surface_video: its four levels, a file or memory that is not right, refusals of the secure world, and a firmware that does not stop\n");
+    std::printf("PASS: kern.surface_video: its levels, a file or memory that is not right, refusals of the secure world, and a firmware that does not stop\n");
 }

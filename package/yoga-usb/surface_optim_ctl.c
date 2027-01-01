@@ -22,6 +22,11 @@
  *                                                light the codes stand for. It shows with the screen's next frame.
  *     sudo sysctl kern.surface_screen_crew=N     how many helper threads put the external screen's frame into its buffer beside the thread
  *                                                that has it (surface_screen_copy.h): 3 at the start, 0 to 3; 0 is one thread, as before.
+ *     sudo sysctl kern.surface_screen_sizes=1    the external screen with larger sizes on offer than the display's picture, from the next
+ *                                                time a display is plugged in: for 3840 x 2160, macOS starts at 5120 x 2880 (2560 x 1440
+ *                                                points) and can choose 4608 x 2592 or the picture's own in its settings; it draws at that
+ *                                                size and the copy fits each frame onto the picture, which takes longer. 0, the start's
+ *                                                value: the picture's own size alone. Not run on the device yet.
  *     sudo sysctl kern.surface_inner=1           look at the internal disk's partition table once and log where this port may write
  *                                                (SurfaceUfs.cpp, surface_inner.c). It reads only.
  *     sudo sysctl kern.surface_inner=2           plan putting this system onto the internal disk: what goes where, does it fit. Reads only.
@@ -66,7 +71,8 @@
  *                                                works there. 0 gives the port back to this port's small driver. Until the next start. Reads 1 or
  *                                                0, or minus the step at which macOS's driver did not start.
  *     sudo sysctl kern.surface_video=N           the video unit by hand, once (SurfaceVideo.cpp): 1 power, 2 its view of the memory, 3 its firmware,
- *                                                4 one small picture decoded; all of it taken back at the end. Reads how far the last run came,
+ *                                                4 one small picture decoded, 5 and six short streams of real sizes (H.264, H.265, VP9, AV1 at
+ *                                                1920x1080, H.264 and ten-bit H.265 at 3840x2160); all of it taken back at the end. Reads how far the last run came,
  *                                                or minus the reason it did not. macOS's playback does not use the unit yet.
  *     sudo sysctl kern.surface_sleep_save=N      what is switched off for the length of a sleep, 0 to 4 (SurfaceSave.cpp): 1 the picture, 2 and the GPU and
  *                                                the empty USB port, 3 and the system disk's link, 4 and the cores' cluster. Until the next start.
@@ -82,6 +88,7 @@ int surface_dp_stage = 0;
 int surface_dp_try = 0;
 int surface_screen_tone = 1;
 int surface_screen_crew = 3;
+int surface_screen_sizes = 0;
 int surface_camera_way = 0;
 int surface_camera_pattern = 0;
 int surface_camera_mirror = 0;
@@ -259,6 +266,7 @@ SYSCTL_INT(_kern, OID_AUTO, surface_dp, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_dp
 SYSCTL_INT(_kern, OID_AUTO, surface_dp_try, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_dp_try, 0, "External display, the test picture: 0 the known one, 1 to 5 that way alone, 8 no memory picture, 9 five in turn");
 SYSCTL_INT(_kern, OID_AUTO, surface_screen_tone, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_screen_tone, 0, "External screen, how its frames are taken: 1 half-float as already encoded (default), 0 as linear light, 2 shown as linear light");
 SYSCTL_INT(_kern, OID_AUTO, surface_screen_crew, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_screen_crew, 0, "External screen: helper threads for a frame's copy, 0 to 3");
+SYSCTL_INT(_kern, OID_AUTO, surface_screen_sizes, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_screen_sizes, 0, "External screen: 1 offers macOS larger sizes than the display's picture at the next plugging in (the copy fits the frames), 0 the picture's own");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_inner, "I", "The internal disk: 1 look, 2 plan (both read only), 3 install, 4 update, 9 install anew (shut)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_logs_copy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, surface_logs, "I", "The internal disk's logs onto the USB system disk (1)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_inner_percent, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, surface_inner_far, "I", "The copy onto the internal disk, percent");
@@ -291,4 +299,4 @@ SYSCTL_INT(_kern, OID_AUTO, surface_wifi6, CTLFLAG_RW | CTLFLAG_LOCKED, &surface
 SYSCTL_INT(_kern, OID_AUTO, surface_wifi_up, CTLFLAG_RD | CTLFLAG_LOCKED, &surface_wifi_up, 0, "Wi-Fi: 1 once the card has answered and AirDrop's interface is started (read only)");
 SYSCTL_INT(_kern, OID_AUTO, surface_wifi_p2p, CTLFLAG_RD | CTLFLAG_LOCKED, &surface_wifi_p2p, 0, "Wi-Fi: the peer-to-peer service asked before the card had answered: 1 kept waiting and served, -1 refused, 0 it did not (read only)");
 SYSCTL_PROC(_kern, OID_AUTO, surface_usb_apple, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_usb_apple, "I", "The USB-C port without the system disk: 1 macOS's own USB driver runs it, 0 this port's small one");
-SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded");
+SYSCTL_PROC(_kern, OID_AUTO, surface_video, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, surface_video, "I", "The video unit, once: 1 power, 2 its memory, 3 its firmware, 4 one picture decoded, 5 and streams of real sizes");

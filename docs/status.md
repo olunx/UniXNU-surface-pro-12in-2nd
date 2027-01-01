@@ -106,12 +106,12 @@ Switches are names in the boot arguments' list `surface-on=` (`surface-on=wifi:4
 
 ## What is next
 
-1. The external display as macOS's second screen works (`5070e15`: colours, smoothness, pulling and plugging the cable, and a start with the display plugged in all pass). Next on it: more picture sizes, the display's sleep, the display's USB half (camera, speakers), docks that share lanes with USB 3.
+1. The external display as macOS's second screen works (`5070e15`: colours, smoothness, pulling and plugging the cable, and a start with the display plugged in all pass). Written, not yet on the machine 🧪: the display really sleeps (macOS switches the screen off: picture and link down, lit again on waking); more sizes (`kern.surface_screen_sizes=1`, then plug in again: looks like 2560×1440 at first); the display's own camera and speakers (through Apple's driver, item 3).
 2. The system onto the internal disk, beside Windows. The read-only checks all passed (`2dcf9b2`, `a042203`); with the owner's word a build with the write switch open follows, then the install, then a start from the internal disk.
-3. USB: the port without the system disk with macOS's own driver by default (USB 3 and a sleep both ran under it); with the system on the internal disk, both ports; Apple's extensions for USB sound cards and network adapters into the kernel image.
-4. A display that shares the lanes with USB 3, two each (docks).
+3. USB: the start without a key hands the port without the system disk to macOS's own driver by itself once the desktop is up; written, not yet on the machine 🧪 (handing it over by hand passed on `2dcf9b2` and `a042203`, a sleep included). With the system on the internal disk, both ports; Apple's extensions for USB sound and network adapters into the kernel image.
+4. The external display and USB 3 on two lanes each (docks): not written; writing and trying it need such a dock.
 5. AirDrop beside a network joined on another channel: then Wi‑Fi need not be left for AirDrop (which makes files slow and costs the next start its joining by itself).
-6. The second half of hardware video decoding: H.264 of any size, H.265, VP9, AV1, and handing it to macOS's playback. Not begun; every step of it needs a run on the machine before the next (what buffers this chip's firmware wants for each size only it can say).
+6. The second half of hardware video decoding: `kern.surface_video=5` is written, not yet on the machine 🧪: H.264, H.265, VP9 and AV1 at 1080p, H.264 and ten-bit H.265 at 4K, four pictures each, every one compared. When it passes, handing the unit to macOS's playback follows (not begun).
 7. The red lock at the start (starting with Secure Boot on).
 8. Battery: the chip's own deep sleep, once the system is on the internal disk; two sleeps at the same level 3 measured 2.9 W and 3.8 W (the second while joined to a Wi‑Fi network), and why they differ is to be found.
 9. Small things: a faster line for Bluetooth, Bluetooth keyboards, audio and file transfer untried; the hotspot in System Settings' list; the USB 3 tables generated anew from Linux's latest values (Linux changed a number of this chip's values on 2026-12-29; the ones here work).

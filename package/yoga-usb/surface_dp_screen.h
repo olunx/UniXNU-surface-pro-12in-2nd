@@ -32,6 +32,10 @@ void *surface_dp_screen_buffer(unsigned which);                 /* its memory (w
 int surface_dp_screen_show(unsigned which);                     /* the display processor reads this buffer from its next frame on; 0: no screen */
 int surface_dp_screen_taken(void);                              /* 1: the last change of buffer has been taken (or there is no screen) */
 uint32_t surface_dp_screen_frames(void);                        /* the frames the interface has ended */
+/* macOS switches the screen off (0) or on again (1). Off: the picture and the link are taken down within a tenth of a second, so
+ * that the display goes to sleep; it stays macOS's display, buffers can still be written and named, and none is waited for. On:
+ * the picture is lit again from the buffer named last. A display that does not light again is reported as gone. */
+void surface_dp_screen_power(int on);
 
 /* SurfaceExternalDisplay.cpp */
 int surface_screen_attach(void);                /* 0: the screen's service is there (without a display yet); 1: this build has none; below 0: where it stopped */

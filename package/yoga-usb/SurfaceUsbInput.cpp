@@ -15,6 +15,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
+#include <kern/clock.h>
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSNumber.h>
@@ -56,6 +57,13 @@ uint64_t gPhysical;
 // kern.surface_usb_apple: who runs this port. Wanted is what was asked; On is what the thread has done about it (2: it was refused, and
 // the reason is kept for the reading).
 volatile int gAppleWanted, gAppleOn, gAppleWhy;
+// Switch ua (2027-01-01): 1 hands the port to macOS's own driver by itself, half a minute after this thread's start (the desktop
+// first), once; kern.surface_usb_apple takes it back and hands it over as before. Without the word: 1 in a start whose external
+// display is macOS's second screen (dp at 5: the start without a key), because a display's own USB devices - its camera, speakers,
+// brightness - are for macOS's drivers, and 0 in every other start. The hand-over by the sysctl ran on the device on 2026-12-31
+// (build 02de268 and later: a stick at 5 Gbit/s, through a sleep); by itself it has not run yet.
+unsigned gAppleByItself;
+uint64_t gAppleDue;
 bool gClassReady;
 volatile int gState;                                 // 0 not asked for, 1 running, negative: why it ended
 uint32_t gFirstReports;
@@ -409,9 +417,21 @@ void worker(void *, wait_result_t)
     gState = 1;
     IOLog("Surface input: USB controller %u taken for input devices\n", gIndex);
     tryLanes();
+    gAppleByItself = surfaceSwitch("ua", surfaceSwitch("dp") >= 5u ? 1u : 0u) == 1u;
+    if (gAppleByItself) {
+        clock_interval_to_deadline(30, NSEC_PER_SEC, &gAppleDue);
+        IOLog("Surface input: the port goes to macOS's own USB driver by itself in half a minute (sudo sysctl kern.surface_usb_apple=0 takes it back)\n");
+    }
     unsigned failed = 0;
     for (;;) {
         if (gState == -9) thread_terminate(current_thread());   // its clocks did not come back after a sleep (surface_usb_port_rest)
+        if (gAppleByItself && mach_absolute_time() >= gAppleDue) {
+            gAppleByItself = 0;                              // once: what the sysctl has asked since is not overruled
+            if (!gAppleOn && !__atomic_load_n(&gAppleWanted, __ATOMIC_ACQUIRE)) {
+                IOLog("Surface input: half a minute on: the port is handed to macOS's own USB driver by itself\n");
+                __atomic_store_n(&gAppleWanted, 1, __ATOMIC_RELEASE);
+            }
+        }
         if (appleTurn()) {
             IOSleep(200);
             continue;
@@ -633,6 +653,8 @@ extern "C" int surface_usb_apple_set(int on)
     __atomic_store_n(&gAppleWanted, on, __ATOMIC_RELEASE);
     return 0;
 }
+// 1: the port is about to go to macOS's driver (by itself, or asked for and not done yet).
+extern "C" int surface_usb_apple_due(void) { return gAppleByItself || (!gAppleOn && __atomic_load_n(&gAppleWanted, __ATOMIC_ACQUIRE)); }
 // 1 macOS's driver has the port, 0 this port's own; negative: why macOS's did not start the last time it was asked.
 extern "C" int surface_usb_apple_now(void) { return gAppleOn ? 1 : gAppleWhy < 0 ? gAppleWhy : 0; }
 
