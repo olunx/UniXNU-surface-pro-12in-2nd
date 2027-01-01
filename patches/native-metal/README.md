@@ -1,7 +1,7 @@
-# Native Metal for the Adreno X2-45: work in progress
+# Native Metal for the Adreno X2-45
 
-**Where it stands (2026-12-31).** It draws the start without a key (switch `metal:1` in that start's list, `board.toml`); the everyday
-entry (key 2) stays AdrenoMetal with Turnip until this one is moved there. Built on the owner's Mac. In builds `c67f21a`, `9086de5` and
+**Where it stands (2027-01-01).** It draws both entries (switch `metal:1`), the everyday one since `ff69f2d`, up to the everyday version
+`150476c`: nothing garbled, smooth to the owner. How it got there: built on the owner's Mac. In builds `c67f21a`, `9086de5` and
 `8d4626a` the desktop came up garbled in many places, while the contents of web pages and video were right. Revision `4f4084c` corrected
 the likeliest cause ("Finding the garbled picture's cause" below) and ran in build `4ee52ed` (2026-12-29): nothing garbled, the self-check
 38 of 38 right; that start compiled every shader for the first time and was not smooth. On `1621796` and `9366261` (stored shaders) the

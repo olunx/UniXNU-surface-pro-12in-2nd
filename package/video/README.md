@@ -3,11 +3,11 @@
 The headers that drive the chip's video unit, used by `package/yoga-usb/SurfaceVideo.cpp` (`sudo sysctl kern.surface_video=1` to `5`).
 Host tests: `tests/surface-video.sh`, `tests/surface-video-kernel.sh <UniXNU-sheng checkout>`.
 
-**What it does so far.** Power, clocks, two contexts of the I/O memory unit, the firmware, and one built-in 320x240 H.264 picture, then everything
-off again. On the machine (build `8d4626a`, 2026-12-29) `kern.surface_video=4` went through all four levels and the picture came out right.
-macOS does not know of the unit yet; video is still decoded by the processor.
+**Where it stands (2027-01-01).** The unit decodes H.264, H.265, VP9 and AV1 right on the machine: level 4 (one built-in 320x240 picture) on build
+`8d4626a`, level 5 (six streams of real sizes) on build `41acc4f`, 6 of 6, the first picture after 14 to 23 ms. Everything is switched off again
+afterwards. macOS does not know of the unit yet: its playback is still decoded by the processor, and handing it over is not begun.
 
-`kern.surface_video=5` (written 2027-01-01, host tests only) goes on to six short streams of real sizes, each run the way a player runs one (four
+`kern.surface_video=5` goes on to six short streams of real sizes, each run the way a player runs one (four
 pictures, the later ones depending on the earlier ones, then the end of the stream): H.264, H.265, VP9 and AV1 at 1920x1080, H.264 and ten-bit H.265 at
 3840x2160. Every picture is compared with what a software decoder makes of it, and the log has one line a stream: right or not, and how long each
 picture took. A stream that fails does not keep the others from being tried. It needs 384 MiB of memory while it runs.

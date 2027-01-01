@@ -12,13 +12,13 @@ Read these three parts first; the rest is reference:
 
 ## Where it stands
 
-**2027-01-01: usable every day, with the system on an external USB disk.** The desktop is there in about 55 seconds; the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness, automatic rotation and an external display all work. Next: the system on the internal disk beside Windows, whose read-only checks passed, at the owner's word. After that macOS's playback on the hardware decoder, and battery life; 90 Hz did not come in six rounds and is set aside.
+**2027-01-01: fit for daily use, with the system on an external USB disk; one test is left, the internal disk.** The everyday version is `150476c` (key 2 in the start menu), and everything planned has been tried on the machine: the desktop is there in about 55 seconds, and the display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), Bluetooth, 5G, sound, microphones, sleep, the Apple account, location, AirDrop, the cameras, both volume buttons, the on-screen keyboard, automatic brightness, automatic rotation and an external display (with its camera, speakers and microphone) all work. Of the system on the internal disk beside Windows the read-only part passed; nothing has been written yet, at the owner's word it will be. After that macOS's playback on the hardware decoder, and battery life; 90 Hz did not come in six rounds and is set aside.
 
 | | |
 | --- | --- |
 | System | macOS 27.3.1 (26C91). A disk with the older 27.3 beta cannot be updated with it; it has to be made anew |
-| Last build run on the machine | `150476c` (2027-01-01). What is marked 🧪 is written and has not run on the machine |
-| Branches | The code of `main` is `150476c`, the last build run on the machine; what `dev` has after it is marked 🧪 and has not been built |
+| Everyday version | `150476c` (2027-01-01, also the last build run on the machine), key 2 in the start menu |
+| Branches | `main` and `dev` are the same now (2027-01-01, the owner's word): the everyday version `150476c` and a few small changes that have not run yet, marked 🧪 in the detailed status |
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written; Windows stays as it is |
 | What this is not | Not an installer, no prebuilt package, and it does not work on another model |
@@ -34,21 +34,21 @@ Read these three parts first; the rest is reference:
 | Memory | ✅ | 14 GB of the 16 GB are used |
 | Screen | ✅ | 2196×1464, sharp, a choice of sizes, upright by hand; 60 Hz |
 | Brightness | ✅ | Control Centre and the keyboard's brightness keys |
-| GPU | ✅ | Metal acceleration on the desktop (translated to Vulkan); a hung GPU is restarted within 3 seconds |
+| GPU | ✅ | Metal acceleration on the desktop, drawn by native Metal; a hung GPU is restarted within 3 seconds |
 | System disk | ✅ | An external USB disk or stick, at USB 3 speed |
 | Internal disk | 🟡 | Read only so far: it reads, and the two partitions the owner made for this port are found; never written, not the system disk |
-| USB | 🟡 | USB 2 disks, mice and docks work. The port without the system disk runs under macOS's own USB driver: USB 3 devices at 5 Gbit/s, sleep and plugging pass; USB sound works; Apple's drivers for USB network adapters are in too, untried |
+| USB | ✅ | USB 2 disks, mice and docks work. The port without the system disk runs under macOS's own USB driver: USB 3 devices at 5 Gbit/s, sleep and plugging pass; USB sound works; Apple's drivers for USB network adapters are in too, untried |
 | Keyboard cover, touchpad | ✅ | Typing, tap, drag, two-finger scroll |
 | Touch screen | ✅ | Up to 8 fingers: scroll, zoom, switch desktops |
 | Battery | ✅ | Charge and charging state in the menu bar |
 | Shut down, restart, sleep | ✅ | Sleep by the cover, the power key or the Apple menu; wake by a key or the cover |
-| Wi‑Fi | 🟡 | Joins networks and carries traffic, open networks with a sign-in page included; the list of networks is right; 6 GHz is listed and joined (WPA3, run on `2dcf9b2`); a phone's hotspot shows in the menu bar's list only |
-| Bluetooth | 🟡 | Works: on `9a64e02` macOS has Bluetooth again and AirDrop finds the other side (builds `9366261` to `e594385` had none); a Bluetooth mouse works, keyboards, audio and file transfer have not been tried |
+| Wi‑Fi | 🟡 | Joins networks by itself and carries traffic, open networks with a sign-in page included; 6 GHz (WPA3) works; a phone's hotspot shows in the menu bar's list only |
+| Bluetooth | 🟡 | Works: devices are found, a mouse works, AirDrop finds the other side through it; keyboards, audio and file transfer have not been tried |
 | 5G | ✅ | Online, with a menu bar switch and data counters; no roaming by default |
 | Sound, microphones | ✅ | Speakers and both microphones |
-| Cameras | ✅ | Preview and recording work in QuickTime and Photo Booth, both the right way up; in the start that draws with native Metal Photo Booth opens too (run on `2dcf9b2`); the white strip at its bottom is Photo Booth's own row of the pictures taken before, not a fault |
+| Cameras | ✅ | Preview and recording work in QuickTime and Photo Booth, both the right way up and in the right colours |
 | Volume buttons | ✅ | Volume up and volume down work |
-| Auto brightness, auto rotation | ✅ | Both work (run on `a042203`, the owner's word): the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning. In every entry since `ff69f2d` (turning and automatic brightness were right in that build's everyday entry) |
+| Auto brightness, auto rotation | ✅ | Both work: the brightness follows the light around, and the picture turns when the machine is stood on its side and back when it is put down; the menu bar tool can lock the turning |
 | External display | ✅ | A second screen of macOS (Apple Studio Display, 3840×2160 at 60 Hz, in the USB-C port without the system disk): colours, pulling and plugging, larger sizes, its camera, speakers and microphone pass, in every entry; going out at once as the cover is closed waits for the machine 🧪 |
 | Hardware video decoding | 🟡 | The video unit decodes H.264, H.265, VP9 and AV1 right (up to 4K, ten bits too); macOS's playback is not handed to it yet and is still decoded by the processor |
 | 90 Hz | 🟡 | The panel can do it, but six runs and more than twenty timings did not bring a picture at 90 Hz; set aside, the trial switch stays |
@@ -77,9 +77,9 @@ Read these three parts first; the rest is reference:
 | Processor speed following the load | ✅ | Down to its lowest step at rest, up to the firmware's 3.9 GHz under load; smooth and not hot |
 | 14 GB of memory | ✅ | The default |
 | 5G background traffic | ✅ | The interface is marked as metered; background downloads are a fraction of before |
-| Sleep power | 🟡 | About 3.4 W with the cover closed (4 before): the level that stops the screen for a sleep is the default; level 3, which also switches off the GPU, USB and the system disk's link, is the default of every entry (since `ff69f2d`; of the start under test alone before): seven sleeps all woke as they should, and 4.3 hours of sleep in a row measured about 2.9 W; the chip's own deep sleep needs the system on the internal disk |
-| Native Metal (no Vulkan in between) | 🟡 | Not garbled, as smooth as the everyday entry or smoother; both entries draw with it (the everyday one since `ff69f2d`); `surface-metal=0` is Turnip again |
-| On the internal disk beside Windows | 🧪 | Written; its read-only checks (partitions, room, reading, reading after a sleep) passed on the machine; the write switch is locked until the owner's word |
+| Sleep power | 🟡 | About 2.9 to 3.8 W with the cover closed (4 before), and it sleeps and wakes reliably; the chip's own deep sleep needs the system on the internal disk |
+| Native Metal (no Vulkan in between) | ✅ | Every entry draws with it, nothing garbled, and the owner finds it smooth; `surface-metal=0` goes back to Turnip |
+| On the internal disk beside Windows | 🧪 | The last test: the installer is written and its read-only checks (partitions, room, reading, reading after a sleep) passed on the machine; nothing has been written yet, and the switch is locked until the owner's word |
 | Starting with Secure Boot on (no red lock) | 🧪 | Written, off by default |
 
 ### Known problems
@@ -102,7 +102,7 @@ The detail and the switch of every item are in the [detailed status](docs/status
 | Branch | For |
 | --- | --- |
 | `dev` | Daily work; every attempt is pushed here |
-| `main` | The main line: what is done is merged here. Last merged on 2027-01-01 (`150476c`, which ran); what is not in the everyday entry yet is in the start without a key only |
+| `main` | The main line. Last merged on 2027-01-01: the everyday version `150476c` and a few small changes that have not run yet |
 
 There are these two branches and no others.
 
@@ -198,8 +198,8 @@ A number key starts its entry at once; without a key the first entry starts.
 
 | Key | Entry |
 | :-: | --- |
-| none | All of the everyday entry, and what is being tried: the external display's first step; the GPU's self-check and the look at the native Metal plugin's log are in this start only (**uses the SIM's data plan**). If no desktop comes, restart and press 2 |
-| 2 | Everyday, and the way back: everything that has run on the machine (**uses the SIM's data plan**), since `ff69f2d` with native Metal, automatic brightness and rotation, 6 GHz and level 3 of the sleep |
+| none | The same as the everyday entry (nothing is under test by itself just now), with the GPU's self-check and the look at the native Metal plugin's log (**uses the SIM's data plan**). If no desktop comes, restart and press 2 |
+| 2 | The **everyday version**, and the way back: everything that has run on the machine (**uses the SIM's data plan**), with native Metal, automatic brightness and rotation, 6 GHz, level 3 of the sleep and the external display |
 | 3 | Windows, for this one start |
 
 The menu holds only the entries in use. Every other switch is still in the code and can be tried without a new build: `make-surface-usb-disk.py --update-loader --args "surface-gpu-opp=3"` adds an argument to every entry.
@@ -276,7 +276,7 @@ Bluetooth aside, no Apple program is taken apart or changed (see [AGENTS.md](AGE
 - This is a research port of one machine. It can hang, restart, run hot and lose the data on its Data volume.
 - Do not run it on another model. Register addresses and power settings here are this board's.
 - Turning Secure Boot off makes Windows ask for the BitLocker recovery key. Save the key first.
-- Nothing here writes to the internal disk today. The planned install puts macOS beside Windows, in space the owner frees on the internal disk, and waits for his explicit go-ahead; its code is in the repository with the writing switched off.
+- Nothing has been written to the internal disk so far. The installer is in the repository: it puts macOS beside Windows, in space the owner has freed on that disk; the writing is switched off and waits for his explicit go-ahead.
 - A 5G data connection costs what your plan charges, and more when roaming.
 - Ask Microsoft about your warranty before changing how the machine boots.
 - Apple's software licence allows macOS only on Apple-branded hardware. Check what applies to you; this is not legal advice.
