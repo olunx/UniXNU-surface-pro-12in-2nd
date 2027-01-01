@@ -14,14 +14,14 @@ Where every item stands, and its switch or command. The [README](../README.md) h
 | Machines verified | One: a 2150, 16 GB / 512 GB, firmware 10.5150.155 |
 | Where the system lives | An external USB disk. The internal disk is not used and not written |
 
-**Where the tests stand (2027-01-01).** Everything planned has been tried on the machine, and the everyday version is fit for daily use. One thing is left: the system on the internal disk.
+**Where the tests stand (2027-01-01).** Everything for daily use has been tried on the machine, and the everyday version is fit for daily use. One thing is left: the system on the internal disk.
 
 | | |
 | --- | --- |
 | Passed | Display, keyboard cover, touchpad, touch screen, Wi‑Fi (6 GHz too), a Bluetooth mouse, 5G, sound, microphones, cameras, volume buttons, on-screen keyboard, automatic brightness, automatic rotation, sleep with the cover closed, the Apple account, location, AirDrop (Wi‑Fi left, or on channel 149), an external display (with its camera, speakers and microphone), USB 3, restarting to Windows |
 | The last one | The internal disk: its read-only part passed; **writing, starting from it and going between it and Windows have not run on the machine** |
 | Tried along with it 🧪 | The external display going out at once as the cover is closed, and lit again as it opens; a cover closed in the first minute putting the machine to sleep; the external display at the size that looks like 2560×1440 in the everyday entry |
-| Not proven | A picture through a dock, USB network adapters, Bluetooth keyboards and audio |
+| Not proven | A picture through a dock, USB network adapters, Bluetooth keyboards and audio, starting with Secure Boot on |
 | Passed, not connected | Hardware video decoding: the unit decodes, macOS's playback still uses the processor |
 
 | Mark | Meaning |
